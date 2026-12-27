@@ -6,7 +6,7 @@
     xmlns:local="using:Wedged.WinUI"
     Title="Wedged">
     <Window.SystemBackdrop>
-        <MicaBackdrop />
+        <MicaBackdrop Kind="BaseAlt" />
     </Window.SystemBackdrop>
 
     <Grid>
@@ -15,7 +15,12 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <TitleBar x:Name="AppTitleBar" Title="Wedged">
+        <TitleBar
+            x:Name="AppTitleBar"
+            Title="Wedged"
+            AutomationProperties.AutomationId="WedgedTitleBar"
+            IsBackButtonVisible="False"
+            IsPaneToggleButtonVisible="False">
             <TitleBar.IconSource>
                 <ImageIconSource ImageSource="Assets/AppIcon.ico" />
             </TitleBar.IconSource>

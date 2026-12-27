@@ -1,0 +1,379 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<UserControl
+    x:Class="Wedged.WinUI.Controls.WorkspaceTabTreeView"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Wedged.WinUI.Controls">
+
+    <Grid x:Name="WorkspaceRootGrid" Background="Transparent" RowSpacing="8">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Active Space Header -->
+        <Grid Grid.Row="0" Padding="4,2,4,0">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <Border
+                x:Name="SpaceAccentDot"
+                Width="8"
+                Height="8"
+                Margin="0,0,8,0"
+                VerticalAlignment="Center"
+                CornerRadius="4" />
+
+            <TextBlock
+                x:Name="SpaceNameText"
+                Grid.Column="1"
+                VerticalAlignment="Center"
+                FontSize="13"
+                FontWeight="SemiBold"
+                Foreground="{ThemeResource WedgedPrimaryTextBrush}"
+                Text="Personal"
+                TextTrimming="CharacterEllipsis" />
+
+            <TextBlock
+                x:Name="SpaceTabCountText"
+                Grid.Column="2"
+                VerticalAlignment="Center"
+                FontSize="11"
+                Foreground="{ThemeResource WedgedTertiaryTextBrush}"
+                Text="0 tabs" />
+        </Grid>
+
+        <!-- Swipeable Space Content: Pinned Grid + Hierarchical Vertical Tab Tree -->
+        <ScrollViewer
+            x:Name="TabsScrollViewer"
+            Grid.Row="1"
+            HorizontalScrollBarVisibility="Disabled"
+            VerticalScrollBarVisibility="Auto">
+            <StackPanel x:Name="SwipeContentPanel" Spacing="10" Padding="0,0,2,6">
+
+                <!-- Pinned Tabs Icon Grid -->
+                <StackPanel x:Name="PinnedSectionPanel" Spacing="6" Visibility="Collapsed">
+                    <TextBlock
+                        Margin="4,0,0,0"
+                        FontSize="11"
+                        FontWeight="Medium"
+                        Foreground="{ThemeResource WedgedTertiaryTextBrush}"
+                        Text="PINNED" />
+
+                    <ItemsRepeater x:Name="PinnedTabsRepeater">
+                        <ItemsRepeater.Layout>
+                            <UniformGridLayout
+                                ItemsStretch="Fill"
+                                MinColumnSpacing="6"
+                                MinItemHeight="44"
+                                MinItemWidth="46"
+                                MinRowSpacing="6" />
+                        </ItemsRepeater.Layout>
+                        <ItemsRepeater.ItemTemplate>
+                            <DataTemplate x:DataType="controls:TabDisplayItem">
+                                <Button
+                                    Padding="0"
+                                    HorizontalAlignment="Stretch"
+                                    VerticalAlignment="Stretch"
+                                    Background="{x:Bind PinnedTileBackground}"
+                                    BorderBrush="{x:Bind AccentStrokeBrush}"
+                                    BorderThickness="1.2"
+                                    Click="OnTabTileClick"
+                                    CornerRadius="10"
+                                    RightTapped="OnTabRightTapped"
+                                    Tag="{x:Bind Id}"
+                                    ToolTipService.ToolTip="{x:Bind Title}">
+                                    <Grid>
+                                        <Border
+                                            Width="20"
+                                            Height="3"
+                                            Margin="0,0,0,3"
+                                            HorizontalAlignment="Center"
+                                            VerticalAlignment="Bottom"
+                                            Background="{x:Bind AccentDotBrush}"
+                                            CornerRadius="1.5"
+                                            Visibility="{x:Bind ActiveIndicatorVisibility}" />
+
+                                        <ProgressRing
+                                            Width="16"
+                                            Height="16"
+                                            IsActive="{x:Bind IsLoading}"
+                                            Visibility="{x:Bind LoadingVisibility}" />
+
+                                        <Image
+                                            Width="18"
+                                            Height="18"
+                                            Source="{x:Bind FaviconSource}"
+                                            Stretch="UniformToFill"
+                                            Visibility="{x:Bind FaviconVisibility}" />
+
+                                        <TextBlock
+                                            HorizontalAlignment="Center"
+                                            VerticalAlignment="Center"
+                                            FontSize="13"
+                                            FontWeight="SemiBold"
+                                            Foreground="{ThemeResource WedgedPrimaryTextBrush}"
+                                            Text="{x:Bind Monogram}"
+                                            Visibility="{x:Bind MonogramVisibility}" />
+                                    </Grid>
+                                </Button>
+                            </DataTemplate>
+                        </ItemsRepeater.ItemTemplate>
+                    </ItemsRepeater>
+
+                    <Rectangle Height="1" Margin="2,4,2,0" Fill="{ThemeResource WedgedHairlineBrush}" />
+                </StackPanel>
+
+                <!-- Hierarchical Vertical Tab Tree -->
+                <StackPanel Spacing="3">
+                    <ItemsRepeater x:Name="TreeTabsRepeater">
+                        <ItemsRepeater.Layout>
+                            <StackLayout Orientation="Vertical" Spacing="2" />
+                        </ItemsRepeater.Layout>
+                        <ItemsRepeater.ItemTemplate>
+                            <DataTemplate x:DataType="controls:TabDisplayItem">
+                                <Grid
+                                    Margin="{x:Bind IndentMargin}"
+                                    Background="Transparent"
+                                    PointerEntered="OnTabRowPointerEntered"
+                                    PointerExited="OnTabRowPointerExited"
+                                    RightTapped="OnTabRightTapped"
+                                    Tag="{x:Bind Id}">
+                                    <Border
+                                        Background="{x:Bind ActiveGlowBrush}"
+                                        BorderBrush="{x:Bind AccentStrokeBrush}"
+                                        BorderThickness="1"
+                                        CornerRadius="8">
+                                        <Grid MinHeight="34" Padding="8,5,4,5" ColumnSpacing="8">
+                                            <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="*" />
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="Auto" />
+                                                <ColumnDefinition Width="Auto" />
+                                            </Grid.ColumnDefinitions>
+
+                                            <!-- Tap Surface for Tab Activation -->
+                                            <Button
+                                                Grid.ColumnSpan="4"
+                                                Margin="-8,-5,0,-5"
+                                                HorizontalAlignment="Stretch"
+                                                VerticalAlignment="Stretch"
+                                                Background="Transparent"
+                                                BorderThickness="0"
+                                                Click="OnTabTileClick"
+                                                CornerRadius="8"
+                                                Tag="{x:Bind Id}" />
+
+                                            <!-- Favicon / Loading / Monogram -->
+                                            <Grid Grid.Column="0" Width="18" Height="18" IsHitTestVisible="False">
+                                                <ProgressRing
+                                                    Width="14"
+                                                    Height="14"
+                                                    IsActive="{x:Bind IsLoading}"
+                                                    Visibility="{x:Bind LoadingVisibility}" />
+
+                                                <Image
+                                                    Width="16"
+                                                    Height="16"
+                                                    Source="{x:Bind FaviconSource}"
+                                                    Visibility="{x:Bind FaviconVisibility}" />
+
+                                                <Border
+                                                    Width="18"
+                                                    Height="18"
+                                                    Background="{ThemeResource WedgedCardFillBrush}"
+                                                    CornerRadius="5"
+                                                    Visibility="{x:Bind MonogramVisibility}">
+                                                    <TextBlock
+                                                        HorizontalAlignment="Center"
+                                                        VerticalAlignment="Center"
+                                                        FontSize="10"
+                                                        FontWeight="SemiBold"
+                                                        Foreground="{ThemeResource WedgedSecondaryTextBrush}"
+                                                        Text="{x:Bind Monogram}" />
+                                                </Border>
+                                            </Grid>
+
+                                            <!-- Tab Title -->
+                                            <TextBlock
+                                                Grid.Column="1"
+                                                VerticalAlignment="Center"
+                                                FontSize="13"
+                                                Foreground="{ThemeResource WedgedPrimaryTextBrush}"
+                                                IsHitTestVisible="False"
+                                                Opacity="{x:Bind TitleOpacity}"
+                                                Text="{x:Bind Title}"
+                                                TextTrimming="CharacterEllipsis" />
+
+                                            <!-- Audible / Muted Indicator -->
+                                            <FontIcon
+                                                Grid.Column="2"
+                                                VerticalAlignment="Center"
+                                                FontSize="11"
+                                                Foreground="{ThemeResource WedgedSecondaryTextBrush}"
+                                                Glyph="{x:Bind AudioGlyph}"
+                                                IsHitTestVisible="False"
+                                                Visibility="{x:Bind AudioVisibility}" />
+
+                                            <!-- Memory Tier Dot (Suspended / Disposed) -->
+                                            <Ellipse
+                                                Grid.Column="3"
+                                                Width="6"
+                                                Height="6"
+                                                VerticalAlignment="Center"
+                                                Fill="{x:Bind MemoryDotBrush}"
+                                                ToolTipService.ToolTip="{x:Bind MemoryTierTooltip}"
+                                                Visibility="{x:Bind MemoryDotVisibility}" />
+
+                                            <!-- Hover Close Button -->
+                                            <Button
+                                                x:Name="CloseTabButton"
+                                                Grid.Column="4"
+                                                Width="24"
+                                                Height="24"
+                                                Padding="0"
+                                                Background="Transparent"
+                                                BorderThickness="0"
+                                                Click="OnCloseTabClick"
+                                                CornerRadius="6"
+                                                Opacity="0.0"
+                                                Tag="{x:Bind Id}"
+                                                ToolTipService.ToolTip="Close Tab">
+                                                <FontIcon FontSize="10" Glyph="&#xE711;" />
+                                            </Button>
+                                        </Grid>
+                                    </Border>
+                                </Grid>
+                            </DataTemplate>
+                        </ItemsRepeater.ItemTemplate>
+                    </ItemsRepeater>
+
+                    <!-- + New Tab Row -->
+                    <Button
+                        x:Name="NewTabActionButton"
+                        Height="34"
+                        Margin="0,4,0,0"
+                        Padding="9,0"
+                        HorizontalAlignment="Stretch"
+                        HorizontalContentAlignment="Left"
+                        Background="Transparent"
+                        BorderBrush="{ThemeResource WedgedHairlineBrush}"
+                        BorderThickness="1"
+                        Click="OnNewTabClick"
+                        CornerRadius="8"
+                        AutomationProperties.Name="New Tab">
+                        <StackPanel Orientation="Horizontal" Spacing="8">
+                            <FontIcon FontSize="12" Foreground="{ThemeResource WedgedSecondaryTextBrush}" Glyph="&#xE710;" />
+                            <TextBlock
+                                VerticalAlignment="Center"
+                                FontSize="13"
+                                Foreground="{ThemeResource WedgedSecondaryTextBrush}"
+                                Text="New Tab" />
+                        </StackPanel>
+                    </Button>
+                </StackPanel>
+            </StackPanel>
+        </ScrollViewer>
+
+        <!-- Spaces Switcher Strip -->
+        <Border
+            Grid.Row="2"
+            Padding="4"
+            Background="{ThemeResource WedgedCardFillBrush}"
+            BorderBrush="{ThemeResource WedgedHairlineBrush}"
+            BorderThickness="1"
+            CornerRadius="10">
+            <Grid ColumnSpacing="4">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <ScrollViewer
+                    Grid.Column="0"
+                    HorizontalScrollBarVisibility="Hidden"
+                    HorizontalScrollMode="Auto"
+                    VerticalScrollBarVisibility="Disabled"
+                    VerticalScrollMode="Disabled">
+                    <ItemsRepeater x:Name="SpacesRepeater">
+                        <ItemsRepeater.Layout>
+                            <StackLayout Orientation="Horizontal" Spacing="4" />
+                        </ItemsRepeater.Layout>
+                        <ItemsRepeater.ItemTemplate>
+                            <DataTemplate x:DataType="controls:SpaceDisplayItem">
+                                <Button
+                                    Height="28"
+                                    MinWidth="32"
+                                    Padding="8,0"
+                                    Background="{x:Bind PillBackground}"
+                                    BorderBrush="{x:Bind PillBorderBrush}"
+                                    BorderThickness="1"
+                                    Click="OnSpaceButtonClick"
+                                    CornerRadius="7"
+                                    Tag="{x:Bind Id}"
+                                    ToolTipService.ToolTip="{x:Bind Name}">
+                                    <StackPanel Orientation="Horizontal" Spacing="5">
+                                        <Ellipse
+                                            Width="7"
+                                            Height="7"
+                                            VerticalAlignment="Center"
+                                            Fill="{x:Bind AccentBrush}" />
+                                        <FontIcon
+                                            FontSize="12"
+                                            Foreground="{ThemeResource WedgedPrimaryTextBrush}"
+                                            Glyph="{x:Bind IconGlyph}"
+                                            Opacity="{x:Bind IconOpacity}" />
+                                    </StackPanel>
+                                </Button>
+                            </DataTemplate>
+                        </ItemsRepeater.ItemTemplate>
+                    </ItemsRepeater>
+                </ScrollViewer>
+
+                <!-- + New Space Button -->
+                <Button
+                    x:Name="NewSpaceButton"
+                    Grid.Column="1"
+                    Width="28"
+                    Height="28"
+                    Padding="0"
+                    AutomationProperties.AutomationId="NewSpaceButton"
+                    AutomationProperties.Name="New Space"
+                    Background="Transparent"
+                    BorderThickness="0"
+                    CornerRadius="7"
+                    ToolTipService.ToolTip="New Space">
+                    <Button.Flyout>
+                        <Flyout x:Name="NewSpaceFlyout" Placement="TopEdgeAlignedRight">
+                            <StackPanel Width="220" Spacing="10">
+                                <TextBlock FontSize="13" FontWeight="SemiBold" Text="Create Space" />
+                                <TextBox
+                                    x:Name="NewSpaceNameInput"
+                                    KeyDown="OnNewSpaceInputKeyDown"
+                                    PlaceholderText="Space name (e.g. Research)" />
+                                <StackPanel Orientation="Horizontal" Spacing="6">
+                                    <Button Width="22" Height="22" Padding="0" Background="#4CC2FF" Click="OnAccentSwatchClick" CornerRadius="11" Tag="#4CC2FF" />
+                                    <Button Width="22" Height="22" Padding="0" Background="#A855F7" Click="OnAccentSwatchClick" CornerRadius="11" Tag="#A855F7" />
+                                    <Button Width="22" Height="22" Padding="0" Background="#10B981" Click="OnAccentSwatchClick" CornerRadius="11" Tag="#10B981" />
+                                    <Button Width="22" Height="22" Padding="0" Background="#F59E0B" Click="OnAccentSwatchClick" CornerRadius="11" Tag="#F59E0B" />
+                                    <Button Width="22" Height="22" Padding="0" Background="#F43F5E" Click="OnAccentSwatchClick" CornerRadius="11" Tag="#F43F5E" />
+                                </StackPanel>
+                                <Button
+                                    HorizontalAlignment="Stretch"
+                                    Click="OnConfirmCreateSpaceClick"
+                                    Content="Create"
+                                    Style="{StaticResource AccentButtonStyle}" />
+                            </StackPanel>
+                        </Flyout>
+                    </Button.Flyout>
+                    <FontIcon FontSize="11" Foreground="{ThemeResource WedgedSecondaryTextBrush}" Glyph="&#xE710;" />
+                </Button>
+            </Grid>
+        </Border>
+    </Grid>
+</UserControl>
