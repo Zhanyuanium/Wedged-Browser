@@ -1,0 +1,310 @@
+use crate::{storage::Store, sync::SyncOp, *};
+use std::{
+    path::Path,
+    sync::{Mutex, MutexGuard},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+struct State {
+    model: Model,
+    store: Store,
+}
+
+/// Share one runtime per profile via Arc. Commands are serialized, including
+/// projection publication, so readers never observe a partially committed event.
+pub struct CoreRuntime(Mutex<State>);
+
+fn now() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as i64
+}
+
+impl CoreRuntime {
+    pub fn open(path: impl AsRef<Path>) -> Result<Self> {
+        let (store, model) = Store::open(path.as_ref())?;
+        let empty = model.spaces.is_empty();
+        let runtime = Self(Mutex::new(State { model, store }));
+        if empty {
+            runtime.create_space("Personal", "\u{e774}", "#4CC2FF")?;
+        }
+        Ok(runtime)
+    }
+    pub fn in_memory() -> Result<Self> {
+        Self::open(":memory:")
+    }
+    fn lock(&self) -> Result<MutexGuard<'_, State>> {
+        self.0.lock().map_err(|_| CoreError::Poisoned)
+    }
+
+    pub fn get_view_model(&self) -> Result<BrowserViewModel> {
+        Ok(view(&self.lock()?.model))
+    }
+    pub fn dispatch(&self, action: Action) -> Result<BrowserViewModel> {
+        self.dispatch_event(Event {
+            action,
+            now_unix_ms: now(),
+        })
+    }
+    pub fn dispatch_event(&self, event: Event) -> Result<BrowserViewModel> {
+        let mut state = self.lock()?;
+        let mut next = state.model.clone();
+        let effects = update(&mut next, event);
+        state.store.commit(effects, now())?;
+        state.model = next;
+        Ok(view(&state.model))
+    }
+
+    pub fn create_space(
+        &self,
+        name: &str,
+        icon_glyph: &str,
+        accent_hex: &str,
+    ) -> Result<BrowserViewModel> {
+        self.dispatch(Action::CreateSpace {
+            id: new_id(),
+            name: name.into(),
+            icon_glyph: icon_glyph.into(),
+            accent_hex: accent_hex.into(),
+        })
+    }
+    pub fn move_space(&self, space_id: &str, target_index: usize) -> Result<BrowserViewModel> {
+        self.dispatch(Action::MoveSpace {
+            space_id: space_id.into(),
+            target_index,
+        })
+    }
+    pub fn switch_space(&self, id: &str) -> Result<BrowserViewModel> {
+        self.dispatch(Action::SwitchSpace(id.into()))
+    }
+    pub fn delete_space(&self, id: &str) -> Result<BrowserViewModel> {
+        self.dispatch(Action::DeleteSpace(id.into()))
+    }
+
+    pub fn open_tab(
+        &self,
+        url: &str,
+        space_id: Option<&str>,
+        parent_tab_id: Option<&str>,
+        activate: bool,
+        pinned: bool,
+    ) -> Result<TabNodeSnapshot> {
+        let id = new_id();
+        let vm = self.dispatch(Action::OpenTab {
+            id: id.clone(),
+            url: url.into(),
+            space_id: space_id.map(String::from),
+            parent_tab_id: parent_tab_id.map(String::from),
+            activate,
+            pinned,
+        })?;
+        vm.spaces
+            .into_iter()
+            .flat_map(|s| s.pinned_tabs.into_iter().chain(s.tree_tabs))
+            .find(|t| t.id == id)
+            .ok_or(CoreError::Invalid("missing new tab"))
+    }
+    pub fn activate_tab(&self, id: &str) -> Result<BrowserViewModel> {
+        self.dispatch(Action::ActivateTab(id.into()))
+    }
+    pub fn close_tab(&self, id: &str) -> Result<BrowserViewModel> {
+        self.dispatch(Action::CloseTab(id.into()))
+    }
+    pub fn toggle_pin_tab(&self, id: &str) -> Result<BrowserViewModel> {
+        self.dispatch(Action::TogglePinTab(id.into()))
+    }
+    pub fn move_tab(
+        &self,
+        id: &str,
+        space: &str,
+        parent: Option<&str>,
+        index: usize,
+    ) -> Result<BrowserViewModel> {
+        self.dispatch(Action::MoveTab {
+            tab_id: id.into(),
+            target_space_id: space.into(),
+            new_parent_tab_id: parent.map(String::from),
+            target_index: index,
+        })
+    }
+    pub fn update_tab_navigation(
+        &self,
+        id: &str,
+        navigation: Navigation,
+    ) -> Result<BrowserViewModel> {
+        self.dispatch(Action::UpdateTabNavigation {
+            tab_id: id.into(),
+            navigation,
+        })
+    }
+    pub fn set_tab_memory_tier(&self, id: &str, tier: TabMemoryTier) -> Result<BrowserViewModel> {
+        self.dispatch(Action::SetTabMemoryTier {
+            tab_id: id.into(),
+            tier,
+        })
+    }
+    pub fn evaluate_memory_policy_tick(
+        &self,
+        now_unix_ms: i64,
+    ) -> Result<Vec<(String, TabMemoryTier)>> {
+        Ok(evaluate_memory_policy_tick(
+            &self.lock()?.model,
+            now_unix_ms,
+        ))
+    }
+    pub fn save_tab_history_snapshot(
+        &self,
+        id: &str,
+        snapshot: NavigationHistorySnapshot,
+    ) -> Result<()> {
+        self.dispatch(Action::SaveTabHistorySnapshot {
+            tab_id: id.into(),
+            snapshot,
+        })?;
+        Ok(())
+    }
+    pub fn get_tab_history_snapshot(&self, id: &str) -> Result<Option<NavigationHistorySnapshot>> {
+        let state = self.lock()?;
+        if !state.model.tabs.contains_key(id) {
+            return Ok(None);
+        }
+        state.store.snapshot(id)
+    }
+
+    pub fn get_settings(&self) -> Result<Vec<SettingDescriptor>> {
+        Ok(settings(&self.lock()?.model))
+    }
+    pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
+        Ok(self.lock()?.model.setting(key).map(String::from))
+    }
+    pub fn update_setting(&self, key: &str, value: &str) -> Result<BrowserViewModel> {
+        self.dispatch(Action::UpdateSetting {
+            key: key.into(),
+            value: value.into(),
+        })
+    }
+    pub fn get_tab_context_menu(&self, id: &str) -> Result<Vec<ContextMenuItem>> {
+        Ok(tab_context_menu(&self.lock()?.model, id))
+    }
+    pub fn query_omni_bar(&self, query: &str, limit: usize) -> Result<Vec<OmniBarSuggestion>> {
+        let state = self.lock()?;
+        omnibar::query(&state.store.conn, &state.model, query, limit)
+    }
+    pub fn add_bookmark(&self, title: &str, url: &str) -> Result<String> {
+        let id = new_id();
+        self.dispatch(Action::AddBookmark {
+            id: id.clone(),
+            entry: NavigationHistoryEntry {
+                title: title.into(),
+                url: url.into(),
+            },
+        })?;
+        Ok(id)
+    }
+
+    /// The host supplies a hash of its authorized, canonical folder path.
+    /// Registration itself never accesses the filesystem.
+    pub fn register_local_project(
+        &self,
+        folder_path: &str,
+        folder_hash: &str,
+        entry_relative_path: &str,
+    ) -> Result<LocalProjectInfo> {
+        let virtual_host = format!("{folder_hash}.local.wedged.invalid");
+        let base = url::Url::parse(&format!("https://{virtual_host}/"))
+            .map_err(|_| CoreError::Invalid("invalid folder hash"))?;
+        let entry = base
+            .join(entry_relative_path)
+            .map_err(|_| CoreError::Invalid("invalid project path"))?;
+        if entry.origin() != base.origin() {
+            return Err(CoreError::Invalid("invalid project origin"));
+        }
+        let info = LocalProjectInfo {
+            id: new_id(),
+            folder_path: folder_path.into(),
+            folder_hash: folder_hash.into(),
+            virtual_host,
+            entry_url: entry.into(),
+            display_name: folder_path
+                .trim_end_matches(['/', '\\'])
+                .rsplit(['/', '\\'])
+                .next()
+                .unwrap_or_default()
+                .into(),
+        };
+        self.dispatch(Action::RegisterLocalProject(info))?
+            .local_projects
+            .into_iter()
+            .find(|p| p.folder_hash == folder_hash)
+            .ok_or(CoreError::Invalid("missing project"))
+    }
+
+    /// The package identifier remains distinct from the UUIDv7 storage key.
+    pub fn register_extension(&self, info: InstalledExtensionInfo) -> Result<BrowserViewModel> {
+        self.dispatch(Action::RegisterExtension { id: new_id(), info })
+    }
+    pub fn set_extension_enabled(
+        &self,
+        extension_id: &str,
+        enabled: bool,
+    ) -> Result<BrowserViewModel> {
+        self.dispatch(Action::SetExtensionEnabled {
+            extension_id: extension_id.into(),
+            enabled,
+        })
+    }
+    pub fn remove_extension(&self, extension_id: &str) -> Result<BrowserViewModel> {
+        self.dispatch(Action::RemoveExtension(extension_id.into()))
+    }
+    /// Allocate the UUID with new_id before preparing native PWA artifacts.
+    pub fn register_pwa(&self, info: PwaAppInfo) -> Result<BrowserViewModel> {
+        self.dispatch(Action::RegisterPwa(info))
+    }
+    pub fn update_pwa_shortcut_path(&self, id: &str, path: &str) -> Result<BrowserViewModel> {
+        self.dispatch(Action::UpdatePwaShortcutPath {
+            id: id.into(),
+            path: path.into(),
+        })
+    }
+    pub fn list_pwa_apps(&self) -> Result<Vec<PwaAppInfo>> {
+        Ok(self.lock()?.model.pwas.values().cloned().collect())
+    }
+    pub fn record_blocked_request(&self, tab_id: &str) -> Result<BrowserViewModel> {
+        self.dispatch(Action::RecordBlockedRequest(tab_id.into()))
+    }
+    pub fn toggle_site_allowlist(&self, host: &str) -> Result<BrowserViewModel> {
+        self.dispatch(Action::ToggleSiteAllowlist(host.into()))
+    }
+    pub fn set_adblock_enabled(&self, enabled: bool) -> Result<BrowserViewModel> {
+        self.update_setting("adblock.enabled", &enabled.to_string())
+    }
+
+    pub fn pending_ops(&self, limit: usize) -> Result<Vec<SyncOp>> {
+        self.lock()?.store.pending(limit)
+    }
+    pub fn acknowledge(&self, op_id: &str, watermark: i64) -> Result<bool> {
+        let mut state = self.lock()?;
+        let changed = state.store.conn.execute(
+            "UPDATE sync_oplog SET synced_watermark=? WHERE op_id=? AND synced_watermark IS NULL",
+            (watermark, op_id),
+        )?;
+        state.model.pending -= changed as i64;
+        Ok(changed != 0)
+    }
+    /// Returns whether this operation won its register. Stale operations are
+    /// still logged once, and advance the local HLC on first receipt.
+    pub fn apply_remote_op(&self, op: SyncOp) -> Result<bool> {
+        let mut state = self.lock()?;
+        if let Some(model) = state.store.apply_remote_op(op, now())? {
+            state.model = model;
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+    pub fn get_sync_status_json(&self) -> Result<String> {
+        let state = self.lock()?;
+        Ok(serde_json::json!({"deviceNodeId":state.model.device_node_id,"pendingOps":state.model.pending,"hlc":state.store.clock.encode()}).to_string())
+    }
+}
