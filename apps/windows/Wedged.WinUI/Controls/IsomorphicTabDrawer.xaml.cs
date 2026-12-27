@@ -5,8 +5,9 @@ using Wedged.WinUI.Motion;
 namespace Wedged.WinUI.Controls;
 
 /// <summary>
-/// Pull-up vertical tab sheet for Narrow Mode (&lt; 760dip).
-/// Backed by the EXACT same <see cref="WorkspaceTabTreeView"/> component as the Wide Sidebar.
+/// Narrow Mode isomorphic tab overview layer (&lt; 760dip).
+/// Backed by the EXACT same 3-pane <see cref="WorkspaceTabTreeView"/> as the Wide Sidebar,
+/// and unfolds continuously around the hero-morphing floating bottom capsule.
 /// </summary>
 public sealed partial class IsomorphicTabDrawer : UserControl
 {
@@ -16,6 +17,7 @@ public sealed partial class IsomorphicTabDrawer : UserControl
 
     public WorkspaceTabTreeView IsomorphicWorkspaceView => WorkspaceView;
     public UIElement HandleRegion => DrawerHandleBar;
+    public FrameworkElement SurfaceElement => DrawerSurfaceBorder;
 
     public IsomorphicTabDrawer()
     {

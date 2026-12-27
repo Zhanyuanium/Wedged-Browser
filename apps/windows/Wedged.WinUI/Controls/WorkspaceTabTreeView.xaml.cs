@@ -1,22 +1,37 @@
+using System.Numerics;
+using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
-using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Input;
-using Microsoft.UI.Xaml.Media;
 using Wedged.WinUI.Contracts;
+using Windows.Foundation;
 using Windows.System;
-using Windows.UI;
 
 namespace Wedged.WinUI.Controls;
 
 /// <summary>
 /// Shared isomorphic Space -> Pinned Grid -> Hierarchical Vertical Tab Tree view
 /// consumed identically by both Wide Mode Sidebar and Narrow Mode Pull-Up Drawer.
+/// Renders a true 3-pane (Prev / Current / Next) horizontal paging stage for 1:1 continuous Space switching,
+/// while strictly confining swipe gesture zones to real tab content + Spaces strip so blank sidebar space
+/// acts as a native Windows 11 window drag region.
 /// </summary>
 public sealed partial class WorkspaceTabTreeView : UserControl
 {
+    private const float InterPaneGapDip = 12f;
+
     private string _selectedNewSpaceAccent = "#4CC2FF";
     private Func<string, IReadOnlyList<ContextMenuItem>>? _contextMenuProvider;
+
+    private Visual? _clipHostVisual;
+    private Visual? _trackVisual;
+    private Visual? _prevPaneVisual;
+    private Visual? _currentPaneVisual;
+    private Visual? _nextPaneVisual;
+
+    private float _paneWidth = 244f;
+    private int _spaceCount;
 
     public event Action<string>? TabActivated;
     public event Action<string>? TabClosed;
@@ -24,13 +39,100 @@ public sealed partial class WorkspaceTabTreeView : UserControl
     public event Action<string>? SpaceSelected;
     public event Action<string, string>? SpaceCreated;
     public event Action<string, string>? TabContextActionInvoked;
+    public event Action? LayoutGeometryChanged;
 
-    public UIElement SwipeGestureRegion => WorkspaceRootGrid;
-    public UIElement SwipeAnimatedContent => SwipeContentPanel;
+    /// <summary>
+    /// Strict horizontal Space swipe surfaces: ONLY the actual tab list items area + Spaces indicator strip.
+    /// NEVER covers blank sidebar empty space below the tab list!
+    /// </summary>
+    public UIElement TabListSwipeRegion => CurrentSpacePane.TabListSwipeAreaElement;
+    public UIElement SpacesStripSwipeRegion => SpacesSwitcherBorder;
+    public UIElement PagingTrackElement => SpacePagingTrack;
+
+    public float PagingStrideDip => Math.Max(_paneWidth, 180f) + InterPaneGapDip;
+    public bool CanPageSpaces => _spaceCount >= 2;
 
     public WorkspaceTabTreeView()
     {
         InitializeComponent();
+
+        CurrentSpacePane.TabActivated += id => TabActivated?.Invoke(id);
+        CurrentSpacePane.TabClosed += id => TabClosed?.Invoke(id);
+        CurrentSpacePane.NewTabRequested += () => NewTabRequested?.Invoke();
+        CurrentSpacePane.TabRightTappedRequested += OnPaneTabRightTapped;
+        CurrentSpacePane.TabListSwipeAreaElement.SizeChanged += (_, _) => LayoutGeometryChanged?.Invoke();
+
+        Loaded += OnLoaded;
+    }
+
+    private void OnLoaded(object sender, RoutedEventArgs e)
+    {
+        EnsurePagingVisuals();
+        PositionAdjacentPanes();
+    }
+
+    private void EnsurePagingVisuals()
+    {
+        if (_trackVisual is not null)
+        {
+            return;
+        }
+
+        ElementCompositionPreview.SetIsTranslationEnabled(SpacePagingTrack, true);
+        ElementCompositionPreview.SetIsTranslationEnabled(PrevSpacePane, true);
+        ElementCompositionPreview.SetIsTranslationEnabled(CurrentSpacePane, true);
+        ElementCompositionPreview.SetIsTranslationEnabled(NextSpacePane, true);
+
+        _clipHostVisual = ElementCompositionPreview.GetElementVisual(SpacePagingClipHost);
+        _trackVisual = ElementCompositionPreview.GetElementVisual(SpacePagingTrack);
+        _prevPaneVisual = ElementCompositionPreview.GetElementVisual(PrevSpacePane);
+        _currentPaneVisual = ElementCompositionPreview.GetElementVisual(CurrentSpacePane);
+        _nextPaneVisual = ElementCompositionPreview.GetElementVisual(NextSpacePane);
+
+        _clipHostVisual.Clip = _clipHostVisual.Compositor.CreateInsetClip(0f, 0f, 0f, 0f);
+    }
+
+    private void OnSpacePagingHostSizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        if (e.NewSize.Width > 1)
+        {
+            _paneWidth = (float)e.NewSize.Width;
+            PositionAdjacentPanes();
+            LayoutGeometryChanged?.Invoke();
+        }
+    }
+
+    private void PositionAdjacentPanes()
+    {
+        EnsurePagingVisuals();
+        var stride = PagingStrideDip;
+
+        if (_prevPaneVisual is not null)
+        {
+            _prevPaneVisual.Properties.InsertVector3("Translation", new Vector3(-stride, 0f, 0f));
+        }
+        if (_currentPaneVisual is not null)
+        {
+            _currentPaneVisual.Properties.InsertVector3("Translation", Vector3.Zero);
+        }
+        if (_nextPaneVisual is not null)
+        {
+            _nextPaneVisual.Properties.InsertVector3("Translation", new Vector3(stride, 0f, 0f));
+        }
+    }
+
+    /// <summary>
+    /// Instantly re-centers the 3-pane paging track to X=0 right after BindViewModel swaps the Spaces,
+    /// eliminating any visual jump or flicker.
+    /// </summary>
+    public void ResetPagingTrackImmediate()
+    {
+        EnsurePagingVisuals();
+        if (_trackVisual is not null)
+        {
+            _trackVisual.StopAnimation("Translation");
+            _trackVisual.Properties.InsertVector3("Translation", Vector3.Zero);
+        }
     }
 
     public void SetContextMenuProvider(Func<string, IReadOnlyList<ContextMenuItem>> provider)
@@ -40,73 +142,96 @@ public sealed partial class WorkspaceTabTreeView : UserControl
 
     public void SetNewTabAutomationId(string automationId)
     {
-        AutomationProperties.SetAutomationId(NewTabActionButton, automationId);
+        CurrentSpacePane.SetNewTabAutomationId(automationId);
     }
 
     public void BindViewModel(BrowserViewModel vm)
     {
-        var activeSpace = vm.Spaces.FirstOrDefault(s => s.Id == vm.ActiveSpaceId) ?? vm.Spaces.FirstOrDefault();
-        if (activeSpace is null)
+        var spaces = vm.Spaces;
+        _spaceCount = spaces.Count;
+
+        if (spaces.Count == 0)
         {
-            SpaceNameText.Text = "Wedged";
-            SpaceTabCountText.Text = "0 tabs";
-            PinnedSectionPanel.Visibility = Visibility.Collapsed;
-            PinnedTabsRepeater.ItemsSource = Array.Empty<TabDisplayItem>();
-            TreeTabsRepeater.ItemsSource = Array.Empty<TabDisplayItem>();
+            CurrentSpacePane.BindSpace(null, isInteractivePane: true);
+            PrevSpacePane.BindSpace(null, isInteractivePane: false);
+            NextSpacePane.BindSpace(null, isInteractivePane: false);
+            PrevSpacePane.Visibility = Visibility.Collapsed;
+            NextSpacePane.Visibility = Visibility.Collapsed;
             SpacesRepeater.ItemsSource = Array.Empty<SpaceDisplayItem>();
+            ResetPagingTrackImmediate();
             return;
         }
 
-        var accent = WedgedUiHelpers.ParseHexColor(activeSpace.AccentHex, Color.FromArgb(255, 76, 194, 255));
-        SpaceAccentDot.Background = new SolidColorBrush(accent);
-        SpaceNameText.Text = activeSpace.Name;
-        var totalTabs = activeSpace.PinnedTabs.Count + activeSpace.TreeTabs.Count;
-        SpaceTabCountText.Text = totalTabs == 1 ? "1 tab" : $"{totalTabs} tabs";
-
-        var pinnedItems = new List<TabDisplayItem>(activeSpace.PinnedTabs.Count);
-        foreach (var tab in activeSpace.PinnedTabs)
+        var activeIdx = -1;
+        for (var i = 0; i < spaces.Count; i++)
         {
-            pinnedItems.Add(new TabDisplayItem(tab, accent));
+            if (spaces[i].Id == vm.ActiveSpaceId)
+            {
+                activeIdx = i;
+                break;
+            }
+        }
+        if (activeIdx < 0)
+        {
+            activeIdx = 0;
         }
 
-        PinnedSectionPanel.Visibility = pinnedItems.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        PinnedTabsRepeater.ItemsSource = pinnedItems;
+        var activeSpace = spaces[activeIdx];
+        CurrentSpacePane.BindSpace(activeSpace, isInteractivePane: true);
 
-        var treeItems = new List<TabDisplayItem>(activeSpace.TreeTabs.Count);
-        foreach (var tab in activeSpace.TreeTabs)
+        if (spaces.Count >= 2)
         {
-            treeItems.Add(new TabDisplayItem(tab, accent));
+            var prevSpace = spaces[(activeIdx - 1 + spaces.Count) % spaces.Count];
+            var nextSpace = spaces[(activeIdx + 1) % spaces.Count];
+            PrevSpacePane.BindSpace(prevSpace, isInteractivePane: false);
+            NextSpacePane.BindSpace(nextSpace, isInteractivePane: false);
+            PrevSpacePane.Visibility = Visibility.Visible;
+            NextSpacePane.Visibility = Visibility.Visible;
         }
-        TreeTabsRepeater.ItemsSource = treeItems;
+        else
+        {
+            PrevSpacePane.BindSpace(null, isInteractivePane: false);
+            NextSpacePane.BindSpace(null, isInteractivePane: false);
+            PrevSpacePane.Visibility = Visibility.Collapsed;
+            NextSpacePane.Visibility = Visibility.Collapsed;
+        }
 
-        var spaceItems = new List<SpaceDisplayItem>(vm.Spaces.Count);
-        foreach (var space in vm.Spaces)
+        var spaceItems = new List<SpaceDisplayItem>(spaces.Count);
+        foreach (var space in spaces)
         {
             spaceItems.Add(new SpaceDisplayItem(space, space.Id == activeSpace.Id));
         }
         SpacesRepeater.ItemsSource = spaceItems;
+
+        PositionAdjacentPanes();
+        ResetPagingTrackImmediate();
+        LayoutGeometryChanged?.Invoke();
     }
 
-    private void OnTabTileClick(object sender, RoutedEventArgs e)
+    /// <summary>
+    /// Collects interactive Passthrough elements inside the workspace view (excluding empty space below the tab list).
+    /// </summary>
+    public void CollectPassthroughElements(
+        List<FrameworkElement> unclippedElements,
+        List<FrameworkElement> scrollClippedElements,
+        out FrameworkElement scrollClipContainer)
     {
-        if (sender is FrameworkElement { Tag: string tabId })
+        scrollClipContainer = CurrentSpacePane.ScrollClipElement;
+        CurrentSpacePane.CollectPassthroughElements(scrollClippedElements);
+
+        if (SpacesSwitcherBorder.Visibility == Visibility.Visible &&
+            SpacesSwitcherBorder.ActualWidth > 1 &&
+            SpacesSwitcherBorder.ActualHeight > 1)
         {
-            TabActivated?.Invoke(tabId);
+            unclippedElements.Add(SpacesSwitcherBorder);
         }
     }
 
-    private void OnCloseTabClick(object sender, RoutedEventArgs e)
-    {
-        if (sender is FrameworkElement { Tag: string tabId })
-        {
-            TabClosed?.Invoke(tabId);
-        }
-    }
+    public bool TryGetActiveTabSlotRect(UIElement relativeTo, out Rect targetRect) =>
+        CurrentSpacePane.TryGetActiveTabSlotRect(relativeTo, out targetRect);
 
-    private void OnNewTabClick(object sender, RoutedEventArgs e)
-    {
-        NewTabRequested?.Invoke();
-    }
+    public void SetActiveRowMorphOpacity(double opacity) =>
+        CurrentSpacePane.SetActiveRowMorphOpacity(opacity);
 
     private void OnSpaceButtonClick(object sender, RoutedEventArgs e)
     {
@@ -116,25 +241,9 @@ public sealed partial class WorkspaceTabTreeView : UserControl
         }
     }
 
-    private void OnTabRowPointerEntered(object sender, PointerRoutedEventArgs e)
+    private void OnPaneTabRightTapped(FrameworkElement target, string tabId, Point position)
     {
-        if (sender is Grid row && FindCloseButton(row) is Button closeBtn)
-        {
-            closeBtn.Opacity = 0.85;
-        }
-    }
-
-    private void OnTabRowPointerExited(object sender, PointerRoutedEventArgs e)
-    {
-        if (sender is Grid row && FindCloseButton(row) is Button closeBtn)
-        {
-            closeBtn.Opacity = 0.0;
-        }
-    }
-
-    private void OnTabRightTapped(object sender, RightTappedRoutedEventArgs e)
-    {
-        if (_contextMenuProvider is null || sender is not FrameworkElement { Tag: string tabId } target)
+        if (_contextMenuProvider is null)
         {
             return;
         }
@@ -147,8 +256,7 @@ public sealed partial class WorkspaceTabTreeView : UserControl
 
         var flyout = new MenuFlyout();
         PopulateMenuItems(flyout.Items, descriptors, tabId);
-        flyout.ShowAt(target, e.GetPosition(target));
-        e.Handled = true;
+        flyout.ShowAt(target, position);
     }
 
     private void PopulateMenuItems(
@@ -251,24 +359,5 @@ public sealed partial class WorkspaceTabTreeView : UserControl
         NewSpaceNameInput.Text = string.Empty;
         NewSpaceFlyout.Hide();
         SpaceCreated?.Invoke(name, _selectedNewSpaceAccent);
-    }
-
-    private static Button? FindCloseButton(DependencyObject root)
-    {
-        var count = VisualTreeHelper.GetChildrenCount(root);
-        for (var i = 0; i < count; i++)
-        {
-            var child = VisualTreeHelper.GetChild(root, i);
-            if (child is Button btn && btn.Name == "CloseTabButton")
-            {
-                return btn;
-            }
-            var nested = FindCloseButton(child);
-            if (nested is not null)
-            {
-                return nested;
-            }
-        }
-        return null;
     }
 }

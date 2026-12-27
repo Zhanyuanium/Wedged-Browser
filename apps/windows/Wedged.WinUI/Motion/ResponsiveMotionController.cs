@@ -6,92 +6,122 @@ using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
+using Wedged.WinUI.Controls;
+using Windows.Foundation;
 
 namespace Wedged.WinUI.Motion;
 
 /// <summary>
 /// 120Hz interactive composition motion engine for Wedged's responsive Windows 11 shell.
-/// Enforces 1:1 continuous progress binding, mid-flight spring interruptibility,
-/// true initial-velocity projection, hardware DWM rounded-corner clipping, and zero FFI calls per frame.
+/// Powers:
+///   1. Narrow Mode horizontal capsule scrub with coordinated dual-viewport parallax pan (~0.42x capsule ratio).
+///   2. Narrow Mode pull-up continuous Hero Morph directly from bottom capsule into the active tab row.
+///   3. True 3-pane continuous horizontal Space paging (strictly over tab content + Spaces strip).
+///   4. Continuous GPU-only webpage scroll capsule shrink (zero WebView2 layout height mutation).
+/// Every gesture enforces 1:1 progress binding, mid-flight interruptibility, true velocity projection, and zero FFI per frame.
 /// </summary>
 public sealed partial class ResponsiveMotionController : IInteractionTrackerOwner, IDisposable
 {
-    private const float HorizontalScrubCommitProjectionPx = 72f;
-    private const float HorizontalScrubMaxTravelPx = 148f;
     private const float HorizontalProjectionTauSec = 0.16f;
     private const float VerticalProjectionTauSec = 0.18f;
-    private const float SpaceSwipeCommitProjectionPx = 68f;
-    private const float SpaceSwipeMaxTravelPx = 128f;
+    private const float ScrubCommitProgressThreshold = 0.34f;
+    private const float CapsuleParallaxRatio = 0.42f;
+    private const float CapsuleRestCornerRadiusDip = 26f;
+    private const float ActiveTabRowCornerRadiusDip = 10f;
     private const float ScrollShrinkFullDistanceDip = 96f;
     private const float ScrollExpandFullDistanceDip = 72f;
 
     private Compositor? _compositor;
 
-    // Capsule + Drawer composition visuals
-    private UIElement? _capsuleElement;
+    // Narrow Mode Capsule + Hero Morph + Parallax Stage visuals
+    private FrameworkElement? _stageRootElement;
+    private FrameworkElement? _capsuleElement;
     private Visual? _capsuleVisual;
+    private HardwareRoundedClipHandle? _capsuleClip;
+    private UIElement? _capsuleChromeContent;
+    private UIElement? _capsuleMorphTabContent;
     private UIElement? _scrubFeedbackElement;
     private Visual? _scrubFeedbackVisual;
-    private UIElement? _drawerElement;
+    private ParallaxViewportStage? _parallaxStage;
+
+    private FrameworkElement? _drawerElement;
     private Visual? _drawerVisual;
     private UIElement? _drawerHandleElement;
     private UIElement? _scrimElement;
     private Visual? _scrimVisual;
+    private Func<Rect?>? _activeTabTargetRectProvider;
+    private Action<double>? _activeTabRowOpacitySetter;
 
     // Native Composition InteractionTracker + VisualInteractionSource (DirectManipulation)
     private InteractionTracker? _capsuleTracker;
     private VisualInteractionSource? _capsuleInteractionSource;
-    private CompositionPropertySet? _motionProps;
 
-    // Active gesture axis & state
+    // Active capsule gesture axis & state
     private GestureAxis _activeCapsuleAxis = GestureAxis.None;
-    private float _capsuleScrubX;
-    private float _drawerClosedHeight = 520f;
-    private float _drawerCurrentY = 520f;
-    private bool _isDrawerOpen;
     private bool _isCapsulePointerActive;
 
-    // Continuous scroll-shrink state (pure GPU transform; never mutates WebView layout height)
+    // 1. Horizontal dual-viewport parallax scrub state
+    private float _scrubProgress;
+    private float _scrubCapsuleVisualX;
+    private bool _isScrubSessionActive;
+    private int _pendingScrubCommitDelta;
+    private SpringFlightState _scrubProgressFlight;
+    private SpringFlightState _scrubCapsuleXFlight;
+    private readonly VelocityEstimator _scrubVelocity = new();
+
+    // 2. Vertical Hero Morph drawer state (0.0 = floating capsule at rest, 1.0 = active tab row in open overview)
+    private float _drawerProgress;
+    private float _drawerTravelDistanceDip = 420f;
+    private bool _isDrawerOpen;
+    private bool _pendingDrawerTargetOpen;
+    private Rect _cachedTargetActiveTabRect;
+    private bool _hasCachedTargetRect;
+    private SpringFlightState _drawerMorphFlight;
+    private readonly VelocityEstimator _drawerVelocity = new();
+
+    // 3. Continuous scroll-shrink state (pure GPU transform; never mutates WebView height)
     private float _scrollShrinkProgress;
     private float _scrollTranslateY;
     private float _scrollScale = 1f;
+    private SpringFlightState _scrollResetFlight;
 
-    // Analytical spring trackers for exact mid-flight interruptibility
-    private SpringFlightState _capsuleFlight;
-    private SpringFlightState _drawerFlight;
-    private readonly VelocityEstimator _capsuleVelocity = new();
-    private readonly VelocityEstimator _drawerVelocity = new();
+    // 4. Attached 3-pane horizontal Space paging channels (Wide Sidebar & Narrow Drawer)
+    private readonly List<SpacePagingChannel> _spaceChannels = new();
 
-    // Attached horizontal Space swipe surfaces (wide sidebar & narrow drawer share the exact same physics)
-    private readonly List<SpaceSwipeChannel> _spaceChannels = new();
-
-    // Trackpad wheel-scrub settle timers (per-channel)
+    // Trackpad wheel-scrub settle timer
     private DispatcherTimer? _capsuleWheelSettleTimer;
+    private bool _isRenderingHooked;
     private bool _disposed;
 
     /// <summary>
-    /// Fired ONCE when a horizontal capsule scrub settles on an adjacent tab (-1 = previous, +1 = next).
-    /// Zero FFI calls occur during 120Hz frame updates.
+    /// Fired ONCE when horizontal capsule scrub begins so host can prepare adjacent tab previews.
     /// </summary>
-    public event Action<int>? TabScrubCommitted;
+    public event Action? TabScrubStarted;
 
     /// <summary>
-    /// Fired continuously on UI gesture updates for lightweight visual scrub hint text (direction &amp; normalized progress).
-    /// Pure UI-only feedback; never invokes Rust FFI.
+    /// Fired ONCE when the horizontal parallax spring settles (-1 = prev, 0 = cancelled/snap back, +1 = next).
+    /// Zero FFI calls happen during 120Hz frames.
+    /// </summary>
+    public event Action<int>? TabScrubSettled;
+
+    /// <summary>
+    /// Fired continuously on UI gesture updates for lightweight scrub hint text. Pure UI-only feedback.
     /// </summary>
     public event Action<float>? TabScrubPreviewChanged;
 
     /// <summary>
-    /// Fired ONCE when the pull-up drawer opens or closes.
+    /// Fired ONCE when the pull-up hero morph settles open or closed.
     /// </summary>
     public event Action<bool>? DrawerOpenStateChanged;
 
     /// <summary>
-    /// Fired ONCE when a horizontal Space swipe settles (-1 = previous space, +1 = next space).
+    /// Fired ONCE when a 3-pane horizontal Space paging spring settles on an adjacent Space (-1 or +1).
     /// </summary>
     public event Action<int>? SpaceSwipeCommitted;
 
     public bool IsDrawerOpen => _isDrawerOpen;
+    public float DrawerProgress => _drawerProgress;
     public float ScrollShrinkProgress => _scrollShrinkProgress;
 
     /// <summary>
@@ -116,19 +146,33 @@ public sealed partial class ResponsiveMotionController : IInteractionTrackerOwne
     }
 
     public void AttachNarrowCapsuleAndDrawer(
-        UIElement capsuleElement,
+        FrameworkElement stageRootElement,
+        FrameworkElement capsuleElement,
+        HardwareRoundedClipHandle? capsuleClip,
+        UIElement capsuleChromeContent,
+        UIElement capsuleMorphTabContent,
         UIElement? scrubFeedbackElement,
-        UIElement drawerElement,
+        ParallaxViewportStage parallaxStage,
+        FrameworkElement drawerElement,
         UIElement? drawerHandleElement,
-        UIElement scrimElement)
+        UIElement scrimElement,
+        Func<Rect?> activeTabTargetRectProvider,
+        Action<double> activeTabRowOpacitySetter)
     {
         DetachNarrowCapsuleAndDrawer();
 
+        _stageRootElement = stageRootElement;
         _capsuleElement = capsuleElement;
+        _capsuleClip = capsuleClip;
+        _capsuleChromeContent = capsuleChromeContent;
+        _capsuleMorphTabContent = capsuleMorphTabContent;
         _scrubFeedbackElement = scrubFeedbackElement;
+        _parallaxStage = parallaxStage;
         _drawerElement = drawerElement;
         _drawerHandleElement = drawerHandleElement;
         _scrimElement = scrimElement;
+        _activeTabTargetRectProvider = activeTabTargetRectProvider;
+        _activeTabRowOpacitySetter = activeTabRowOpacitySetter;
 
         ElementCompositionPreview.SetIsTranslationEnabled(capsuleElement, true);
         ElementCompositionPreview.SetIsTranslationEnabled(drawerElement, true);
@@ -142,27 +186,18 @@ public sealed partial class ResponsiveMotionController : IInteractionTrackerOwne
         {
             ElementCompositionPreview.SetIsTranslationEnabled(scrubFeedbackElement, true);
             _scrubFeedbackVisual = ElementCompositionPreview.GetElementVisual(scrubFeedbackElement);
+            _scrubFeedbackVisual.Opacity = 0f;
         }
-
-        _motionProps = _compositor.CreatePropertySet();
-        _motionProps.InsertScalar("DrawerHeight", _drawerClosedHeight);
-        _motionProps.InsertScalar("ScrubProgress", 0f);
 
         // Configure native Microsoft.UI.Composition.Interactions.InteractionTracker + VisualInteractionSource
         SetupInteractionTracker(_capsuleVisual);
 
-        // Bind scrim opacity directly on the compositor thread to drawer Translation.Y
-        BindDrawerScrimExpression();
-
-        // Bind scrub indicator opacity/offset on the compositor thread to capsule Translation.X
-        BindScrubFeedbackExpression();
-
-        // Set initial closed position for drawer without flash
-        _drawerCurrentY = _drawerClosedHeight;
-        _drawerVisual.Properties.InsertVector3("Translation", new Vector3(0f, _drawerClosedHeight, 0f));
-        _capsuleVisual.Properties.InsertVector3("Translation", Vector3.Zero);
-        _capsuleVisual.Scale = Vector3.One;
-        _capsuleVisual.Opacity = 1f;
+        // Initial closed state at rest (progress = 0)
+        _drawerProgress = 0f;
+        _isDrawerOpen = false;
+        _scrubProgress = 0f;
+        _scrubCapsuleVisualX = 0f;
+        ApplyHeroMorphVisualState(0f);
 
         // Wire capsule orthogonal pointer/manipulation/wheel handlers (strictly confined to physical pill bounds)
         capsuleElement.ManipulationMode = ManipulationModes.TranslateX | ManipulationModes.TranslateY | ManipulationModes.TranslateInertia;
@@ -189,74 +224,97 @@ public sealed partial class ResponsiveMotionController : IInteractionTrackerOwne
         _capsuleWheelSettleTimer.Tick += OnCapsuleWheelSettleTick;
     }
 
-    public void UpdateDrawerBounds(double drawerHeight)
+    public void UpdateDrawerBounds(double stageHeight)
     {
-        var clamped = (float)Math.Clamp(drawerHeight, 260.0, 960.0);
-        if (Math.Abs(clamped - _drawerClosedHeight) < 1f)
-        {
-            return;
-        }
-
-        _drawerClosedHeight = clamped;
-        _motionProps?.InsertScalar("DrawerHeight", clamped);
+        var travel = (float)Math.Clamp(stageHeight * 0.62, 240.0, 560.0);
+        _drawerTravelDistanceDip = travel;
+        _hasCachedTargetRect = false;
 
         if (_capsuleTracker is not null)
         {
-            _capsuleTracker.MinPosition = new Vector3(-HorizontalScrubMaxTravelPx, -clamped, 0f);
-            _capsuleTracker.MaxPosition = new Vector3(HorizontalScrubMaxTravelPx, 0f, 0f);
+            _capsuleTracker.MinPosition = new Vector3(-260f, -travel, 0f);
+            _capsuleTracker.MaxPosition = new Vector3(260f, 0f, 0f);
         }
 
-        if (!_isDrawerOpen && _drawerVisual is not null && !_drawerFlight.IsActive)
+        if (!_drawerMorphFlight.IsActive && !_isCapsulePointerActive)
         {
-            _drawerCurrentY = clamped;
-            _drawerVisual.Properties.InsertVector3("Translation", new Vector3(0f, clamped, 0f));
+            ApplyHeroMorphVisualState(_isDrawerOpen ? 1f : 0f);
         }
     }
 
-    public void AttachSpaceSwipeSurface(UIElement gestureRegion, UIElement animatedContent)
+    /// <summary>
+    /// Attaches true 3-pane continuous horizontal Space paging strictly to the workspace's
+    /// TabListSwipeRegion and SpacesStripSwipeRegion (NEVER empty sidebar blank space!).
+    /// </summary>
+    public void AttachSpacePagingView(WorkspaceTabTreeView workspaceView)
     {
-        ElementCompositionPreview.SetIsTranslationEnabled(animatedContent, true);
-        var visual = ElementCompositionPreview.GetElementVisual(animatedContent);
-        var channel = new SpaceSwipeChannel(this, gestureRegion, visual);
+        var channel = new SpacePagingChannel(this, workspaceView);
         _spaceChannels.Add(channel);
     }
 
     /// <summary>
-    /// Programmatically opens or closes the isomorphic tab drawer using the exact same
-    /// physical spring solver (remains 100% interruptible mid-flight).
+    /// Programmatically opens or closes the isomorphic tab overview via the exact same
+    /// continuous Hero Morph spring solver (100% interruptible mid-flight).
     /// </summary>
-    public void SetDrawerOpen(bool open, float initialVelocityY = 0f)
+    public void SetDrawerOpen(bool open, float initialVelocityProgressPerSec = 0f)
     {
-        if (_drawerVisual is null || _compositor is null)
+        var target = open ? 1f : 0f;
+        _pendingDrawerTargetOpen = open;
+
+        if (_capsuleVisual is null || _drawerVisual is null)
         {
+            _drawerProgress = target;
+            var changedImmediate = _isDrawerOpen != open;
             _isDrawerOpen = open;
-            DrawerOpenStateChanged?.Invoke(open);
+            if (changedImmediate)
+            {
+                DrawerOpenStateChanged?.Invoke(open);
+            }
             return;
         }
 
-        // Capture live mid-flight position if already animating
-        var currentY = SampleDrawerY();
-        _drawerCurrentY = currentY;
-        _drawerVisual.StopAnimation("Translation");
-        _drawerVisual.Properties.InsertVector3("Translation", new Vector3(0f, currentY, 0f));
-
-        var targetY = open ? 0f : _drawerClosedHeight;
-        var changed = _isDrawerOpen != open;
-        _isDrawerOpen = open;
-
-        var spring = CreateSpring(_compositor, dampingRatio: 0.80f, periodMs: 56);
-        spring.FinalValue = new Vector3(0f, targetY, 0f);
-        spring.InitialVelocity = new Vector3(0f, Math.Clamp(initialVelocityY, -3200f, 3200f), 0f);
-
-        _drawerFlight = SpringFlightState.Start(currentY, targetY, initialVelocityY, 0.80f, 0.056f);
-        _drawerVisual.StartAnimation("Translation", spring);
-
-        // Gently settle capsule back to its neutral transform when drawer opens/closes
-        if (open)
+        // Cancel any active horizontal scrub cleanly before morphing vertically
+        if (_isScrubSessionActive)
         {
-            ResetScrollShrinkWithSpring();
+            _scrubProgressFlight.Stop();
+            _scrubCapsuleXFlight.Stop();
+            _scrubProgress = 0f;
+            _scrubCapsuleVisualX = 0f;
+            _isScrubSessionActive = false;
+            _pendingScrubCommitDelta = 0;
+            _parallaxStage?.CancelImmediate();
+            UpdateScrubFeedbackVisual(0f);
         }
 
+        if (open)
+        {
+            _scrollShrinkProgress = 0f;
+            _scrollTranslateY = 0f;
+            _scrollScale = 1f;
+            _scrollResetFlight.Stop();
+        }
+
+        RefreshTargetActiveTabRect();
+
+        var current = _drawerMorphFlight.IsActive ? _drawerMorphFlight.SampleCurrent() : _drawerProgress;
+        _drawerProgress = current;
+
+        if (_scrimElement is not null)
+        {
+            _scrimElement.IsHitTestVisible = open;
+        }
+
+        _drawerMorphFlight = SpringFlightState.Start(
+            current,
+            target,
+            Math.Clamp(initialVelocityProgressPerSec, -12f, 12f),
+            dampingRatio: 0.82f,
+            periodSec: 0.056f);
+
+        EnsureRenderingLoopActive();
+
+        var changed = _isDrawerOpen != open;
+        _isDrawerOpen = open;
         if (changed)
         {
             DrawerOpenStateChanged?.Invoke(open);
@@ -270,7 +328,8 @@ public sealed partial class ResponsiveMotionController : IInteractionTrackerOwne
     /// </summary>
     public void OnViewportScrolled(double deltaY, double scrollTopY)
     {
-        if (_capsuleVisual is null || _compositor is null || _isDrawerOpen || _isCapsulePointerActive)
+        if (_capsuleVisual is null || _isDrawerOpen || _drawerProgress > 0.01f ||
+            _isCapsulePointerActive || _isScrubSessionActive)
         {
             return;
         }
@@ -300,38 +359,27 @@ public sealed partial class ResponsiveMotionController : IInteractionTrackerOwne
             return;
         }
 
+        _scrollResetFlight.Stop();
         _scrollShrinkProgress = next;
         ApplyCapsuleScrollTransformImmediate(next);
     }
 
     public void ResetScrollShrinkWithSpring()
     {
-        _scrollShrinkProgress = 0f;
-        if (_capsuleVisual is null || _compositor is null)
+        if (_scrollShrinkProgress <= 0.001f)
         {
+            _scrollShrinkProgress = 0f;
             return;
         }
 
-        var springPos = CreateSpring(_compositor, dampingRatio: 0.82f, periodMs: 50);
-        springPos.FinalValue = new Vector3(_capsuleScrubX, 0f, 0f);
-        _capsuleVisual.StartAnimation("Translation", springPos);
-
-        var springScale = CreateSpring(_compositor, dampingRatio: 0.84f, periodMs: 52);
-        springScale.FinalValue = Vector3.One;
-        _capsuleVisual.StartAnimation("Scale", springScale);
-
-        var opacityAnim = _compositor.CreateScalarKeyFrameAnimation();
-        opacityAnim.InsertKeyFrame(1f, 1f);
-        opacityAnim.Duration = TimeSpan.FromMilliseconds(160);
-        _capsuleVisual.StartAnimation("Opacity", opacityAnim);
-
-        _scrollTranslateY = 0f;
-        _scrollScale = 1f;
+        var start = _scrollShrinkProgress;
+        _scrollResetFlight = SpringFlightState.Start(start, 0f, 0f, dampingRatio: 0.84f, periodSec: 0.052f);
+        EnsureRenderingLoopActive();
     }
 
     private void ApplyCapsuleScrollTransformImmediate(float progress)
     {
-        if (_capsuleVisual is null)
+        if (_capsuleVisual is null || _drawerProgress > 0.01f || _drawerMorphFlight.IsActive)
         {
             return;
         }
@@ -346,15 +394,7 @@ public sealed partial class ResponsiveMotionController : IInteractionTrackerOwne
         _scrollScale = 1f - (progress * 0.14f);
         var opacity = 1f - (progress * 0.20f);
 
-        _capsuleVisual.StopAnimation("Scale");
-        _capsuleVisual.StopAnimation("Opacity");
-
-        if (!_capsuleFlight.IsActive)
-        {
-            _capsuleVisual.StopAnimation("Translation");
-            _capsuleVisual.Properties.InsertVector3("Translation", new Vector3(_capsuleScrubX, _scrollTranslateY, 0f));
-        }
-
+        _capsuleVisual.Properties.InsertVector3("Translation", new Vector3(_scrubCapsuleVisualX, _scrollTranslateY, 0f));
         _capsuleVisual.Scale = new Vector3(_scrollScale, _scrollScale, 1f);
         _capsuleVisual.Opacity = opacity;
     }
@@ -367,8 +407,8 @@ public sealed partial class ResponsiveMotionController : IInteractionTrackerOwne
         }
 
         _capsuleTracker = InteractionTracker.CreateWithOwner(_compositor, this);
-        _capsuleTracker.MinPosition = new Vector3(-HorizontalScrubMaxTravelPx, -_drawerClosedHeight, 0f);
-        _capsuleTracker.MaxPosition = new Vector3(HorizontalScrubMaxTravelPx, 0f, 0f);
+        _capsuleTracker.MinPosition = new Vector3(-260f, -_drawerTravelDistanceDip, 0f);
+        _capsuleTracker.MaxPosition = new Vector3(260f, 0f, 0f);
 
         _capsuleInteractionSource = VisualInteractionSource.Create(capsuleVisual);
         _capsuleInteractionSource.PositionXSourceMode = InteractionSourceMode.EnabledWithInertia;
@@ -379,62 +419,215 @@ public sealed partial class ResponsiveMotionController : IInteractionTrackerOwne
             VisualInteractionSourceRedirectionMode.CapableTouchpadAndPointerWheel;
 
         _capsuleTracker.InteractionSources.Add(_capsuleInteractionSource);
-
-        // Configure inertia resting values for true velocity-projected spring snapping on X
-        var snapNext = InteractionTrackerInertiaRestingValue.Create(_compositor);
-        snapNext.Condition = _compositor.CreateExpressionAnimation("this.Target.NaturalRestingPosition.X <= -72");
-        snapNext.RestingValue = _compositor.CreateExpressionAnimation("-148");
-
-        var snapPrev = InteractionTrackerInertiaRestingValue.Create(_compositor);
-        snapPrev.Condition = _compositor.CreateExpressionAnimation("this.Target.NaturalRestingPosition.X >= 72");
-        snapPrev.RestingValue = _compositor.CreateExpressionAnimation("148");
-
-        var snapCenter = InteractionTrackerInertiaRestingValue.Create(_compositor);
-        snapCenter.Condition = _compositor.CreateExpressionAnimation("true");
-        snapCenter.RestingValue = _compositor.CreateExpressionAnimation("0");
-
-        _capsuleTracker.ConfigurePositionXInertiaModifiers(
-            new InteractionTrackerInertiaModifier[] { snapNext, snapPrev, snapCenter });
     }
 
-    private void BindDrawerScrimExpression()
+    private float GetScrubTrackWidthDip()
     {
-        if (_compositor is null || _scrimVisual is null || _drawerVisual is null || _motionProps is null)
+        var capsuleWidth = _capsuleElement is not null && _capsuleElement.ActualWidth > 1
+            ? (float)_capsuleElement.ActualWidth
+            : 340f;
+        return Math.Clamp(capsuleWidth * 0.62f, 160f, 260f);
+    }
+
+    private void RefreshTargetActiveTabRect()
+    {
+        if (_activeTabTargetRectProvider is not null)
+        {
+            var measured = _activeTabTargetRectProvider();
+            if (measured is { Width: > 20, Height: > 20 } rect)
+            {
+                _cachedTargetActiveTabRect = rect;
+                _hasCachedTargetRect = true;
+                return;
+            }
+        }
+
+        // Clean fallback geometry matching the first tab row inside NarrowTabDrawer
+        var stageW = _stageRootElement is not null && _stageRootElement.ActualWidth > 1
+            ? _stageRootElement.ActualWidth
+            : 400.0;
+        var drawerW = Math.Min(stageW, 560.0);
+        var drawerLeft = (stageW - drawerW) * 0.5;
+        var stageH = _stageRootElement is not null && _stageRootElement.ActualHeight > 1
+            ? _stageRootElement.ActualHeight
+            : 720.0;
+        var drawerTop = Math.Max(48.0, stageH - (_drawerElement?.ActualHeight > 1 ? _drawerElement.ActualHeight : stageH * 0.80));
+        _cachedTargetActiveTabRect = new Rect(drawerLeft + 14.0, drawerTop + 82.0, Math.Max(drawerW - 30.0, 180.0), 38.0);
+        _hasCachedTargetRect = true;
+    }
+
+    private Rect GetCapsuleRestRectInStage()
+    {
+        var stageW = _stageRootElement is not null && _stageRootElement.ActualWidth > 1
+            ? _stageRootElement.ActualWidth
+            : 400.0;
+        var stageH = _stageRootElement is not null && _stageRootElement.ActualHeight > 1
+            ? _stageRootElement.ActualHeight
+            : 720.0;
+        var capW = _capsuleElement is not null && _capsuleElement.ActualWidth > 1
+            ? _capsuleElement.ActualWidth
+            : Math.Clamp(stageW - 48.0, 200.0, 520.0);
+        var capH = _capsuleElement is not null && _capsuleElement.ActualHeight > 1
+            ? _capsuleElement.ActualHeight
+            : 52.0;
+
+        var left = (stageW - capW) * 0.5;
+        var top = stageH - 14.0 - capH;
+        return new Rect(left, top, capW, capH);
+    }
+
+    /// <summary>
+    /// Applies the exact 120Hz continuous Hero Morph frame for drawerProgress in [-0.08, 1.06].
+    /// Simultaneously morphs FloatingCapsule into the active tab row slot while unfolding the
+    /// surrounding IsomorphicTabDrawer and scrim around it.
+    /// </summary>
+    private void ApplyHeroMorphVisualState(float rawProgress)
+    {
+        if (_capsuleVisual is null || _drawerVisual is null)
         {
             return;
         }
 
-        var expr = _compositor.CreateExpressionAnimation(
-            "Clamp(1.0 - (drawer.Translation.Y / Max(props.DrawerHeight, 1.0)), 0.0, 1.0)");
-        expr.SetReferenceParameter("drawer", _drawerVisual);
-        expr.SetReferenceParameter("props", _motionProps);
-        _scrimVisual.StartAnimation("Opacity", expr);
+        var t = Math.Clamp(rawProgress, 0f, 1f);
+        var over = rawProgress - t;
+
+        if (!_hasCachedTargetRect)
+        {
+            RefreshTargetActiveTabRect();
+        }
+
+        var restRect = GetCapsuleRestRectInStage();
+        var targetRect = _cachedTargetActiveTabRect;
+
+        var restW = (float)Math.Max(restRect.Width, 120.0);
+        var restH = (float)Math.Max(restRect.Height, 44.0);
+        var restCx = (float)(restRect.X + (restRect.Width * 0.5));
+        var restCy = (float)(restRect.Y + (restRect.Height * 0.5));
+
+        var targetW = (float)Math.Max(targetRect.Width, 120.0);
+        var targetH = (float)Math.Max(targetRect.Height, 34.0);
+        var targetCx = (float)(targetRect.X + (targetRect.Width * 0.5));
+        var targetCy = (float)(targetRect.Y + (targetRect.Height * 0.5));
+
+        // 1. Continuous Hero Morph of the Floating Capsule itself -> Active Tab Row slot
+        var scaleX = Lerp(1f, Math.Clamp(targetW / restW, 0.55f, 1.35f), t);
+        var scaleY = Lerp(1f, Math.Clamp(targetH / restH, 0.58f, 1.15f), t);
+        var tx = ((targetCx - restCx) * t) + (_scrubCapsuleVisualX * (1f - t));
+        var ty = ((targetCy - restCy) * (t + (over * 0.30f))) + (_scrollTranslateY * (1f - t));
+
+        _capsuleVisual.CenterPoint = new Vector3(restW * 0.5f, restH * 0.5f, 0f);
+        _capsuleVisual.Properties.InsertVector3("Translation", new Vector3(tx, ty, 0f));
+        _capsuleVisual.Scale = new Vector3(
+            scaleX * Lerp(_scrollScale, 1f, t),
+            scaleY * Lerp(_scrollScale, 1f, t),
+            1f);
+
+        // Hardware DWM rounded corner morph: 26dip pill -> 10dip active tab row
+        var cornerRadius = Lerp(CapsuleRestCornerRadiusDip, ActiveTabRowCornerRadiusDip, t);
+        _capsuleClip?.UpdateCornerRadius(cornerRadius);
+
+        // Smooth internal content crossfade: capsule controls fade out -> active tab row styling fades in
+        if (_capsuleChromeContent is not null)
+        {
+            _capsuleChromeContent.Opacity = Math.Clamp(1.0 - (t * 2.35), 0.0, 1.0);
+        }
+        if (_capsuleMorphTabContent is not null)
+        {
+            _capsuleMorphTabContent.Opacity = Math.Clamp((t - 0.14) * 2.1, 0.0, 1.0);
+        }
+
+        // Seamless final crossfade handoff (t: 0.85 -> 1.0) between morphing capsule & live active tab row
+        float capsuleOpacity;
+        double activeRowOpacity;
+        if (t <= 0.001f)
+        {
+            capsuleOpacity = 1f - (_scrollShrinkProgress * 0.20f);
+            activeRowOpacity = 1.0;
+        }
+        else if (t < 0.85f)
+        {
+            capsuleOpacity = 1f;
+            activeRowOpacity = 0.0;
+        }
+        else
+        {
+            var handoff = (t - 0.85f) / 0.15f;
+            capsuleOpacity = 1f - handoff;
+            activeRowOpacity = handoff;
+        }
+
+        _capsuleVisual.Opacity = Math.Clamp(capsuleOpacity, 0f, 1f);
+        _activeTabRowOpacitySetter?.Invoke(activeRowOpacity);
+
+        // 2. Surrounding Isomorphic Tab Overview Layer unfolds around the rising capsule
+        var drawerW = _drawerElement is not null && _drawerElement.ActualWidth > 1
+            ? (float)_drawerElement.ActualWidth
+            : restW;
+        var drawerH = _drawerElement is not null && _drawerElement.ActualHeight > 1
+            ? (float)_drawerElement.ActualHeight
+            : 520f;
+
+        var drawerScale = Lerp(0.94f, 1.0f, t);
+        var drawerOffsetY = Lerp(48f, 0f, t) - (over * 24f);
+        var drawerOpacity = Math.Clamp((t - 0.08f) / 0.82f, 0f, 1f);
+
+        _drawerVisual.CenterPoint = new Vector3(drawerW * 0.5f, Math.Clamp(drawerH * 0.35f, 80f, drawerH * 0.5f), 0f);
+        _drawerVisual.Properties.InsertVector3("Translation", new Vector3(0f, drawerOffsetY, 0f));
+        _drawerVisual.Scale = new Vector3(drawerScale, drawerScale, 1f);
+        _drawerVisual.Opacity = drawerOpacity;
+
+        if (_scrimVisual is not null)
+        {
+            _scrimVisual.Opacity = t;
+        }
+
+        if (_drawerElement is not null)
+        {
+            _drawerElement.IsHitTestVisible = t >= 0.90f;
+        }
+        if (_capsuleElement is not null)
+        {
+            _capsuleElement.IsHitTestVisible = t <= 0.15f;
+        }
     }
 
-    private void BindScrubFeedbackExpression()
+    private void ApplyScrubFrameVisuals(float progress, float capsuleVisualX)
     {
-        if (_compositor is null || _scrubFeedbackVisual is null || _capsuleVisual is null)
+        _scrubProgress = progress;
+        _scrubCapsuleVisualX = capsuleVisualX;
+
+        _parallaxStage?.ApplyParallaxProgress(progress);
+
+        if (_capsuleVisual is not null && _drawerProgress <= 0.01f)
+        {
+            _capsuleVisual.Properties.InsertVector3("Translation", new Vector3(capsuleVisualX, _scrollTranslateY, 0f));
+        }
+
+        UpdateScrubFeedbackVisual(progress);
+        TabScrubPreviewChanged?.Invoke(progress);
+    }
+
+    private void UpdateScrubFeedbackVisual(float progress)
+    {
+        if (_scrubFeedbackVisual is null)
         {
             return;
         }
 
-        var opacityExpr = _compositor.CreateExpressionAnimation(
-            "Clamp(Abs(capsule.Translation.X) / 42.0, 0.0, 1.0)");
-        opacityExpr.SetReferenceParameter("capsule", _capsuleVisual);
-        _scrubFeedbackVisual.StartAnimation("Opacity", opacityExpr);
-
-        var offsetExpr = _compositor.CreateExpressionAnimation(
-            "Vector3(capsule.Translation.X * 0.35, -Abs(capsule.Translation.X) * 0.06, 0.0)");
-        offsetExpr.SetReferenceParameter("capsule", _capsuleVisual);
-        _scrubFeedbackVisual.StartAnimation("Translation", offsetExpr);
+        var abs = Math.Abs(progress);
+        _scrubFeedbackVisual.Opacity = Math.Clamp((abs - 0.05f) / 0.25f, 0f, 1f);
+        _scrubFeedbackVisual.Properties.InsertVector3(
+            "Translation",
+            new Vector3(_scrubCapsuleVisualX * 0.55f, -abs * 6f, 0f));
     }
 
+    // =========================================================================
+    // Capsule Orthogonal Pointer / Manipulation / Trackpad Handlers
+    // =========================================================================
     private void OnCapsulePointerPressed(object sender, PointerRoutedEventArgs e)
     {
-        // Mid-flight interruption: capture exact in-flight position immediately on touch/click down
-        InterruptCapsuleAndDrawerMidFlight();
+        InterruptActiveFlights();
 
-        // Forward touch pointers to InteractionTracker when DirectManipulation is available
         if (e.Pointer.PointerDeviceType == PointerDeviceType.Touch && _capsuleInteractionSource is not null)
         {
             try
@@ -443,27 +636,36 @@ public sealed partial class ResponsiveMotionController : IInteractionTrackerOwne
             }
             catch
             {
-                // Gracefully fall back to ManipulationDelta pipeline on devices without DM redirection
+                // Gracefully fall back to ManipulationDelta pipeline
             }
         }
     }
 
-    private void InterruptCapsuleAndDrawerMidFlight()
+    private void InterruptActiveFlights()
     {
-        if (_capsuleVisual is not null && _capsuleFlight.IsActive)
+        if (_scrubProgressFlight.IsActive)
         {
-            _capsuleScrubX = SampleCapsuleX();
-            _capsuleFlight.Stop();
-            _capsuleVisual.StopAnimation("Translation");
-            _capsuleVisual.Properties.InsertVector3("Translation", new Vector3(_capsuleScrubX, _scrollTranslateY, 0f));
+            _scrubProgress = _scrubProgressFlight.SampleCurrent();
+            _scrubProgressFlight.Stop();
+            _pendingScrubCommitDelta = 0;
         }
 
-        if (_drawerVisual is not null && _drawerFlight.IsActive)
+        if (_scrubCapsuleXFlight.IsActive)
         {
-            _drawerCurrentY = SampleDrawerY();
-            _drawerFlight.Stop();
-            _drawerVisual.StopAnimation("Translation");
-            _drawerVisual.Properties.InsertVector3("Translation", new Vector3(0f, _drawerCurrentY, 0f));
+            _scrubCapsuleVisualX = _scrubCapsuleXFlight.SampleCurrent();
+            _scrubCapsuleXFlight.Stop();
+        }
+
+        if (_drawerMorphFlight.IsActive)
+        {
+            _drawerProgress = _drawerMorphFlight.SampleCurrent();
+            _drawerMorphFlight.Stop();
+        }
+
+        if (_scrollResetFlight.IsActive)
+        {
+            _scrollShrinkProgress = _scrollResetFlight.SampleCurrent();
+            _scrollResetFlight.Stop();
         }
     }
 
@@ -476,8 +678,8 @@ public sealed partial class ResponsiveMotionController : IInteractionTrackerOwne
     {
         _isCapsulePointerActive = true;
         _activeCapsuleAxis = GestureAxis.None;
-        InterruptCapsuleAndDrawerMidFlight();
-        _capsuleVelocity.Reset();
+        InterruptActiveFlights();
+        _scrubVelocity.Reset();
         _drawerVelocity.Reset();
 
         // Restore full scale smoothly when user grabs a scroll-shrunken capsule
@@ -486,11 +688,7 @@ public sealed partial class ResponsiveMotionController : IInteractionTrackerOwne
             _scrollShrinkProgress = 0f;
             _scrollTranslateY = 0f;
             _scrollScale = 1f;
-            if (_capsuleVisual is not null)
-            {
-                _capsuleVisual.Scale = Vector3.One;
-                _capsuleVisual.Opacity = 1f;
-            }
+            ApplyHeroMorphVisualState(_drawerProgress);
         }
     }
 
@@ -514,33 +712,23 @@ public sealed partial class ResponsiveMotionController : IInteractionTrackerOwne
             }
 
             _activeCapsuleAxis = cumX >= cumY ? GestureAxis.Horizontal : GestureAxis.Vertical;
+            if (_activeCapsuleAxis == GestureAxis.Horizontal)
+            {
+                BeginHorizontalScrubSessionIfNeeded();
+            }
+            else
+            {
+                RefreshTargetActiveTabRect();
+            }
         }
 
         if (_activeCapsuleAxis == GestureAxis.Horizontal)
         {
-            var nextX = ApplyRubberBand(_capsuleScrubX + dx, HorizontalScrubMaxTravelPx);
-            _capsuleScrubX = nextX;
-            _capsuleVelocity.RecordSample(nextX);
-
-            _capsuleVisual.Properties.InsertVector3("Translation", new Vector3(_capsuleScrubX, 0f, 0f));
-            TabScrubPreviewChanged?.Invoke(_capsuleScrubX / HorizontalScrubCommitProjectionPx);
+            StepHorizontalParallaxScrub(dx);
         }
         else if (_activeCapsuleAxis == GestureAxis.Vertical)
         {
-            var nextY = _drawerCurrentY + dy;
-            // Rubber-band over-pull past top (0) or bottom (_drawerClosedHeight)
-            if (nextY < 0f)
-            {
-                nextY *= 0.28f;
-            }
-            else if (nextY > _drawerClosedHeight)
-            {
-                nextY = _drawerClosedHeight + ((nextY - _drawerClosedHeight) * 0.25f);
-            }
-
-            _drawerCurrentY = nextY;
-            _drawerVelocity.RecordSample(nextY);
-            _drawerVisual.Properties.InsertVector3("Translation", new Vector3(0f, _drawerCurrentY, 0f));
+            StepVerticalHeroMorph(dy);
         }
 
         e.Handled = true;
@@ -549,16 +737,16 @@ public sealed partial class ResponsiveMotionController : IInteractionTrackerOwne
     private void OnCapsuleManipulationCompleted(object sender, ManipulationCompletedRoutedEventArgs e)
     {
         _isCapsulePointerActive = false;
-        var velocityX = _capsuleVelocity.GetVelocityPxPerSec((float)e.Velocities.Linear.X * 1000f);
-        var velocityY = _drawerVelocity.GetVelocityPxPerSec((float)e.Velocities.Linear.Y * 1000f);
 
         if (_activeCapsuleAxis == GestureAxis.Horizontal)
         {
-            SettleCapsuleHorizontalScrub(velocityX);
+            var vx = _scrubVelocity.GetVelocityPxPerSec((float)e.Velocities.Linear.X * 1000f);
+            SettleHorizontalParallaxScrub(vx);
         }
         else if (_activeCapsuleAxis == GestureAxis.Vertical)
         {
-            SettleDrawerVerticalPull(velocityY);
+            var vy = _drawerVelocity.GetVelocityPxPerSec((float)e.Velocities.Linear.Y * 1000f);
+            SettleVerticalHeroMorph(vy);
         }
 
         _activeCapsuleAxis = GestureAxis.None;
@@ -580,15 +768,11 @@ public sealed partial class ResponsiveMotionController : IInteractionTrackerOwne
             return;
         }
 
-        // Precision trackpad two-finger horizontal swipe over the floating capsule
         if (props.IsHorizontalMouseWheel)
         {
-            InterruptCapsuleAndDrawerMidFlight();
-            var step = delta * 0.45f;
-            _capsuleScrubX = ApplyRubberBand(_capsuleScrubX - step, HorizontalScrubMaxTravelPx);
-            _capsuleVelocity.RecordSample(_capsuleScrubX);
-            _capsuleVisual.Properties.InsertVector3("Translation", new Vector3(_capsuleScrubX, 0f, 0f));
-            TabScrubPreviewChanged?.Invoke(_capsuleScrubX / HorizontalScrubCommitProjectionPx);
+            InterruptActiveFlights();
+            BeginHorizontalScrubSessionIfNeeded();
+            StepHorizontalParallaxScrub(-delta * 0.55f);
 
             _capsuleWheelSettleTimer?.Stop();
             _capsuleWheelSettleTimer?.Start();
@@ -596,8 +780,7 @@ public sealed partial class ResponsiveMotionController : IInteractionTrackerOwne
         }
         else if (delta > 0 && !_isDrawerOpen)
         {
-            // Upward trackpad swipe on capsule smoothly pulls open the isomorphic drawer
-            SetDrawerOpen(true, initialVelocityY: -delta * 4f);
+            SetDrawerOpen(true, initialVelocityProgressPerSec: Math.Clamp(delta / 45f, 1.5f, 7f));
             e.Handled = true;
         }
     }
@@ -605,128 +788,262 @@ public sealed partial class ResponsiveMotionController : IInteractionTrackerOwne
     private void OnCapsuleWheelSettleTick(object? sender, object e)
     {
         _capsuleWheelSettleTimer?.Stop();
-        var vx = _capsuleVelocity.GetVelocityPxPerSec(0f);
-        SettleCapsuleHorizontalScrub(vx);
+        var vx = _scrubVelocity.GetVelocityPxPerSec(0f);
+        SettleHorizontalParallaxScrub(vx);
     }
 
-    private void SettleCapsuleHorizontalScrub(float velocityX)
+    private void BeginHorizontalScrubSessionIfNeeded()
     {
-        if (_capsuleVisual is null || _compositor is null)
+        if (_isScrubSessionActive)
         {
-            _capsuleScrubX = 0f;
             return;
         }
 
-        var projectedX = _capsuleScrubX + (velocityX * HorizontalProjectionTauSec);
-        var commitDelta = 0;
-        if (projectedX <= -HorizontalScrubCommitProjectionPx)
-        {
-            commitDelta = 1; // Scrubbed left -> Next tab
-        }
-        else if (projectedX >= HorizontalScrubCommitProjectionPx)
-        {
-            commitDelta = -1; // Scrubbed right -> Previous tab
-        }
-
-        var startX = _capsuleScrubX;
-        _capsuleScrubX = 0f;
-
-        var spring = CreateSpring(_compositor, dampingRatio: 0.78f, periodMs: 52);
-        spring.FinalValue = new Vector3(0f, _scrollTranslateY, 0f);
-        spring.InitialVelocity = new Vector3(Math.Clamp(velocityX, -2800f, 2800f), 0f, 0f);
-
-        _capsuleFlight = SpringFlightState.Start(startX, 0f, velocityX, 0.78f, 0.052f);
-        _capsuleVisual.StartAnimation("Translation", spring);
-
-        TabScrubPreviewChanged?.Invoke(0f);
-
-        // Emit ONE discrete commit event upon settle (zero FFI inside 120Hz frame loop)
-        if (commitDelta != 0)
-        {
-            TabScrubCommitted?.Invoke(commitDelta);
-        }
+        _isScrubSessionActive = true;
+        _pendingScrubCommitDelta = 0;
+        TabScrubStarted?.Invoke();
     }
 
-    private void SettleDrawerVerticalPull(float velocityY)
+    private void StepHorizontalParallaxScrub(float deltaX)
     {
-        var projectedY = _drawerCurrentY + (velocityY * VerticalProjectionTauSec);
-        var shouldOpen = projectedY < (_drawerClosedHeight * 0.56f);
-        SetDrawerOpen(shouldOpen, velocityY);
+        var trackWidth = GetScrubTrackWidthDip();
+        var canGoRight = _parallaxStage?.HasPrevTab ?? false;
+        var canGoLeft = _parallaxStage?.HasNextTab ?? false;
+
+        var rawProgress = _scrubProgress + (deltaX / trackWidth);
+
+        // Apply elastic resistance when dragging past an edge with no neighbor tab
+        if (rawProgress > 0f && !canGoRight)
+        {
+            rawProgress = ApplyRubberBand(rawProgress, 0.14f);
+        }
+        else if (rawProgress < 0f && !canGoLeft)
+        {
+            rawProgress = ApplyRubberBand(rawProgress, 0.14f);
+        }
+        else
+        {
+            rawProgress = ApplyRubberBand(rawProgress, 1.0f);
+        }
+
+        var capsuleVisualX = rawProgress * trackWidth * CapsuleParallaxRatio;
+        _scrubVelocity.RecordSample(rawProgress * trackWidth);
+        ApplyScrubFrameVisuals(rawProgress, capsuleVisualX);
     }
 
+    private void SettleHorizontalParallaxScrub(float velocityPxPerSec)
+    {
+        var trackWidth = GetScrubTrackWidthDip();
+        var velocityProgress = velocityPxPerSec / trackWidth;
+        var projectedProgress = _scrubProgress + (velocityProgress * HorizontalProjectionTauSec);
+
+        var canGoPrev = _parallaxStage?.HasPrevTab ?? false;
+        var canGoNext = _parallaxStage?.HasNextTab ?? false;
+
+        var commitDelta = 0;
+        var targetProgress = 0f;
+        if (projectedProgress <= -ScrubCommitProgressThreshold && canGoNext)
+        {
+            commitDelta = 1; // Swipe left -> Next tab slides in from right
+            targetProgress = -1f;
+        }
+        else if (projectedProgress >= ScrubCommitProgressThreshold && canGoPrev)
+        {
+            commitDelta = -1; // Swipe right -> Previous tab slides in from left
+            targetProgress = 1f;
+        }
+
+        _pendingScrubCommitDelta = commitDelta;
+
+        // Synchronized 120Hz springs: viewport track glides to -1 / 0 / +1 while capsule springs home to 0
+        _scrubProgressFlight = SpringFlightState.Start(
+            _scrubProgress,
+            targetProgress,
+            Math.Clamp(velocityProgress, -14f, 14f),
+            dampingRatio: 0.82f,
+            periodSec: 0.056f);
+
+        _scrubCapsuleXFlight = SpringFlightState.Start(
+            _scrubCapsuleVisualX,
+            0f,
+            Math.Clamp(velocityPxPerSec * CapsuleParallaxRatio, -2400f, 2400f),
+            dampingRatio: 0.80f,
+            periodSec: 0.052f);
+
+        EnsureRenderingLoopActive();
+    }
+
+    private void StepVerticalHeroMorph(float deltaY)
+    {
+        var travel = Math.Max(_drawerTravelDistanceDip, 220f);
+        // Dragging UP (negative deltaY) increases progress 0 -> 1
+        var nextP = _drawerProgress - (deltaY / travel);
+
+        if (nextP < 0f)
+        {
+            nextP = Math.Max(nextP * 0.28f, -0.08f);
+        }
+        else if (nextP > 1f)
+        {
+            nextP = 1f + Math.Min((nextP - 1f) * 0.22f, 0.06f);
+        }
+
+        _drawerProgress = nextP;
+        _drawerVelocity.RecordSample(nextP * travel);
+        ApplyHeroMorphVisualState(nextP);
+    }
+
+    private void SettleVerticalHeroMorph(float velocityYForHandleOrCapsule)
+    {
+        var travel = Math.Max(_drawerTravelDistanceDip, 220f);
+        // Velocity recorded in progress*travel space (positive = opening upward)
+        var velocityProgress = _drawerVelocity.GetVelocityPxPerSec(-velocityYForHandleOrCapsule) / travel;
+        var projected = _drawerProgress + (velocityProgress * VerticalProjectionTauSec);
+        var shouldOpen = projected >= 0.42f;
+        SetDrawerOpen(shouldOpen, velocityProgress);
+    }
+
+    // =========================================================================
+    // Drawer Handle Reverse Hero Morph Drag
+    // =========================================================================
     private void OnDrawerHandlePointerPressed(object sender, PointerRoutedEventArgs e)
     {
-        InterruptCapsuleAndDrawerMidFlight();
+        InterruptActiveFlights();
     }
 
     private void OnDrawerHandleManipulationStarted(object sender, ManipulationStartedRoutedEventArgs e)
     {
-        InterruptCapsuleAndDrawerMidFlight();
+        InterruptActiveFlights();
+        RefreshTargetActiveTabRect();
         _drawerVelocity.Reset();
     }
 
     private void OnDrawerHandleManipulationDelta(object sender, ManipulationDeltaRoutedEventArgs e)
     {
-        if (_drawerVisual is null)
-        {
-            return;
-        }
-
-        var nextY = _drawerCurrentY + (float)e.Delta.Translation.Y;
-        if (nextY < 0f)
-        {
-            nextY *= 0.28f;
-        }
-        else if (nextY > _drawerClosedHeight)
-        {
-            nextY = _drawerClosedHeight + ((nextY - _drawerClosedHeight) * 0.25f);
-        }
-
-        _drawerCurrentY = nextY;
-        _drawerVelocity.RecordSample(nextY);
-        _drawerVisual.Properties.InsertVector3("Translation", new Vector3(0f, _drawerCurrentY, 0f));
+        StepVerticalHeroMorph((float)e.Delta.Translation.Y);
         e.Handled = true;
     }
 
     private void OnDrawerHandleManipulationCompleted(object sender, ManipulationCompletedRoutedEventArgs e)
     {
-        var vy = _drawerVelocity.GetVelocityPxPerSec((float)e.Velocities.Linear.Y * 1000f);
-        SettleDrawerVerticalPull(vy);
+        SettleVerticalHeroMorph((float)e.Velocities.Linear.Y * 1000f);
         e.Handled = true;
     }
 
+    // =========================================================================
+    // Unified 120Hz CompositionTarget.Rendering Spring Stepper (Zero Idle CPU)
+    // =========================================================================
+    private void EnsureRenderingLoopActive()
+    {
+        if (!_isRenderingHooked && !_disposed)
+        {
+            _isRenderingHooked = true;
+            CompositionTarget.Rendering += OnCompositionRendering;
+        }
+    }
+
+    private void OnCompositionRendering(object? sender, object e)
+    {
+        var anyActive = false;
+
+        // 1. Horizontal Dual-Viewport Parallax Scrub Spring
+        if (_scrubProgressFlight.IsActive || _scrubCapsuleXFlight.IsActive)
+        {
+            var nextProgress = _scrubProgressFlight.IsActive ? _scrubProgressFlight.SampleCurrent() : _scrubProgressFlight.FinalValue;
+            var nextCapsuleX = _scrubCapsuleXFlight.IsActive ? _scrubCapsuleXFlight.SampleCurrent() : 0f;
+            ApplyScrubFrameVisuals(nextProgress, nextCapsuleX);
+
+            if (_scrubProgressFlight.IsSettled(0.008f) && _scrubCapsuleXFlight.IsSettled(0.6f))
+            {
+                var finalProgress = _scrubProgressFlight.FinalValue;
+                var commitDelta = _pendingScrubCommitDelta;
+                _scrubProgressFlight.Stop();
+                _scrubCapsuleXFlight.Stop();
+                _pendingScrubCommitDelta = 0;
+
+                ApplyScrubFrameVisuals(finalProgress, 0f);
+                UpdateScrubFeedbackVisual(0f);
+
+                _isScrubSessionActive = false;
+                _scrubProgress = 0f;
+                _scrubCapsuleVisualX = 0f;
+
+                // Emit ONE discrete commit event strictly AFTER the spring settles!
+                TabScrubSettled?.Invoke(commitDelta);
+            }
+            else
+            {
+                anyActive = true;
+            }
+        }
+
+        // 2. Vertical Continuous Hero Morph Spring
+        if (_drawerMorphFlight.IsActive)
+        {
+            var nextP = _drawerMorphFlight.SampleCurrent();
+            _drawerProgress = nextP;
+            ApplyHeroMorphVisualState(nextP);
+
+            if (_drawerMorphFlight.IsSettled(0.004f))
+            {
+                var finalP = _drawerMorphFlight.FinalValue;
+                _drawerMorphFlight.Stop();
+                _drawerProgress = finalP;
+                ApplyHeroMorphVisualState(finalP);
+                if (_scrimElement is not null)
+                {
+                    _scrimElement.IsHitTestVisible = _pendingDrawerTargetOpen;
+                }
+            }
+            else
+            {
+                anyActive = true;
+            }
+        }
+
+        // 3. Scroll-Shrink Spring Reset
+        if (_scrollResetFlight.IsActive)
+        {
+            var nextS = _scrollResetFlight.SampleCurrent();
+            _scrollShrinkProgress = Math.Clamp(nextS, 0f, 1f);
+            ApplyCapsuleScrollTransformImmediate(_scrollShrinkProgress);
+
+            if (_scrollResetFlight.IsSettled(0.005f))
+            {
+                _scrollResetFlight.Stop();
+                _scrollShrinkProgress = 0f;
+                _scrollTranslateY = 0f;
+                _scrollScale = 1f;
+                ApplyCapsuleScrollTransformImmediate(0f);
+            }
+            else
+            {
+                anyActive = true;
+            }
+        }
+
+        // 4. Active 3-Pane Space Paging Channels
+        for (var i = 0; i < _spaceChannels.Count; i++)
+        {
+            if (_spaceChannels[i].StepSpringFrame())
+            {
+                anyActive = true;
+            }
+        }
+
+        if (!anyActive && _isRenderingHooked)
+        {
+            _isRenderingHooked = false;
+            CompositionTarget.Rendering -= OnCompositionRendering;
+        }
+    }
+
+    internal void RequestRenderingFrame() => EnsureRenderingLoopActive();
     internal void EmitSpaceSwipeCommitted(int delta) => SpaceSwipeCommitted?.Invoke(delta);
 
-    private float SampleCapsuleX()
-    {
-        if (_capsuleFlight.IsActive)
-        {
-            return _capsuleFlight.SampleCurrent();
-        }
-        return _capsuleScrubX;
-    }
+    internal static float Lerp(float a, float b, float t) => a + ((b - a) * t);
 
-    private float SampleDrawerY()
-    {
-        if (_drawerFlight.IsActive)
-        {
-            return _drawerFlight.SampleCurrent();
-        }
-        return _drawerCurrentY;
-    }
-
-    internal static SpringVector3NaturalMotionAnimation CreateSpring(
-        Compositor compositor,
-        float dampingRatio,
-        int periodMs)
-    {
-        var spring = compositor.CreateSpringVector3Animation();
-        spring.DampingRatio = dampingRatio;
-        spring.Period = TimeSpan.FromMilliseconds(periodMs);
-        return spring;
-    }
-
-    private static float ApplyRubberBand(float value, float limit)
+    internal static float ApplyRubberBand(float value, float limit)
     {
         var abs = Math.Abs(value);
         if (abs <= limit)
@@ -736,44 +1053,58 @@ public sealed partial class ResponsiveMotionController : IInteractionTrackerOwne
 
         var overflow = abs - limit;
         var damped = limit + (overflow * 0.24f);
-        return Math.Sign(value) * Math.Min(damped, limit * 1.35f);
+        return Math.Sign(value) * Math.Min(damped, limit + 0.18f);
     }
 
-    // IInteractionTrackerOwner callbacks (for DirectManipulation touch & precision trackpad flows)
+    internal static float ApplyRubberBandPx(float value, float limit)
+    {
+        var abs = Math.Abs(value);
+        if (abs <= limit)
+        {
+            return value;
+        }
+
+        var overflow = abs - limit;
+        var damped = limit + (overflow * 0.24f);
+        return Math.Sign(value) * Math.Min(damped, limit * 1.25f);
+    }
+
+    // IInteractionTrackerOwner callbacks (DirectManipulation touch & precision trackpad flows)
     public void ValuesChanged(InteractionTracker sender, InteractionTrackerValuesChangedArgs args)
     {
-        if (_isCapsulePointerActive || _capsuleVisual is null)
+        if (_isCapsulePointerActive || _capsuleVisual is null || _isDrawerOpen)
         {
             return;
         }
 
         var pos = args.Position;
-        if (Math.Abs(pos.X) > 0.5f)
+        if (Math.Abs(pos.X) > 1.5f)
         {
-            _capsuleScrubX = ApplyRubberBand(-pos.X, HorizontalScrubMaxTravelPx);
-            _capsuleVisual.Properties.InsertVector3("Translation", new Vector3(_capsuleScrubX, 0f, 0f));
-            TabScrubPreviewChanged?.Invoke(_capsuleScrubX / HorizontalScrubCommitProjectionPx);
+            BeginHorizontalScrubSessionIfNeeded();
+            var trackWidth = GetScrubTrackWidthDip();
+            var nextProgress = ApplyRubberBand(-pos.X / trackWidth, 1f);
+            ApplyScrubFrameVisuals(nextProgress, nextProgress * trackWidth * CapsuleParallaxRatio);
         }
     }
 
     public void IdleStateEntered(InteractionTracker sender, InteractionTrackerIdleStateEnteredArgs args)
     {
-        if (!_isCapsulePointerActive && Math.Abs(_capsuleScrubX) > 1f)
+        if (!_isCapsulePointerActive && _isScrubSessionActive && !_scrubProgressFlight.IsActive)
         {
-            SettleCapsuleHorizontalScrub(0f);
+            SettleHorizontalParallaxScrub(0f);
         }
     }
 
     public void InteractingStateEntered(InteractionTracker sender, InteractionTrackerInteractingStateEnteredArgs args)
     {
-        InterruptCapsuleAndDrawerMidFlight();
+        InterruptActiveFlights();
     }
 
     public void InertiaStateEntered(InteractionTracker sender, InteractionTrackerInertiaStateEnteredArgs args)
     {
-        if (!_isCapsulePointerActive && Math.Abs(_capsuleScrubX) > 1f)
+        if (!_isCapsulePointerActive && _isScrubSessionActive)
         {
-            SettleCapsuleHorizontalScrub(-args.PositionVelocityInPixelsPerSecond.X);
+            SettleHorizontalParallaxScrub(-args.PositionVelocityInPixelsPerSecond.X);
         }
     }
 
@@ -811,8 +1142,6 @@ public sealed partial class ResponsiveMotionController : IInteractionTrackerOwne
         _capsuleTracker = null;
         _capsuleInteractionSource?.Dispose();
         _capsuleInteractionSource = null;
-        _motionProps?.Dispose();
-        _motionProps = null;
     }
 
     public void Dispose()
@@ -823,6 +1152,12 @@ public sealed partial class ResponsiveMotionController : IInteractionTrackerOwne
         }
 
         _disposed = true;
+        if (_isRenderingHooked)
+        {
+            _isRenderingHooked = false;
+            CompositionTarget.Rendering -= OnCompositionRendering;
+        }
+
         DetachNarrowCapsuleAndDrawer();
 
         foreach (var ch in _spaceChannels)
@@ -840,7 +1175,7 @@ public sealed partial class ResponsiveMotionController : IInteractionTrackerOwne
     }
 
     /// <summary>
-    /// Tracks exact analytical damped-spring position so mid-flight pointer interruption is 100% jump-free.
+    /// Analytical underdamped harmonic spring state for exact 120Hz sampling &amp; zero-jump mid-flight interruption.
     /// </summary>
     private struct SpringFlightState
     {
@@ -852,6 +1187,8 @@ public sealed partial class ResponsiveMotionController : IInteractionTrackerOwne
         private long _startTicks;
         private bool _active;
 
+        public float FinalValue => _finalValue;
+
         public bool IsActive
         {
             get
@@ -861,8 +1198,7 @@ public sealed partial class ResponsiveMotionController : IInteractionTrackerOwne
                     return false;
                 }
 
-                var elapsed = GetElapsedSeconds();
-                if (elapsed > 0.75f)
+                if (GetElapsedSeconds() > 0.65f)
                 {
                     _active = false;
                     return false;
@@ -878,7 +1214,7 @@ public sealed partial class ResponsiveMotionController : IInteractionTrackerOwne
                 _startValue = start,
                 _finalValue = final,
                 _initialVelocity = velocity,
-                _dampingRatio = Math.Clamp(dampingRatio, 0.2f, 0.99f),
+                _dampingRatio = Math.Clamp(dampingRatio, 0.25f, 0.99f),
                 _omega = (2f * MathF.PI) / Math.Max(periodSec, 0.02f),
                 _startTicks = Stopwatch.GetTimestamp(),
                 _active = true,
@@ -895,13 +1231,12 @@ public sealed partial class ResponsiveMotionController : IInteractionTrackerOwne
             }
 
             var t = GetElapsedSeconds();
-            if (t >= 0.75f)
+            if (t >= 0.65f)
             {
                 _active = false;
                 return _finalValue;
             }
 
-            // Analytical underdamped harmonic oscillator solution around _finalValue
             var x0 = _startValue - _finalValue;
             var v0 = _initialVelocity;
             var z = _dampingRatio;
@@ -910,8 +1245,29 @@ public sealed partial class ResponsiveMotionController : IInteractionTrackerOwne
             var decay = MathF.Exp(-z * wn * t);
             var c1 = x0;
             var c2 = (v0 + (z * wn * x0)) / wd;
-            var displacement = decay * ((c1 * MathF.Cos(wd * t)) + (c2 * MathF.Sin(wd * t)));
-            return _finalValue + displacement;
+            return _finalValue + (decay * ((c1 * MathF.Cos(wd * t)) + (c2 * MathF.Sin(wd * t))));
+        }
+
+        public bool IsSettled(float positionEpsilon)
+        {
+            if (!_active)
+            {
+                return true;
+            }
+
+            var t = GetElapsedSeconds();
+            if (t >= 0.42f)
+            {
+                return true;
+            }
+
+            if (t < 0.08f)
+            {
+                return false;
+            }
+
+            var current = SampleCurrent();
+            return Math.Abs(current - _finalValue) <= positionEpsilon;
         }
 
         private float GetElapsedSeconds() =>
@@ -964,34 +1320,38 @@ public sealed partial class ResponsiveMotionController : IInteractionTrackerOwne
     }
 
     /// <summary>
-    /// 1:1 horizontal continuous Space paging surface (shared by Wide Sidebar and Narrow Tab Drawer).
+    /// True 3-pane continuous 1:1 horizontal Space paging channel.
+    /// Translates Prev/Current/Next real Space panes together on Translation.X, springs to -stride / 0 / +stride
+    /// using release velocity projection, and commits ONE discrete SwitchSpace strictly upon settle.
+    /// Strictly attaches ONLY to TabListSwipeRegion and SpacesStripSwipeRegion (never blank sidebar space).
     /// </summary>
-    private sealed class SpaceSwipeChannel : IDisposable
+    private sealed class SpacePagingChannel : IDisposable
     {
         private readonly ResponsiveMotionController _owner;
-        private readonly UIElement _region;
-        private readonly Visual _contentVisual;
-        private readonly Compositor _compositor;
+        private readonly WorkspaceTabTreeView _view;
+        private readonly UIElement _tabListRegion;
+        private readonly UIElement _spacesStripRegion;
+        private readonly Visual _trackVisual;
         private readonly VelocityEstimator _velocity = new();
         private readonly DispatcherTimer _wheelSettleTimer;
 
         private float _offsetX;
+        private int _pendingCommitDelta;
         private SpringFlightState _flight;
         private bool _draggingHorizontal;
 
-        public SpaceSwipeChannel(ResponsiveMotionController owner, UIElement region, Visual contentVisual)
+        public SpacePagingChannel(ResponsiveMotionController owner, WorkspaceTabTreeView view)
         {
             _owner = owner;
-            _region = region;
-            _contentVisual = contentVisual;
-            _compositor = contentVisual.Compositor;
+            _view = view;
+            _tabListRegion = view.TabListSwipeRegion;
+            _spacesStripRegion = view.SpacesStripSwipeRegion;
 
-            _region.ManipulationMode |= ManipulationModes.TranslateX | ManipulationModes.System;
-            _region.PointerPressed += OnPointerPressed;
-            _region.ManipulationStarted += OnManipulationStarted;
-            _region.ManipulationDelta += OnManipulationDelta;
-            _region.ManipulationCompleted += OnManipulationCompleted;
-            _region.PointerWheelChanged += OnPointerWheelChanged;
+            ElementCompositionPreview.SetIsTranslationEnabled(view.PagingTrackElement, true);
+            _trackVisual = ElementCompositionPreview.GetElementVisual(view.PagingTrackElement);
+
+            WireRegion(_tabListRegion);
+            WireRegion(_spacesStripRegion);
 
             _wheelSettleTimer = new DispatcherTimer
             {
@@ -1000,15 +1360,40 @@ public sealed partial class ResponsiveMotionController : IInteractionTrackerOwne
             _wheelSettleTimer.Tick += OnWheelSettleTick;
         }
 
+        private void WireRegion(UIElement region)
+        {
+            region.ManipulationMode |= ManipulationModes.TranslateX | ManipulationModes.System;
+            region.PointerPressed += OnPointerPressed;
+            region.ManipulationStarted += OnManipulationStarted;
+            region.ManipulationDelta += OnManipulationDelta;
+            region.ManipulationCompleted += OnManipulationCompleted;
+            region.PointerWheelChanged += OnPointerWheelChanged;
+        }
+
+        private void UnwireRegion(UIElement region)
+        {
+            region.PointerPressed -= OnPointerPressed;
+            region.ManipulationStarted -= OnManipulationStarted;
+            region.ManipulationDelta -= OnManipulationDelta;
+            region.ManipulationCompleted -= OnManipulationCompleted;
+            region.PointerWheelChanged -= OnPointerWheelChanged;
+        }
+
         private void InterruptFlight()
         {
             if (_flight.IsActive)
             {
                 _offsetX = _flight.SampleCurrent();
                 _flight.Stop();
-                _contentVisual.StopAnimation("Translation");
-                _contentVisual.Properties.InsertVector3("Translation", new Vector3(_offsetX, 0f, 0f));
+                _pendingCommitDelta = 0;
+                ApplyTrackOffset(_offsetX);
             }
+        }
+
+        private void ApplyTrackOffset(float x)
+        {
+            _offsetX = x;
+            _trackVisual.Properties.InsertVector3("Translation", new Vector3(x, 0f, 0f));
         }
 
         private void OnPointerPressed(object sender, PointerRoutedEventArgs e) => InterruptFlight();
@@ -1035,9 +1420,11 @@ public sealed partial class ResponsiveMotionController : IInteractionTrackerOwne
                 }
             }
 
-            _offsetX = ApplyRubberBand(_offsetX + (float)e.Delta.Translation.X, SpaceSwipeMaxTravelPx);
-            _velocity.RecordSample(_offsetX);
-            _contentVisual.Properties.InsertVector3("Translation", new Vector3(_offsetX, 0f, 0f));
+            var stride = _view.PagingStrideDip;
+            var limit = _view.CanPageSpaces ? stride : 36f;
+            var nextX = ApplyRubberBandPx(_offsetX + (float)e.Delta.Translation.X, limit);
+            _velocity.RecordSample(nextX);
+            ApplyTrackOffset(nextX);
             e.Handled = true;
         }
 
@@ -1056,16 +1443,19 @@ public sealed partial class ResponsiveMotionController : IInteractionTrackerOwne
 
         private void OnPointerWheelChanged(object sender, PointerRoutedEventArgs e)
         {
-            var props = e.GetCurrentPoint(_region).Properties;
+            var region = sender as UIElement ?? _tabListRegion;
+            var props = e.GetCurrentPoint(region).Properties;
             if (!props.IsHorizontalMouseWheel || props.MouseWheelDelta == 0)
             {
                 return;
             }
 
             InterruptFlight();
-            _offsetX = ApplyRubberBand(_offsetX - (props.MouseWheelDelta * 0.42f), SpaceSwipeMaxTravelPx);
-            _velocity.RecordSample(_offsetX);
-            _contentVisual.Properties.InsertVector3("Translation", new Vector3(_offsetX, 0f, 0f));
+            var stride = _view.PagingStrideDip;
+            var limit = _view.CanPageSpaces ? stride : 36f;
+            var nextX = ApplyRubberBandPx(_offsetX - (props.MouseWheelDelta * 0.65f), limit);
+            _velocity.RecordSample(nextX);
+            ApplyTrackOffset(nextX);
 
             _wheelSettleTimer.Stop();
             _wheelSettleTimer.Start();
@@ -1080,41 +1470,77 @@ public sealed partial class ResponsiveMotionController : IInteractionTrackerOwne
 
         private void Settle(float velocityX)
         {
+            var stride = _view.PagingStrideDip;
+            var commitThreshold = stride * 0.34f;
             var projected = _offsetX + (velocityX * HorizontalProjectionTauSec);
+
             var delta = 0;
-            if (projected <= -SpaceSwipeCommitProjectionPx)
+            var targetX = 0f;
+            if (_view.CanPageSpaces)
             {
-                delta = 1;
-            }
-            else if (projected >= SpaceSwipeCommitProjectionPx)
-            {
-                delta = -1;
+                if (projected <= -commitThreshold)
+                {
+                    delta = 1; // Swiped left -> Next Space slides in from right
+                    targetX = -stride;
+                }
+                else if (projected >= commitThreshold)
+                {
+                    delta = -1; // Swiped right -> Previous Space slides in from left
+                    targetX = stride;
+                }
             }
 
-            var start = _offsetX;
-            _offsetX = 0f;
+            _pendingCommitDelta = delta;
+            _flight = SpringFlightState.Start(
+                _offsetX,
+                targetX,
+                Math.Clamp(velocityX, -2800f, 2800f),
+                dampingRatio: 0.82f,
+                periodSec: 0.056f);
 
-            var spring = CreateSpring(_compositor, dampingRatio: 0.80f, periodMs: 54);
-            spring.FinalValue = Vector3.Zero;
-            spring.InitialVelocity = new Vector3(Math.Clamp(velocityX, -2600f, 2600f), 0f, 0f);
-            _flight = SpringFlightState.Start(start, 0f, velocityX, 0.80f, 0.054f);
-            _contentVisual.StartAnimation("Translation", spring);
+            _owner.RequestRenderingFrame();
+        }
 
-            if (delta != 0)
+        public bool StepSpringFrame()
+        {
+            if (!_flight.IsActive)
             {
-                _owner.EmitSpaceSwipeCommitted(delta);
+                return false;
             }
+
+            var nextX = _flight.SampleCurrent();
+            ApplyTrackOffset(nextX);
+
+            if (_flight.IsSettled(0.8f))
+            {
+                var finalX = _flight.FinalValue;
+                var delta = _pendingCommitDelta;
+                _flight.Stop();
+                _pendingCommitDelta = 0;
+
+                if (delta != 0)
+                {
+                    // Commit ONE discrete Space switch; BindViewModel re-centers track to 0 seamlessly on the same frame
+                    ApplyTrackOffset(finalX);
+                    _owner.EmitSpaceSwipeCommitted(delta);
+                    _offsetX = 0f;
+                }
+                else
+                {
+                    ApplyTrackOffset(0f);
+                }
+                return false;
+            }
+
+            return true;
         }
 
         public void Dispose()
         {
             _wheelSettleTimer.Stop();
             _wheelSettleTimer.Tick -= OnWheelSettleTick;
-            _region.PointerPressed -= OnPointerPressed;
-            _region.ManipulationStarted -= OnManipulationStarted;
-            _region.ManipulationDelta -= OnManipulationDelta;
-            _region.ManipulationCompleted -= OnManipulationCompleted;
-            _region.PointerWheelChanged -= OnPointerWheelChanged;
+            UnwireRegion(_tabListRegion);
+            UnwireRegion(_spacesStripRegion);
         }
     }
 }
