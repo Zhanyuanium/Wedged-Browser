@@ -32,6 +32,9 @@ internal static unsafe partial class PwaShell
     [LibraryImport("shell32.dll")]
     private static partial int SHGetPropertyStoreForWindow(nint hwnd, in Guid iid, out nint store);
 
+    [LibraryImport("shell32.dll")]
+    private static partial void SHChangeNotify(int eventId, uint flags, nint item1, nint item2);
+
     private static nint Slot(nint obj, int index) => (*(nint**)obj)[index];
     private static void Check(int hr) => Marshal.ThrowExceptionForHR(hr);
 
@@ -47,11 +50,23 @@ internal static unsafe partial class PwaShell
         }
     }
 
-    private static void Stamp(nint store, PwaAppInfo app)
+    private static string Arguments(string id, string? directory)
+    {
+        if (string.IsNullOrEmpty(id) || !id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
+            throw new InvalidDataException("Invalid PWA identifier.");
+        var args = $"--pwa={id}";
+        if (directory == null) return args;
+        // A trailing backslash would escape the closing quote on Windows.
+        directory = Path.TrimEndingDirectorySeparator(directory);
+        if (Path.EndsInDirectorySeparator(directory)) directory += "\\";
+        return args + $" --user-data-dir=\"{directory}\"";
+    }
+
+    private static void Stamp(nint store, PwaAppInfo app, string command)
     {
         try
         {
-            Set(store, 2, $"\"{Environment.ProcessPath}\" --pwa={app.Id}");
+            Set(store, 2, command);
             Set(store, 3, app.IconPath);
             Set(store, 4, app.Name);
             Set(store, 5, $"app.doubao.wedged.pwa.{app.Id}");
@@ -60,21 +75,42 @@ internal static unsafe partial class PwaShell
         finally { Marshal.Release(store); }
     }
 
-    internal static void StampWindow(nint hwnd, PwaAppInfo app)
+    internal static void StampWindow(nint hwnd, PwaAppInfo app, string? directory)
     {
+        var command = $"\"{AppPaths.Executable()}\" {Arguments(app.Id, directory)}";
         Check(SHGetPropertyStoreForWindow(hwnd, PropertyStore, out var store));
-        Stamp(store, app);
+        Stamp(store, app, command);
     }
 
-    internal static void CreateShortcuts(PwaAppInfo app, params string[] paths)
+    internal static bool IsLegacyShortcut(string path, string id)
     {
-        if (string.IsNullOrEmpty(app.Id) || !app.Id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
-            throw new InvalidDataException("Invalid PWA identifier.");
-        var exe = Environment.ProcessPath ?? throw new InvalidOperationException("Cannot locate Wedged.");
+        if (!File.Exists(path)) return false;
         Check(CoCreateInstance(ShellLink, 0, 1, ShellLinkW, out var link));
         try
         {
-            fixed (char* path = exe, args = $"--pwa={app.Id}", icon = app.IconPath)
+            Check(Marshal.QueryInterface(link, PersistFile, out var file));
+            try
+            {
+                // Read without resolving or launching the target.
+                fixed (char* name = path)
+                    Check(((delegate* unmanaged[Stdcall]<nint, char*, uint, int>)Slot(file, 5))(file, name, 0));
+            }
+            finally { Marshal.Release(file); }
+            char* args = stackalloc char[256];
+            Check(((delegate* unmanaged[Stdcall]<nint, char*, int, int>)Slot(link, 10))(link, args, 256));
+            return new string(args) == Arguments(id, null);
+        }
+        finally { Marshal.Release(link); }
+    }
+
+    internal static void CreateShortcuts(PwaAppInfo app, string? directory, params string[] paths)
+    {
+        var exe = AppPaths.Executable();
+        var arguments = Arguments(app.Id, directory);
+        Check(CoCreateInstance(ShellLink, 0, 1, ShellLinkW, out var link));
+        try
+        {
+            fixed (char* path = exe, args = arguments, icon = app.IconPath)
             {
                 // IShellLinkW::SetPath, SetArguments, SetIconLocation
                 Check(((delegate* unmanaged[Stdcall]<nint, char*, int>)Slot(link, 20))(link, path));
@@ -82,7 +118,7 @@ internal static unsafe partial class PwaShell
                 Check(((delegate* unmanaged[Stdcall]<nint, char*, int, int>)Slot(link, 17))(link, icon, 0));
             }
             Check(Marshal.QueryInterface(link, PropertyStore, out var store));
-            Stamp(store, app);
+            Stamp(store, app, $"\"{exe}\" {arguments}");
             Check(Marshal.QueryInterface(link, PersistFile, out var file));
             try
             {
@@ -96,5 +132,6 @@ internal static unsafe partial class PwaShell
             finally { Marshal.Release(file); }
         }
         finally { Marshal.Release(link); }
+        SHChangeNotify(0x08000000, 0, 0, 0); // SHCNE_ASSOCCHANGED
     }
 }

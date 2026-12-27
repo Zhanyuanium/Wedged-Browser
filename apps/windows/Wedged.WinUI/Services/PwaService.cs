@@ -10,6 +10,8 @@ namespace Wedged.WinUI.Services;
 internal sealed class PwaService(IWedgedCoreService core, WebView2HostService host) : IPwaService
 {
     private readonly HashSet<PwaWindow> _windows = new();
+    internal bool HasWindows => _windows.Count != 0;
+    internal event Action? LastWindowClosed;
     private bool _registered;
 
     public async Task<PwaAppInfo?> InstallCurrentPageAsPwaAsync(Window hostWindow)
@@ -20,23 +22,61 @@ internal sealed class PwaService(IWedgedCoreService core, WebView2HostService ho
 
     public Task<PwaAppInfo> InstallPwaAsync(PwaManifestCandidate candidate)
     {
-        var icons = Directory.CreateDirectory(Path.Combine(host.UserDataFolder, "PwaIcons"));
+        var icons = Directory.CreateDirectory(AppPaths.IconDirectory);
         var app = core.PreparePwaInstall(candidate, icons.FullName);
-        var name = string.Concat(app.Name.Where(c => !Path.GetInvalidFileNameChars().Contains(c)).Take(80)).Trim(' ', '.');
-        if (string.IsNullOrEmpty(name)) name = "Wedged App";
-        var file = $"{name}.lnk";
-        var desktop = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), file);
-        var programs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), file);
-        PwaShell.CreateShortcuts(app, desktop, programs);
+        var (desktop, programs) = ShortcutPaths(app);
+        PwaShell.CreateShortcuts(app, host.CustomUserDataFolder, desktop, programs);
         core.UpdatePwaShortcutPath(app.Id, programs);
         return Task.FromResult(app with { ShortcutPath = programs });
     }
 
+    private static (string Desktop, string Programs) ShortcutPaths(PwaAppInfo app)
+    {
+        var name = string.Concat(app.Name.Where(c => !Path.GetInvalidFileNameChars().Contains(c)).Take(80)).Trim(' ', '.');
+        if (string.IsNullOrEmpty(name)) name = "Wedged App";
+        var file = $"{name}.lnk";
+        return (Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), file),
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), file));
+    }
+
+    // Upgrade only links attributable to this profile. Never replace another
+    // application's shortcut with the same display name or recreate a deleted desktop link.
+    internal void RepairVirtualizedShortcuts()
+    {
+        if (AppPaths.PreviousCache is not { } cache) return;
+        foreach (var app in core.ListPwaApps())
+        {
+            try
+            {
+                var (desktop, programs) = ShortcutPaths(app);
+                if (app.ShortcutPath != programs || File.Exists(programs) || File.Exists(app.IconPath)) continue;
+                var original = Path.Combine(cache, "Roaming", "Microsoft", "Windows", "Start Menu", "Programs",
+                    Path.GetFileName(programs));
+                if (!PwaShell.IsLegacyShortcut(original, app.Id)) continue;
+                var oldIcons = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "Wedged", "UserData", "PwaIcons");
+                if (Path.GetDirectoryName(app.IconPath) != oldIcons || Path.GetExtension(app.IconPath) != ".ico") continue;
+                var icon = Path.Combine(cache, "Local", "Wedged", "UserData", "PwaIcons", Path.GetFileName(app.IconPath));
+                if (!File.Exists(icon)) continue;
+                string[] paths = PwaShell.IsLegacyShortcut(desktop, app.Id) ? [desktop, programs] : [programs];
+                // The old database already references this now-unvirtualized path.
+                Directory.CreateDirectory(oldIcons);
+                File.Copy(icon, app.IconPath);
+                PwaShell.CreateShortcuts(app, null, paths);
+            }
+            catch (Exception ex) { Debug.WriteLine(ex); }
+        }
+    }
+
     internal PwaWindow CreateWindow(PwaAppInfo app)
     {
-        var window = new PwaWindow(app);
+        var window = new PwaWindow(app, host.CustomUserDataFolder);
         _windows.Add(window);
-        window.Closed += (_, _) => _windows.Remove(window);
+        window.Closed += (_, _) =>
+        {
+            _windows.Remove(window);
+            if (!HasWindows) LastWindowClosed?.Invoke();
+        };
         return window;
     }
 

@@ -25,6 +25,8 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         public bool Loading;
         public bool Closed;
         public bool Suggested;
+        public int NavigationVersion;
+        public Task<byte[]?>? Capture;
         public PwaManifestCandidate? Manifest;
     }
 
@@ -34,7 +36,8 @@ internal sealed partial class WebView2HostService : IWebViewHostService
     private readonly Dictionary<string, LocalProjectInfo> _projects = new();
     private readonly SemaphoreSlim _transition = new(1);
     private readonly DispatcherQueueTimer _timer;
-    private static Task<CoreWebView2Environment>? s_environment;
+    private Task<CoreWebView2Environment>? _environmentTask;
+    private Task? _initialization;
     private CoreWebView2Environment? _environment;
     private CoreWebView2ControllerWindowReference? _window;
     private ContainerVisual? _slot;
@@ -55,6 +58,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
     internal event Action<string, CoreWebView2>? TabRemoved;
     internal Action<string, string, string?>? Toast { get; set; }
     internal string UserDataFolder { get; }
+    internal string? CustomUserDataFolder { get; }
     internal CoreWebView2Profile Profile => (_active ?? _tabs.Values.FirstOrDefault())?.Page.Profile
         ?? throw new InvalidOperationException("Open a tab before managing extensions.");
     internal CoreWebView2? Lookup(string tabId) => _tabs.GetValueOrDefault(tabId)?.Page;
@@ -66,14 +70,12 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         return File.Exists(runtime) ? runtime : direct;
     }
     public string? GetActiveTabUrl() => _active?.Page.Source;
-    public Task<byte[]?> CaptureTabPreviewPngAsync(string tabId) => Task.FromResult<byte[]?>(null);
-    public byte[]? GetCachedTabPreviewPng(string tabId) => null;
 
     internal WebView2HostService(IWedgedCoreService core, string? directory)
     {
         _core = core;
-        UserDataFolder = Path.GetFullPath(directory ?? Path.Combine(
-            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Wedged", "UserData"));
+        CustomUserDataFolder = directory == null ? null : Path.GetFullPath(directory);
+        UserDataFolder = CustomUserDataFolder ?? Path.Combine(AppPaths.DefaultProfile, "UserData");
         foreach (var project in core.GetViewModel().LocalProjects) _projects[project.VirtualHost] = project;
         _timer = _viewport.DispatcherQueue.CreateTimer();
         _timer.Interval = TimeSpan.FromSeconds(30);
@@ -98,7 +100,13 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         WireInput();
     }
 
-    internal Task<CoreWebView2Environment> EnvironmentAsync() => s_environment ??= CreateEnvironmentAsync();
+    // The window and all WebView2 clients share the UI dispatcher and this profile.
+    internal Task<CoreWebView2Environment> EnvironmentAsync()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_environmentTask is { IsFaulted: true } or { IsCanceled: true }) _environmentTask = null;
+        return _environmentTask ??= CreateEnvironmentAsync();
+    }
 
     private async Task<CoreWebView2Environment> CreateEnvironmentAsync()
     {
@@ -110,7 +118,14 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         });
     }
 
-    public async Task InitializeAsync(Window hostWindow)
+    public Task InitializeAsync(Window hostWindow)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if (_initialization is { IsFaulted: true } or { IsCanceled: true }) _initialization = null;
+        return _initialization ??= InitializeWindowAsync(hostWindow);
+    }
+
+    private async Task InitializeWindowAsync(Window hostWindow)
     {
         if (_window == null)
         {
@@ -127,8 +142,10 @@ internal sealed partial class WebView2HostService : IWebViewHostService
             _slot.Clip = compositor.CreateGeometricClip(_geometry);
             ElementCompositionPreview.SetElementChildVisual(_viewport, _slot);
         }
-        _environment = await EnvironmentAsync();
-        if (!_disposed) _timer.Start();
+        var environment = await EnvironmentAsync();
+        if (_disposed) return;
+        _environment = environment;
+        _timer.Start();
     }
 
     internal void RegisterProject(LocalProjectInfo info)
@@ -147,11 +164,18 @@ internal sealed partial class WebView2HostService : IWebViewHostService
 
     private async Task<Tab> CreateTabAsync(string id, bool activate)
     {
-        var environment = _environment ??= await EnvironmentAsync();
-        if (_window == null) throw new InvalidOperationException("Initialize the viewport first.");
+        if (_initialization == null) throw new InvalidOperationException("Initialize the viewport first.");
+        await _initialization;
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var environment = _environment!;
         if (!_useWinUiBridge)
         {
             var controller = await environment.CreateCoreWebView2CompositionControllerAsync(_window);
+            if (_disposed)
+            {
+                controller.Close();
+                throw new ObjectDisposedException(nameof(WebView2HostService));
+            }
             controller.ShouldDetectMonitorScaleChanges = false;
             controller.IsVisible = false;
             try
@@ -178,6 +202,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         try
         {
             await view.EnsureCoreWebView2Async(environment);
+            ObjectDisposedException.ThrowIf(_disposed, this);
             return new Tab(id, view.CoreWebView2, null, view);
         }
         catch
@@ -195,9 +220,13 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         await _transition.WaitAsync();
         try
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (_disposed) return;
             if (_active?.Id == tabId) return;
-            if (activate) Detach();
+            if (activate && _active is { } previous)
+            {
+                _ = CaptureTabPreviewPngAsync(previous.Id);
+                Detach();
+            }
             var created = !_tabs.TryGetValue(tabId, out var tab);
             if (tab == null)
             {
@@ -208,10 +237,21 @@ internal sealed partial class WebView2HostService : IWebViewHostService
                 {
                     ApplyMappings(tab.Page);
                     if (PrepareTabAsync != null) await PrepareTabAsync(tabId, tab.Page);
+                    if (_disposed) return;
                     await InstrumentAsync(tab);
-                    tab.Restore = _core.GetTabHistorySnapshot(tabId);
-                    if (tab.Restore is { } snapshot && (uint)snapshot.CurrentIndex < snapshot.Entries.Count)
-                        url = snapshot.Entries[snapshot.CurrentIndex].Url;
+                    if (_disposed) return;
+                    // A background tab can have navigated since its last scroll snapshot.
+                    NavigationHistorySnapshot? snapshot = null;
+                    try { snapshot = _core.GetTabHistorySnapshot(tabId); }
+                    catch (Exception ex) { Debug.WriteLine(ex); }
+                    if (snapshot != null && (uint)snapshot.CurrentIndex < snapshot.Entries.Count &&
+                        Uri.TryCreate(snapshot.Entries[snapshot.CurrentIndex].Url, UriKind.Absolute, out var saved) &&
+                        saved.Scheme is "https" or "http")
+                    {
+                        if (string.IsNullOrWhiteSpace(url) || url == "about:blank") url = saved.AbsoluteUri;
+                        if (url == saved.AbsoluteUri) tab.Restore = snapshot;
+                    }
+                    if (string.IsNullOrWhiteSpace(url)) url = "about:blank";
                 }
                 catch
                 {
@@ -222,7 +262,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
             if (activate) _active = tab;
             if (tab.Page.IsSuspended) tab.Page.Resume();
             tab.Page.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal;
-            if (tab.Control != null && !created) _viewport.Children.Add(tab.Control);
+            if (activate && tab.Control != null && !created) _viewport.Children.Add(tab.Control);
             if (activate && tab.Controller is { } controller)
             {
                 if (!created) controller.RootVisualTarget = _slot;
@@ -233,9 +273,13 @@ internal sealed partial class WebView2HostService : IWebViewHostService
                 Uri.TryCreate(url, UriKind.Absolute, out var target) && target.Scheme is "https" or "http" or "about")
             {
                 var literal = JsonSerializer.Serialize(url, WedgedJsonContext.Default.String);
-                await tab.Page.ExecuteScriptAsync($"location.replace({literal})");
+                // A failed or interrupted extension probe has no script context.
+                var replaced = await tab.Page.ExecuteScriptAsync($"(location.replace({literal}), true)");
+                if (!_disposed && replaced != "true" && tab.Page.Source.StartsWith("chrome-extension://", StringComparison.Ordinal))
+                    Navigate(tab, url);
             }
             else if (created) Navigate(tab, url);
+            if (_disposed) return;
             if (activate)
             {
                 ActiveViewportScrollChanged?.Invoke(0, tab.Scroll);
@@ -243,6 +287,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
             }
             _core.SetTabMemoryTier(tabId, TabMemoryTier.Active);
         }
+        catch (Exception) when (_disposed) { }
         finally { _transition.Release(); }
     }
 
@@ -327,6 +372,8 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         await _transition.WaitAsync();
         try
         {
+            if (_disposed) return;
+            if (tier == null) RemovePreview(id);
             if (!_tabs.TryGetValue(id, out var tab) || (automatic && tab == _active)) return;
             if (tab == _active) Detach();
             var page = tab.Page;
@@ -347,12 +394,12 @@ internal sealed partial class WebView2HostService : IWebViewHostService
             else
             {
                 if (page.IsSuspended) page.Resume();
-                try { await SaveAsync(tab); }
-                catch (Exception ex) when (tier == null) { Debug.WriteLine(ex); }
+                if (tier != null) await TrySaveAsync(tab);
                 Release(tab);
             }
-            if (tier.HasValue) _core.SetTabMemoryTier(id, tier.Value);
+            if (!_disposed && tier.HasValue) _core.SetTabMemoryTier(id, tier.Value);
         }
+        catch (Exception) when (_disposed) { }
         finally { _transition.Release(); }
     }
 
@@ -367,13 +414,22 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         }
     }
 
+    private async Task TrySaveAsync(Tab tab)
+    {
+        try { await SaveAsync(tab).WaitAsync(TimeSpan.FromMilliseconds(250)); }
+        catch (Exception ex) { Debug.WriteLine(ex); }
+    }
+
     private async Task SaveAsync(Tab tab)
     {
+        if (tab.Loading || !IsWebPage(tab.Page.Source)) return;
         using var result = JsonDocument.Parse(await tab.Page.CallDevToolsProtocolMethodAsync("Page.getNavigationHistory", "{}"));
+        if (tab.Closed) return;
         var history = result.RootElement;
         var entries = history.GetProperty("entries").EnumerateArray().Select(e =>
             new NavigationHistoryEntry(e.GetProperty("url").GetString()!, e.GetProperty("title").GetString()!)).ToList();
         using var offsets = JsonDocument.Parse(await tab.Page.ExecuteScriptAsync("[window.scrollX,window.scrollY]"));
+        if (tab.Closed) return;
         var scroll = offsets.RootElement;
         _core.SaveTabHistorySnapshot(tab.Id, new NavigationHistorySnapshot(history.GetProperty("currentIndex").GetInt32(),
             entries, scroll.ValueKind == JsonValueKind.Array ? scroll[0].GetDouble() : 0,
@@ -382,6 +438,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
 
     private void Release(Tab tab)
     {
+        if (tab.Closed) return;
         tab.Closed = true;
         _tabs.Remove(tab.Id);
         TabRemoved?.Invoke(tab.Id, tab.Page);
@@ -426,9 +483,22 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         if (_disposed) return;
         _disposed = true;
         _timer.Stop();
-        await _transition.WaitAsync();
-        _transition.Release();
-        foreach (var id in _tabs.Keys.ToArray()) await CloseTabAsync(id);
+        _timer.Tick -= PolicyTick;
+        // Never queue shutdown behind a renderer or a pending transition.
+        if (_active is { } active && _transition.CurrentCount != 0)
+            await TrySaveAsync(active);
+        _active = null;
+        foreach (var tab in _tabs.Values.ToArray())
+        {
+            try { Release(tab); }
+            catch (Exception ex) { Debug.WriteLine(ex); }
+        }
+        _previews.Clear();
+        _recent.Clear();
+        _environment = null;
+        _environmentTask = null;
+        _initialization = null;
+        _window = null;
         ElementCompositionPreview.SetElementChildVisual(_viewport, null);
         if (_useWinUiBridge) ElementCompositionPreview.GetElementVisual(_viewport).Clip = null;
         _slot?.Dispose();
