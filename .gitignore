@@ -1,0 +1,51 @@
+# OS & Editor
+.DS_Store
+Thumbs.db
+Desktop.ini
+.idea/
+.vscode/
+*.swp
+*~
+
+# Rust Core
+target/
+**/*.rs.bk
+
+# Windows (.NET 11 / WinUI 3 Native AOT)
+[Bb]in/
+[Oo]bj/
+[Ll]og/
+[Ll]ogs/
+*.user
+*.suo
+*.userosscache
+*.sln.docstates
+AppPackages/
+BundleArtifacts/
+
+# Apple (macOS & iOS / Swift / Xcode)
+.build/
+.swiftpm/
+DerivedData/
+xcuserdata/
+*.ipa
+*.dSYM.zip
+*.dSYM
+*.xcarchive
+
+# Android (Kotlin / Gradle)
+.gradle/
+build/
+local.properties
+captures/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+*.ap_
+*.dex
+
+# Temp & Local Artifacts
+tmp/
+temp/
+*.log
