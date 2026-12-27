@@ -16,6 +16,8 @@ Wedged（`app.doubao.wedged`）的标志取自一封夹在微启门扉间的信�
 
 每款图标都有对应的 `-mono` 单色版。Windows 和 macOS 菜单栏还提供系统字形 `wedged-glyph-mono`，共六款。[catalog.json](catalog.json) 中的路径均相对于本目录。
 
+Windows 的两款桌面图标都缩小了留白。计入光晕后，任务栏图标的宽高各约占画布的 93%，大磁贴约占 89%。macOS 保留 SVG 母稿的原始留白。
+
 ## 复现构建
 
 确保 PATH 中有 Bun、librsvg 的 `rsvg-convert` 和 ImageMagick 7 的 `magick`，在仓库根目录执行以下命令。

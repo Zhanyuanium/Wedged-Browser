@@ -59,6 +59,12 @@ function checkPNG(bytes, size) {
   assert.equal(bytes.toString("ascii", bytes.length - 8, bytes.length - 4), "IEND");
 }
 
+function rasterize(svg, size) {
+  const png = run("rsvg-convert", ["-w", String(size), "-h", String(size)], svg);
+  checkPNG(png, size);
+  return png;
+}
+
 function renderer(path, dark = false, scale = 1) {
   let svg = readFileSync(path, "utf8");
   // White inside luminance masks controls visibility and must stay white.
@@ -72,10 +78,44 @@ function renderer(path, dark = false, scale = 1) {
   const cache = new Map();
   return size => {
     if (!cache.has(size)) {
-      const png = run("rsvg-convert", ["-w", String(size), "-h", String(size)], svg);
-      checkPNG(png, size);
+      const png = rasterize(svg, size);
       if (path.includes("/mobile/")) assert.equal(png[25], 2, path + " must be opaque RGB");
       if (path.includes("/monochrome/")) assert.equal(png[25], 6, path + " must be RGBA");
+      cache.set(size, png);
+    }
+    return cache.get(size);
+  };
+}
+
+function windowsRenderer(path, id) {
+  // Optical center and full alpha bounds (including glow) in the 512-unit masters.
+  const [cx, cy, width, height] = {
+    "threshold-classic": [270, 266, 431, 387],
+    "floating-classic": [257, 252, 432, 421],
+  }[id];
+  const source = readFileSync(path, "utf8");
+  // Fit the door to both axes, compensating the letter so the seal stays round.
+  const ratio = height / width;
+  const svg = source.replace(/<g filter="url\(#\w+-letter-shadow\)"/,
+    `$& transform="translate(0 ${cy * (1 - ratio)}) scale(1 ${ratio})"`);
+  assert.notEqual(svg, source, id + " missing letter group");
+
+  // Supersample so small frames retain the shadow and antialiased corners.
+  function master(fill) {
+    const w = width / fill, h = height / fill;
+    const viewBox = [cx - w / 2, cy - h / 2, w, h].join(" ");
+    const cropped = svg.replace('viewBox="0 0 512 512"', `viewBox="${viewBox}" preserveAspectRatio="none"`);
+    assert.notEqual(cropped, svg, id + " unexpected viewBox");
+    return rasterize(cropped, 1024);
+  }
+  const small = master(.93), large = master(.89);
+  const cache = new Map();
+  return size => {
+    if (!cache.has(size)) {
+      // At 16 px, allow a little more room for fractional edge coverage.
+      const input = size === 16 ? master(.90) : size >= 300 ? large : small;
+      const png = run("magick", ["-", "-filter", "Box", "-resize", size + "x" + size, "-strip", "png32:-"], input);
+      checkPNG(png, size);
       cache.set(size, png);
     }
     return cache.get(size);
@@ -120,18 +160,21 @@ function chunk(type, data) {
 
 function desktop(entry, folder) {
   const source = entry.sources.desktop = "source/desktop/" + entry.id + ".svg";
-  const render = renderer(source);
+  const windowsRender = windowsRenderer(source, entry.id);
   const win = "dist/windows/" + folder;
-  const mac = "dist/macos/" + folder;
-  entry.windows = [ico(win + "/AppIcon.ico", render, [16, 24, 32, 48, 64, 128, 256])];
+  entry.windows = [ico(win + "/AppIcon.ico", windowsRender, [16, 24, 32, 48, 64, 128, 256])];
   for (const [name, size] of Object.entries({
     "Square44x44Logo.scale-200": 88,
     "Square44x44Logo.targetsize-24_altform-unplated": 24,
+    "Square44x44Logo.targetsize-32_altform-unplated": 32,
+    "Square44x44Logo.targetsize-48_altform-unplated": 48,
     "Square44x44Logo.targetsize-48_altform-lightunplated": 48,
     "Square150x150Logo.scale-200": 300, StoreLogo: 50, "StoreLogo.scale-200": 100,
     "LockScreenLogo.scale-200": 48, "AppIcon-512": 512,
-  })) entry.windows.push(save(win + "/" + name + ".png", render(size)));
+  })) entry.windows.push(save(win + "/" + name + ".png", windowsRender(size)));
 
+  const render = renderer(source);
+  const mac = "dist/macos/" + folder;
   const iconset = mac + "/AppIcon.iconset";
   const appiconset = mac + "/AppIcon.appiconset";
   const images = [];

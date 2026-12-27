@@ -16,6 +16,8 @@ Wedged (`app.doubao.wedged`) takes its mark from a letter wedged in a partly ope
 
 Each design has a matching `-mono` mark. All five and `wedged-glyph-mono` are available for Windows and the macOS menu bar. Paths in [catalog.json](catalog.json) are relative to this directory.
 
+Windows uses tighter framing for both desktop designs. Including the glow, the artwork spans about 93% of each axis for taskbar icons and 89% for large tiles. macOS keeps the original SVG padding.
+
 ## Rebuild
 
 Install Bun, librsvg (`rsvg-convert`) and ImageMagick 7 (`magick`) on PATH. Run from the repository root.
