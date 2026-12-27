@@ -1130,7 +1130,7 @@ public sealed partial class MainPage : Page
     {
         // Ctrl+, (VirtualKey 188 / OEM Comma) opens Settings Dialog
         var ctrlState = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control);
-        var ctrlDown = (ctrlState & Windows.UI.Core.CoreVirtualKeyStates.Down) != 0;
+        var ctrlDown = (ctrlState & global::Windows.UI.Core.CoreVirtualKeyStates.Down) != 0;
         if (ctrlDown && (int)e.Key == 188)
         {
             e.Handled = true;

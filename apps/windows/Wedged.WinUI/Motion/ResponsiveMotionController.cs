@@ -14,7 +14,7 @@ namespace Wedged.WinUI.Motion;
 /// Enforces 1:1 continuous progress binding, mid-flight spring interruptibility,
 /// true initial-velocity projection, hardware DWM rounded-corner clipping, and zero FFI calls per frame.
 /// </summary>
-public sealed class ResponsiveMotionController : IInteractionTrackerOwner, IDisposable
+public sealed partial class ResponsiveMotionController : IInteractionTrackerOwner, IDisposable
 {
     private const float HorizontalScrubCommitProjectionPx = 72f;
     private const float HorizontalScrubMaxTravelPx = 148f;

@@ -22,6 +22,7 @@ target/
 *.sln.docstates
 AppPackages/
 BundleArtifacts/
+apps/windows/Wedged.WinUI/Native/
 
 # Apple (macOS & iOS / Swift / Xcode)
 .build/
