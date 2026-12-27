@@ -1,0 +1,10 @@
+{
+  "profiles": {
+    "Wedged.WinUI (Package)": {
+      "commandName": "MsixPackage"
+    },
+    "Wedged.WinUI (Unpackaged)": {
+      "commandName": "Project"
+    }
+  }
+}

@@ -1,0 +1,4 @@
+[bindings.csharp]
+namespace = "Wedged.WinUI.Bridge.Native"
+cdylib_name = "wedged_ffi"
+access_modifier = "internal"

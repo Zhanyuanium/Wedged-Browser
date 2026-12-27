@@ -1,0 +1,19 @@
+[package]
+name = "wedged-ffi"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lib]
+name = "wedged_ffi"
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+uniffi.workspace = true
+wedged-core = { path = "../wedged-core" }
+wedged-adblock = { path = "../wedged-adblock" }
+wedged-extensions = { path = "../wedged-extensions" }
+wedged-pwa = { path = "../wedged-pwa" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
