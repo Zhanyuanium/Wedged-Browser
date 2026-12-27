@@ -12,7 +12,6 @@ namespace Wedged.WinUI.Motion;
 
 public sealed class ResponsiveMotionController : IDisposable
 {
-    private const float CapsuleParallaxRatio = 0.42f;
     private const float CapsuleRestCornerRadiusDip = 26f;
     private const float ActiveTabRowCornerRadiusDip = 10f;
     private const float ScrollShrinkFullDistanceDip = 96f;
@@ -24,7 +23,7 @@ public sealed class ResponsiveMotionController : IDisposable
     private HardwareRoundedClipHandle? _capsuleClip;
     private UIElement? _capsuleChromeContent;
     private UIElement? _capsuleMorphTabContent;
-    private Visual? _scrubFeedbackVisual;
+    private UnifiedAddressBar? _bar;
     private ParallaxViewportStage? _parallaxStage;
 
     private FrameworkElement? _drawerElement;
@@ -36,31 +35,31 @@ public sealed class ResponsiveMotionController : IDisposable
     private Action<double>? _activeTabRowOpacitySetter;
 
     private readonly List<SpacePagingChannel> _spaceChannels = new();
-    private readonly WheelInput _wheel = new();
+    private TouchpadInput? _pad;
+    private long _lastNotch;
     private DragInput? _drag;
     private DragAxis _axis;
     private float _origin;
-    private float _capsuleOriginX;
     private float _trackWidth;
     private float _scrubProgress;
-    private float _scrubCapsuleVisualX;
     private float _drawerProgress;
     private float _drawerTravelDistanceDip = 420f;
     private Rect _cachedTargetActiveTabRect;
     private bool _hasCachedTargetRect;
     private Spring _flight;
-    private Spring _capsuleReturn;
     private bool _isRenderingHooked;
     private bool _disposed;
 
     private float _scrollShrinkProgress;
     private float _scrollTranslateY;
     private float _scrollScale = 1f;
-    private Spring _scrollResetFlight;
+    private int _scrollDirection;
+    private double _reverseTravel;
+    private float _scrollTarget;
+    private Spring _scrollFollower;
 
     public event Action? TabScrubStarted;
     public event Action<int>? TabScrubSettled;
-    public event Action<float>? TabScrubPreviewChanged;
     public event Action<int>? SpaceSwipeCommitted;
     public bool IsDrawerOpen { get; private set; }
     public float DrawerProgress => _drawerProgress;
@@ -89,11 +88,7 @@ public sealed class ResponsiveMotionController : IDisposable
 
     public void AttachNarrowCapsuleAndDrawer(
         FrameworkElement stageRootElement,
-        FrameworkElement capsuleElement,
-        HardwareRoundedClipHandle? capsuleClip,
-        UIElement capsuleChromeContent,
-        UIElement capsuleMorphTabContent,
-        UIElement? scrubFeedbackElement,
+        UnifiedAddressBar bar,
         ParallaxViewportStage parallaxStage,
         FrameworkElement drawerElement,
         UIElement drawerHandleElement,
@@ -102,10 +97,12 @@ public sealed class ResponsiveMotionController : IDisposable
         Action<double> activeTabRowOpacitySetter)
     {
         _stageRootElement = stageRootElement;
+        _bar = bar;
+        var capsuleElement = bar.Surface;
         _capsuleElement = capsuleElement;
-        _capsuleClip = capsuleClip;
-        _capsuleChromeContent = capsuleChromeContent;
-        _capsuleMorphTabContent = capsuleMorphTabContent;
+        _capsuleClip = bar.ClipHandle;
+        _capsuleChromeContent = bar.Chrome;
+        _capsuleMorphTabContent = bar.Hero;
         _parallaxStage = parallaxStage;
         _drawerElement = drawerElement;
         _drawerHandleElement = drawerHandleElement;
@@ -120,21 +117,16 @@ public sealed class ResponsiveMotionController : IDisposable
         _drawerVisual = ElementCompositionPreview.GetElementVisual(drawerElement);
         _scrimVisual = ElementCompositionPreview.GetElementVisual(scrimElement);
 
-        if (scrubFeedbackElement is not null)
-        {
-            ElementCompositionPreview.SetIsTranslationEnabled(scrubFeedbackElement, true);
-            _scrubFeedbackVisual = ElementCompositionPreview.GetElementVisual(scrubFeedbackElement);
-            _scrubFeedbackVisual.Opacity = 0f;
-        }
-
-        _drag = new DragInput(stageRootElement, [capsuleElement, drawerHandleElement],
-            (region, dx, dy) => region == drawerHandleElement || _axis == DragAxis.Vertical || dy > dx
-                ? DragAxis.Vertical : DragAxis.Horizontal,
+        _drag = new DragInput(stageRootElement, [bar.InputRegion, drawerHandleElement],
+            (region, dx, dy) => !bar.CanManipulateCapsule || _pad?.Interacting == true ? DragAxis.None :
+                region == drawerHandleElement || _axis == DragAxis.Vertical || dy > dx
+                    ? DragAxis.Vertical : DragAxis.Horizontal,
             Begin, Move, Settle, trackOnRoot: true);
+        _pad = new TouchpadInput(bar.InputRegion, true, () => bar.CanManipulateCapsule && !_drag.IsDragging && !IsDrawerOpen,
+            () => _axis, Begin, Move, Settle);
         capsuleElement.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnWheel), true);
         drawerHandleElement.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnWheel), true);
-        stageRootElement.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(ContinueWheel), true);
-        ApplyHeroMorphVisualState(0);
+        _drawerVisual.Opacity = 0;
         FinishDrawer(false);
     }
 
@@ -150,43 +142,55 @@ public sealed class ResponsiveMotionController : IDisposable
 
     public void ResetForBreakpoint()
     {
-        _drag?.Finish();
-        _wheel.Stop();
         foreach (var channel in _spaceChannels) channel.ResetForBreakpoint();
-        _flight = _capsuleReturn = _scrollResetFlight = default;
+        ResetCapsule();
+    }
+
+    public void PrepareForEditing()
+    {
+        if (IsDrawerOpen || _axis != DragAxis.None || _pad?.Interacting == true) ResetCapsule();
+        ResetScrollShrinkWithSpring();
+    }
+
+    private void ResetCapsule()
+    {
+        _drag?.Finish();
+        _pad?.Cancel();
+        _flight = _scrollFollower = default;
         _axis = DragAxis.None;
         _scrollScale = 1;
-        _scrollTranslateY = _scrollShrinkProgress = _drawerProgress = 0;
-        _scrubProgress = _scrubCapsuleVisualX = 0;
+        _scrollDirection = 0;
+        _reverseTravel = _scrollTarget = _scrollTranslateY = _scrollShrinkProgress = _drawerProgress = 0;
+        _scrubProgress = 0;
         _parallaxStage?.CancelImmediate();
-        UpdateScrubFeedbackVisual(0);
+        _bar?.EndPaging();
         ApplyHeroMorphVisualState(0);
         FinishDrawer(false);
     }
 
     private void Begin(DragAxis axis)
     {
-        _wheel.Stop();
-        _flight = _capsuleReturn = default;
+        _flight = default;
+        _bar?.HoldGestureRegion(true);
         if (axis == DragAxis.Horizontal)
         {
             if (_axis != DragAxis.Horizontal)
             {
-                _trackWidth = GetScrubTrackWidthDip();
+                _trackWidth = _bar!.PagingStride;
                 TabScrubStarted?.Invoke();
+                ResetScrollShrinkWithSpring();
             }
             _origin = _scrubProgress;
-            _capsuleOriginX = _scrubCapsuleVisualX;
         }
         else
         {
             if (_axis == DragAxis.Horizontal)
             {
-                _scrubProgress = _scrubCapsuleVisualX = 0;
-                UpdateScrubFeedbackVisual(0);
+                _scrubProgress = 0;
+                _bar?.EndPaging();
             }
             _parallaxStage?.CancelImmediate();
-            _scrollResetFlight = default;
+            _scrollFollower = default;
             RefreshTargetActiveTabRect();
             _origin = _drawerProgress;
         }
@@ -205,7 +209,7 @@ public sealed class ResponsiveMotionController : IDisposable
         var p = _origin + distance / _trackWidth;
         var available = p < 0 ? _parallaxStage!.HasNextTab : _parallaxStage!.HasPrevTab;
         p = available ? Math.Clamp(p, -1, 1) : p / (1 + Math.Abs(p) * 5);
-        ApplyScrubFrameVisuals(p, _capsuleOriginX + (p - _origin) * _trackWidth * CapsuleParallaxRatio);
+        ApplyScrubFrameVisuals(p);
     }
 
     private void Settle(float speed)
@@ -219,12 +223,15 @@ public sealed class ResponsiveMotionController : IDisposable
         }
 
         var vx = speed / _trackWidth;
-        var destination = Snap(_scrubProgress, vx);
+        SettleScrub(Snap(_scrubProgress, vx), vx);
+    }
+
+    private void SettleScrub(int destination, float vx)
+    {
         if ((destination > 0 && !_parallaxStage!.HasPrevTab) ||
             (destination < 0 && !_parallaxStage!.HasNextTab)) destination = 0;
 
         _flight = new Spring(_scrubProgress, destination, vx);
-        _capsuleReturn = new Spring(_scrubCapsuleVisualX, 0, speed * CapsuleParallaxRatio);
         EnsureRenderingLoopActive();
     }
 
@@ -236,7 +243,7 @@ public sealed class ResponsiveMotionController : IDisposable
 
     public void SetDrawerOpen(bool open, float initialVelocityProgressPerSec = 0)
     {
-        if (_drag?.IsDragging == true) return;
+        if (_drag?.IsDragging == true || _pad?.Interacting == true || _bar?.CanManipulateCapsule != true) return;
         Begin(DragAxis.Vertical);
         StartDrawerSpring(open, initialVelocityProgressPerSec);
     }
@@ -251,87 +258,86 @@ public sealed class ResponsiveMotionController : IDisposable
     private void FinishDrawer(bool open)
     {
         IsDrawerOpen = open;
+        _bar?.HoldGestureRegion(false);
         if (_capsuleElement != null) _capsuleElement.IsHitTestVisible = !open;
         if (_drawerElement != null) _drawerElement.IsHitTestVisible = open;
         if (_scrimElement != null) _scrimElement.IsHitTestVisible = open;
         if (open)
         {
             _scrollScale = 1;
-            _scrollTranslateY = _scrollShrinkProgress = 0;
+            _scrollDirection = 0;
+            _reverseTravel = _scrollTarget = _scrollTranslateY = _scrollShrinkProgress = 0;
         }
     }
 
-    private void ContinueWheel(object sender, PointerRoutedEventArgs e)
+    private static bool AcceptNotch(int delta, ref long last)
     {
-        if (_wheel.Active && !e.Handled) OnWheel(sender, e);
+        // Precision input can also surface a large fractional wheel packet.
+        if (Math.Abs(delta) < 120 || delta % 120 != 0 ||
+            (last != 0 && Stopwatch.GetElapsedTime(last).TotalMilliseconds < 360)) return false;
+        last = Stopwatch.GetTimestamp();
+        return true;
     }
 
     private void OnWheel(object sender, PointerRoutedEventArgs e)
     {
-        if (_drag?.IsDragging == true) return;
+        if (_bar?.CanManipulateCapsule != true || _pad?.Interacting == true || _drag?.IsDragging == true || _flight.Active) return;
         var props = e.GetCurrentPoint(_stageRootElement).Properties;
-        var horizontal = props.IsHorizontalMouseWheel;
-        if (props.MouseWheelDelta == 0 || (horizontal && (IsDrawerOpen || _axis == DragAxis.Vertical))) return;
-        var axis = horizontal ? DragAxis.Horizontal : DragAxis.Vertical;
-        if (!_wheel.Active) Begin(axis);
-        if (axis == _axis)
-            _wheel.Push(horizontal ? -props.MouseWheelDelta : props.MouseWheelDelta, Move, Settle);
+        if (!AcceptNotch(props.MouseWheelDelta, ref _lastNotch)) return;
+        if (props.IsHorizontalMouseWheel)
+        {
+            if (IsDrawerOpen) return;
+            Begin(DragAxis.Horizontal);
+            SettleScrub(-Math.Sign(props.MouseWheelDelta), 0);
+        }
+        else
+        {
+            SetDrawerOpen(props.MouseWheelDelta > 0);
+        }
         e.Handled = true;
     }
 
-    /// <summary>
-    /// Continuous 1:1 webpage scroll coupling for the floating bottom capsule.
-    /// Drives ONLY GPU compositor Translation.Y, Scale, and Opacity.
-    /// NEVER touches WebView layout height or triggers XAML layout passes.
-    /// </summary>
+    // A zero delta denotes a short document. Only real, clamped page travel
+    // enters this accumulator. Opposing motion must first clear 12 DIP of slop.
     public void OnViewportScrolled(double deltaY, double scrollTopY)
     {
-        if (_capsuleVisual is null || IsDrawerOpen || _drawerProgress > 0.01f ||
-            _axis != DragAxis.None)
+        if (_bar?.CanManipulateCapsule != true || IsDrawerOpen || _axis != DragAxis.None || _pad?.Interacting == true) return;
+        if (scrollTopY <= 0 || deltaY == 0)
         {
+            ResetScrollShrinkWithSpring();
             return;
         }
 
-        if (scrollTopY <= 6.0)
+        var direction = Math.Sign(deltaY);
+        if (_scrollDirection != 0 && direction != _scrollDirection)
         {
-            if (_scrollShrinkProgress > 0.001f)
-            {
-                ResetScrollShrinkWithSpring();
-            }
-            return;
+            _reverseTravel += Math.Abs(deltaY);
+            if (_reverseTravel < 12) return;
+            deltaY = direction * (_reverseTravel - 12);
         }
-
-        var next = _scrollShrinkProgress;
-        if (deltaY > 0)
-        {
-            next += (float)(deltaY / ScrollShrinkFullDistanceDip);
-        }
-        else if (deltaY < 0)
-        {
-            next += (float)(deltaY / ScrollExpandFullDistanceDip);
-        }
-
-        next = Math.Clamp(next, 0f, 1f);
-        if (Math.Abs(next - _scrollShrinkProgress) < 0.0005f)
-        {
-            return;
-        }
-
-        _scrollResetFlight = default;
-        _scrollShrinkProgress = next;
-        ApplyCapsuleScrollTransformImmediate(next);
+        _reverseTravel = 0;
+        _scrollDirection = direction;
+        var distance = direction > 0 ? ScrollShrinkFullDistanceDip : ScrollExpandFullDistanceDip;
+        FollowScroll(Math.Clamp(_scrollTarget + (float)(deltaY / distance), 0, 1));
     }
 
     public void ResetScrollShrinkWithSpring()
     {
-        if (_scrollShrinkProgress <= 0.001f)
-        {
-            _scrollShrinkProgress = 0f;
-            return;
-        }
+        _scrollDirection = 0;
+        _reverseTravel = 0;
+        FollowScroll(0);
+    }
 
-        var start = _scrollShrinkProgress;
-        _scrollResetFlight = new Spring(start, 0, 0);
+    private void FollowScroll(float target)
+    {
+        if (target == _scrollTarget && (_scrollFollower.Active || target == _scrollShrinkProgress)) return;
+        if (_scrollFollower.Active)
+            _scrollShrinkProgress = _scrollFollower.Step(0.001f);
+        _scrollTarget = target;
+        // Preserve velocity across samples, limiting it to the monotone critical response.
+        var limit = Spring.Omega * (target - _scrollShrinkProgress);
+        var speed = Math.Clamp(_scrollFollower.Speed, Math.Min(0, limit), Math.Max(0, limit));
+        _scrollFollower = new Spring(_scrollShrinkProgress, target, speed);
         EnsureRenderingLoopActive();
     }
 
@@ -348,21 +354,13 @@ public sealed class ResponsiveMotionController : IDisposable
             _capsuleVisual.CenterPoint = new Vector3(size.X * 0.5f, size.Y * 0.5f, 0f);
         }
 
-        _scrollTranslateY = progress * 16f;
+        _scrollTranslateY = progress * 8f;
         _scrollScale = 1f - (progress * 0.14f);
         var opacity = 1f - (progress * 0.20f);
 
-        _capsuleVisual.Properties.InsertVector3("Translation", new Vector3(_scrubCapsuleVisualX, _scrollTranslateY, 0f));
+        _capsuleVisual.Properties.InsertVector3("Translation", new Vector3(0, _scrollTranslateY, 0f));
         _capsuleVisual.Scale = new Vector3(_scrollScale, _scrollScale, 1f);
         _capsuleVisual.Opacity = opacity;
-    }
-
-    private float GetScrubTrackWidthDip()
-    {
-        var capsuleWidth = _capsuleElement is not null && _capsuleElement.ActualWidth > 1
-            ? (float)_capsuleElement.ActualWidth
-            : 340f;
-        return capsuleWidth;
     }
 
     private void RefreshTargetActiveTabRect()
@@ -448,7 +446,7 @@ public sealed class ResponsiveMotionController : IDisposable
         // 1. Continuous Hero Morph of the Floating Capsule itself -> Active Tab Row slot
         var scaleX = Lerp(1f, targetW / restW, t);
         var scaleY = Lerp(1f, targetH / restH, t);
-        var tx = ((targetCx - restCx) * t) + (_scrubCapsuleVisualX * (1f - t));
+        var tx = (targetCx - restCx) * t;
         var ty = ((targetCy - restCy) * (t + (over * 0.30f))) + (_scrollTranslateY * (1f - t));
 
         _capsuleVisual.CenterPoint = new Vector3(restW * 0.5f, restH * 0.5f, 0f);
@@ -520,34 +518,11 @@ public sealed class ResponsiveMotionController : IDisposable
         }
     }
 
-    private void ApplyScrubFrameVisuals(float progress, float capsuleVisualX)
+    private void ApplyScrubFrameVisuals(float progress)
     {
         _scrubProgress = progress;
-        _scrubCapsuleVisualX = capsuleVisualX;
-
         _parallaxStage?.ApplyParallaxProgress(progress);
-
-        if (_capsuleVisual is not null && _drawerProgress <= 0.01f)
-        {
-            _capsuleVisual.Properties.InsertVector3("Translation", new Vector3(capsuleVisualX, _scrollTranslateY, 0f));
-        }
-
-        UpdateScrubFeedbackVisual(progress);
-        TabScrubPreviewChanged?.Invoke(progress);
-    }
-
-    private void UpdateScrubFeedbackVisual(float progress)
-    {
-        if (_scrubFeedbackVisual is null)
-        {
-            return;
-        }
-
-        var abs = Math.Abs(progress);
-        _scrubFeedbackVisual.Opacity = Math.Clamp((abs - 0.05f) / 0.25f, 0f, 1f);
-        _scrubFeedbackVisual.Properties.InsertVector3(
-            "Translation",
-            new Vector3(_scrubCapsuleVisualX * 0.55f, -abs * 6f, 0f));
+        _bar?.PageTo(progress);
     }
 
     private void EnsureRenderingLoopActive()
@@ -561,19 +536,20 @@ public sealed class ResponsiveMotionController : IDisposable
 
     private void OnCompositionRendering(object? sender, object e)
     {
-        if (_flight.Active || _capsuleReturn.Active)
+        if (_flight.Active)
         {
             if (_axis == DragAxis.Horizontal)
             {
-                ApplyScrubFrameVisuals(Math.Clamp(_flight.Step(0.001f), -1, 1), _capsuleReturn.Step(0.3f));
-                if (!_flight.Active && !_capsuleReturn.Active)
+                ApplyScrubFrameVisuals(Math.Clamp(_flight.Step(0.001f), -1, 1));
+                if (!_flight.Active)
                 {
                     var delta = -(int)_scrubProgress;
                     _axis = DragAxis.None;
-                    _scrubProgress = _scrubCapsuleVisualX = 0;
-                    _capsuleVisual!.Properties.InsertVector3("Translation", new Vector3(0, _scrollTranslateY, 0));
-                    UpdateScrubFeedbackVisual(0);
+                    _scrubProgress = 0;
+                    // ActivateTab publishes the new center metadata synchronously.
                     TabScrubSettled?.Invoke(delta);
+                    _bar?.EndPaging();
+                    _bar?.HoldGestureRegion(false);
                 }
             }
             else
@@ -587,14 +563,14 @@ public sealed class ResponsiveMotionController : IDisposable
                 }
             }
         }
-        if (_scrollResetFlight.Active)
+        if (_scrollFollower.Active)
         {
-            _scrollShrinkProgress = _scrollResetFlight.Step(0.001f);
+            _scrollShrinkProgress = _scrollFollower.Step(0.001f);
             ApplyCapsuleScrollTransformImmediate(_scrollShrinkProgress);
         }
         var paging = false;
         foreach (var channel in _spaceChannels) paging |= channel.Step();
-        if (!paging && !_flight.Active && !_capsuleReturn.Active && !_scrollResetFlight.Active)
+        if (!paging && !_flight.Active && !_scrollFollower.Active)
         {
             _isRenderingHooked = false;
             CompositionTarget.Rendering -= OnCompositionRendering;
@@ -603,75 +579,15 @@ public sealed class ResponsiveMotionController : IDisposable
 
     private static float Lerp(float a, float b, float t) => a + (b - a) * t;
 
-    // Exact critically damped solution at display time, including on 120 Hz displays.
-    // Active is cleared only by Step returning the exact endpoint, even after a stalled frame.
-    private struct Spring(float start, float target, float velocity)
-    {
-        private readonly long _startTime = Stopwatch.GetTimestamp();
-        public bool Active { get; private set; } = true;
-
-        public float Step(float epsilon)
-        {
-            if (!Active) return target;
-            const float omega = 26;
-            var t = (float)Stopwatch.GetElapsedTime(_startTime).TotalSeconds;
-            var b = velocity + omega * (start - target);
-            var decay = MathF.Exp(-omega * t);
-            var displacement = (start - target + b * t) * decay;
-            var speed = b * decay - omega * displacement;
-            Active = t < 0.5f && (Math.Abs(displacement) > epsilon || Math.Abs(speed) > 20 * epsilon);
-            return Active ? target + displacement : target;
-        }
-    }
-
-    private sealed class WheelInput
-    {
-        private readonly DispatcherTimer _timer = new() { Interval = TimeSpan.FromMilliseconds(110) };
-        private readonly VelocityEstimator _velocity = new();
-        private float _distance;
-        private Action<float>? _settle;
-
-        public bool Active => _timer.IsEnabled;
-
-        public WheelInput()
-        {
-            _timer.Tick += (_, _) =>
-            {
-                var settle = _settle;
-                Stop();
-                settle?.Invoke(_velocity.Speed);
-            };
-        }
-
-        public void Push(float delta, Action<float> move, Action<float> settle)
-        {
-            if (!Active)
-            {
-                _distance = 0;
-                _velocity.Reset();
-                _velocity.Record(0);
-            }
-            _timer.Stop();
-            _distance += delta;
-            _velocity.Record(_distance);
-            _settle = settle;
-            _timer.Start();
-            move(_distance);
-        }
-
-        public void Stop()
-        {
-            _timer.Stop();
-            _settle = null;
-        }
-    }
-
     private sealed class SpacePagingChannel : IDisposable
     {
         private readonly ResponsiveMotionController _owner;
         private readonly WorkspaceTabTreeView _view;
         private readonly DragInput _drag;
-        private readonly WheelInput _wheel = new();
+        private readonly TouchpadInput _listPad;
+        private readonly TouchpadInput _stripPad;
+        private long _lastNotch;
+        private bool TouchpadActive => _listPad.Interacting || _stripPad.Interacting;
         private Spring _flight;
         private float _origin;
 
@@ -680,8 +596,12 @@ public sealed class ResponsiveMotionController : IDisposable
             _owner = owner;
             _view = view;
             _drag = new DragInput(view, [view.TabListSwipeRegion, view.SpacesStripSwipeRegion],
-                (_, dx, dy) => dx > 8 && dx > dy * 1.4f ? DragAxis.Horizontal : DragAxis.None,
+                (_, dx, dy) => !TouchpadActive && dx > 8 && dx > dy * 1.4f ? DragAxis.Horizontal : DragAxis.None,
                 Begin, Move, Settle);
+            TouchpadInput CreatePad(UIElement region) => new(region, false,
+                () => !_drag.IsDragging && !TouchpadActive, () => DragAxis.Horizontal, Begin, Move, Settle);
+            _listPad = CreatePad(view.TabListSwipeRegion);
+            _stripPad = CreatePad(view.SpacesStripSwipeRegion);
             view.TabListSwipeRegion.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnWheel), true);
             view.SpacesStripSwipeRegion.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnWheel), true);
             view.PagingReset += Reset;
@@ -692,14 +612,14 @@ public sealed class ResponsiveMotionController : IDisposable
         private void Reset()
         {
             _drag.Finish();
-            _wheel.Stop();
+            if (_listPad.Interacting) _listPad.Cancel();
+            if (_stripPad.Interacting) _stripPad.Cancel();
             _flight = default;
             _origin = 0;
         }
 
         private void Begin(DragAxis axis)
         {
-            _wheel.Stop();
             _flight = default;
             _origin = _view.PagingOffset;
             _view.IsPaging = true;
@@ -714,9 +634,11 @@ public sealed class ResponsiveMotionController : IDisposable
         private void OnWheel(object sender, PointerRoutedEventArgs e)
         {
             var props = e.GetCurrentPoint(_view).Properties;
-            if (_drag.IsDragging || !props.IsHorizontalMouseWheel || props.MouseWheelDelta == 0) return;
-            if (!_wheel.Active) Begin(DragAxis.Horizontal);
-            _wheel.Push(-props.MouseWheelDelta, Move, Settle);
+            if (_drag.IsDragging || TouchpadActive || _flight.Active || !props.IsHorizontalMouseWheel ||
+                !AcceptNotch(props.MouseWheelDelta, ref _lastNotch)) return;
+            Begin(DragAxis.Horizontal);
+            _flight = new Spring(_origin, _view.CanPageSpaces ? -Math.Sign(props.MouseWheelDelta) * _view.PagingStrideDip : 0, 0);
+            _owner.EnsureRenderingLoopActive();
             e.Handled = true;
         }
 
@@ -752,7 +674,8 @@ public sealed class ResponsiveMotionController : IDisposable
         {
             _view.PagingReset -= Reset;
             _drag.Dispose();
-            _wheel.Stop();
+            _listPad.Dispose();
+            _stripPad.Dispose();
             _view.TabListSwipeRegion.RemoveHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnWheel));
             _view.SpacesStripSwipeRegion.RemoveHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnWheel));
         }
@@ -763,10 +686,9 @@ public sealed class ResponsiveMotionController : IDisposable
         if (_disposed) return;
         _disposed = true;
         _drag?.Dispose();
-        _wheel.Stop();
+        _pad?.Dispose();
         _capsuleElement?.RemoveHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnWheel));
         _drawerHandleElement?.RemoveHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnWheel));
-        _stageRootElement?.RemoveHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(ContinueWheel));
         foreach (var channel in _spaceChannels) channel.Dispose();
         _spaceChannels.Clear();
         if (_isRenderingHooked) CompositionTarget.Rendering -= OnCompositionRendering;

@@ -282,7 +282,6 @@ internal sealed partial class WebView2HostService : IWebViewHostService
             if (_disposed) return;
             if (activate)
             {
-                ActiveViewportScrollChanged?.Invoke(0, tab.Scroll);
                 PwaManifestDetected?.Invoke(tab.Id, tab.Manifest);
             }
             _core.SetTabMemoryTier(tabId, TabMemoryTier.Active);
@@ -296,7 +295,6 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         if (_active is not { } tab) return;
         _active = null;
         _viewport.ReleasePointerCaptures();
-        _touchY.Clear();
         if (tab.Controller != null)
         {
             tab.Controller.IsVisible = false;

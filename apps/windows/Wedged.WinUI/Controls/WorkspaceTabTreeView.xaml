@@ -50,11 +50,13 @@
                     <ColumnDefinition Width="Auto" />
                 </Grid.ColumnDefinitions>
 
-                <ScrollViewer
+                <!-- A legacy ScrollViewer redirects precision swipes to wheel messages.
+                     Let the parent tracker own horizontal input, including over buttons. -->
+                <ScrollPresenter
+                    x:Name="StripViewport"
                     Grid.Column="0"
-                    HorizontalScrollBarVisibility="Hidden"
-                    HorizontalScrollMode="Auto"
-                    VerticalScrollBarVisibility="Disabled"
+                    ContentOrientation="Horizontal"
+                    HorizontalScrollMode="Disabled"
                     VerticalScrollMode="Disabled">
                     <ItemsRepeater x:Name="SpacesRepeater">
                         <ItemsRepeater.Layout>
@@ -64,7 +66,7 @@
                             <DataTemplate x:DataType="controls:SpaceDisplayItem">
                                 <Button
                                     Height="28"
-                                    MinWidth="32"
+                                    Width="42"
                                     Padding="8,0"
                                     Background="{x:Bind PillBackground}"
                                     BorderBrush="{x:Bind PillBorderBrush}"
@@ -89,7 +91,7 @@
                             </DataTemplate>
                         </ItemsRepeater.ItemTemplate>
                     </ItemsRepeater>
-                </ScrollViewer>
+                </ScrollPresenter>
 
                 <!-- + New Space Button -->
                 <Button
