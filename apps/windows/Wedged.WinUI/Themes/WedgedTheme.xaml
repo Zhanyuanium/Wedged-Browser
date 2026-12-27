@@ -24,6 +24,11 @@
                 TintLuminosityOpacity="0.86"
                 FallbackColor="#F61E2028" />
 
+            <!-- Unified Tri-State Address Pill Tokens -->
+            <SolidColorBrush x:Key="WedgedAddressPillFillBrush" Color="#16FFFFFF" />
+            <SolidColorBrush x:Key="WedgedAddressPillStrokeBrush" Color="#2CFFFFFF" />
+            <SolidColorBrush x:Key="WedgedParallaxBackdropBrush" Color="#FF0E1015" />
+
             <SolidColorBrush x:Key="WedgedSidebarSurfaceBrush" Color="#0EFFFFFF" />
             <SolidColorBrush x:Key="WedgedCardFillBrush" Color="#10FFFFFF" />
             <SolidColorBrush x:Key="WedgedCardHoverBrush" Color="#1AFFFFFF" />
@@ -44,6 +49,7 @@
             <SolidColorBrush x:Key="WedgedDisposedDotBrush" Color="#FF64748B" />
             <SolidColorBrush x:Key="WedgedBannerFillBrush" Color="#EE1F2430" />
             <SolidColorBrush x:Key="WedgedDevToolsSurfaceBrush" Color="#FF14171E" />
+            <SolidColorBrush x:Key="WedgedCaptionCloseHoverBrush" Color="#E6C42B1C" />
         </ResourceDictionary>
 
         <ResourceDictionary x:Key="Light">
@@ -66,6 +72,11 @@
                 TintLuminosityOpacity="0.90"
                 FallbackColor="#FAFFFFFF" />
 
+            <!-- Unified Tri-State Address Pill Tokens -->
+            <SolidColorBrush x:Key="WedgedAddressPillFillBrush" Color="#80FFFFFF" />
+            <SolidColorBrush x:Key="WedgedAddressPillStrokeBrush" Color="#24000000" />
+            <SolidColorBrush x:Key="WedgedParallaxBackdropBrush" Color="#FFE8EDF5" />
+
             <SolidColorBrush x:Key="WedgedSidebarSurfaceBrush" Color="#50FFFFFF" />
             <SolidColorBrush x:Key="WedgedCardFillBrush" Color="#72FFFFFF" />
             <SolidColorBrush x:Key="WedgedCardHoverBrush" Color="#AAFFFFFF" />
@@ -86,14 +97,20 @@
             <SolidColorBrush x:Key="WedgedDisposedDotBrush" Color="#FF94A3B8" />
             <SolidColorBrush x:Key="WedgedBannerFillBrush" Color="#F2FFFFFF" />
             <SolidColorBrush x:Key="WedgedDevToolsSurfaceBrush" Color="#FFF1F4F9" />
+            <SolidColorBrush x:Key="WedgedCaptionCloseHoverBrush" Color="#E6C42B1C" />
         </ResourceDictionary>
     </ResourceDictionary.ThemeDictionaries>
 
-    <!-- Corner Geometry Tokens -->
+    <!-- Corner Geometry Tokens (Unified Across Tri-State Address Bars & Chrome) -->
     <CornerRadius x:Key="WedgedCornerSmall">8</CornerRadius>
     <CornerRadius x:Key="WedgedCornerMedium">12</CornerRadius>
     <CornerRadius x:Key="WedgedCornerViewport">10</CornerRadius>
     <CornerRadius x:Key="WedgedCornerCapsule">26</CornerRadius>
+    <CornerRadius x:Key="WedgedAddressPillCornerWide">10</CornerRadius>
+    <CornerRadius x:Key="WedgedAddressPillCornerOmni">14</CornerRadius>
+    <CornerRadius x:Key="WedgedAddressPillCornerCapsule">26</CornerRadius>
+    <x:Double x:Key="WedgedAddressPillFontSize">13</x:Double>
+    <x:Double x:Key="WedgedAddressPillSecurityGlyphSize">11</x:Double>
 
     <!-- Subtle Fluent 2 Ghost Icon Button -->
     <Style x:Key="WedgedIconButtonStyle" TargetType="Button">
@@ -123,6 +140,67 @@
         <Setter Property="VerticalContentAlignment" Value="Center" />
     </Style>
 
+    <!-- Auto-Revealing Frameless Window Caption Pill Buttons -->
+    <Style x:Key="WedgedCaptionButtonStyle" TargetType="Button">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Foreground" Value="{ThemeResource WedgedPrimaryTextBrush}" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="Width" Value="32" />
+        <Setter Property="Height" Value="28" />
+        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+    </Style>
+
+    <Style x:Key="WedgedCaptionCloseButtonStyle" TargetType="Button">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Foreground" Value="{ThemeResource WedgedPrimaryTextBrush}" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="Width" Value="32" />
+        <Setter Property="Height" Value="28" />
+        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Grid
+                        x:Name="RootGrid"
+                        Background="{TemplateBinding Background}"
+                        CornerRadius="{TemplateBinding CornerRadius}">
+                        <VisualStateManager.VisualStateGroups>
+                            <VisualStateGroup x:Name="CommonStates">
+                                <VisualState x:Name="Normal" />
+                                <VisualState x:Name="PointerOver">
+                                    <VisualState.Setters>
+                                        <Setter Target="RootGrid.Background" Value="{ThemeResource WedgedCaptionCloseHoverBrush}" />
+                                        <Setter Target="ContentPresenter.Foreground" Value="White" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="Pressed">
+                                    <VisualState.Setters>
+                                        <Setter Target="RootGrid.Background" Value="#FFB22216" />
+                                        <Setter Target="ContentPresenter.Foreground" Value="White" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                            </VisualStateGroup>
+                        </VisualStateManager.VisualStateGroups>
+                        <ContentPresenter
+                            x:Name="ContentPresenter"
+                            HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"
+                            VerticalAlignment="{TemplateBinding VerticalContentAlignment}"
+                            Content="{TemplateBinding Content}"
+                            Foreground="{TemplateBinding Foreground}" />
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
+
     <Style x:Key="WedgedCapsuleIconButtonStyle" TargetType="Button">
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="BorderBrush" Value="Transparent" />
@@ -137,12 +215,12 @@
     </Style>
 
     <Style x:Key="WedgedPillTriggerButtonStyle" TargetType="Button">
-        <Setter Property="Background" Value="{ThemeResource WedgedCardFillBrush}" />
-        <Setter Property="BorderBrush" Value="{ThemeResource WedgedHairlineBrush}" />
+        <Setter Property="Background" Value="{ThemeResource WedgedAddressPillFillBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource WedgedAddressPillStrokeBrush}" />
         <Setter Property="BorderThickness" Value="1" />
         <Setter Property="Foreground" Value="{ThemeResource WedgedPrimaryTextBrush}" />
         <Setter Property="Padding" Value="10,7" />
-        <Setter Property="CornerRadius" Value="10" />
+        <Setter Property="CornerRadius" Value="{StaticResource WedgedAddressPillCornerWide}" />
         <Setter Property="HorizontalAlignment" Value="Stretch" />
         <Setter Property="HorizontalContentAlignment" Value="Stretch" />
         <Setter Property="VerticalContentAlignment" Value="Center" />

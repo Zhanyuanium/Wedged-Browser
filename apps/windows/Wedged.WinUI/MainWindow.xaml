@@ -9,23 +9,8 @@
         <MicaBackdrop Kind="BaseAlt" />
     </Window.SystemBackdrop>
 
+    <!-- 100% Frameless Zero-TitleBar Root: MainPage starts flush at Y = 0 -->
     <Grid>
-        <Grid.RowDefinitions>
-            <RowDefinition Height="Auto" />
-            <RowDefinition Height="*" />
-        </Grid.RowDefinitions>
-
-        <TitleBar
-            x:Name="AppTitleBar"
-            Title="Wedged"
-            AutomationProperties.AutomationId="WedgedTitleBar"
-            IsBackButtonVisible="False"
-            IsPaneToggleButtonVisible="False">
-            <TitleBar.IconSource>
-                <ImageIconSource ImageSource="Assets/AppIcon.ico" />
-            </TitleBar.IconSource>
-        </TitleBar>
-
-        <Frame x:Name="RootFrame" Grid.Row="1" />
+        <Frame x:Name="RootFrame" />
     </Grid>
 </Window>

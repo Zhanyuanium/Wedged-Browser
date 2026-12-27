@@ -7,6 +7,11 @@
     AutomationProperties.AutomationId="TabDrawerSheet"
     AutomationProperties.Name="Tab Drawer Sheet">
 
+    <!--
+        Narrow Mode Isomorphic Vertical Tab Overview Layer.
+        Unfolds smoothly around the morphing FloatingCapsule (Opacity + Scale 0.94->1.0 + Translation)
+        driven by the exact same continuous drawerProgress [0..1], then hands off seamlessly to live tabs.
+    -->
     <Border
         x:Name="DrawerSurfaceBorder"
         Background="{ThemeResource WedgedDrawerAcrylicBrush}"
@@ -19,11 +24,11 @@
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
 
-            <!-- Interactive Pull-Down Handle Bar -->
+            <!-- Interactive Pull-Down Handle Bar (Reverses the Continuous Hero Morph back into Capsule) -->
             <Grid
                 x:Name="DrawerHandleBar"
                 Grid.Row="0"
-                MinHeight="28"
+                MinHeight="30"
                 Background="Transparent">
                 <Border
                     Width="40"
@@ -41,12 +46,12 @@
                     AutomationProperties.Name="Close Tab Drawer"
                     Click="OnCloseButtonClick"
                     Style="{StaticResource WedgedMicroIconButtonStyle}"
-                    ToolTipService.ToolTip="Close Drawer">
+                    ToolTipService.ToolTip="Close Tab Overview">
                     <FontIcon FontSize="11" Glyph="&#xE711;" />
                 </Button>
             </Grid>
 
-            <!-- 100% Isomorphic WorkspaceTabTreeView (Identical to Wide Sidebar) -->
+            <!-- 100% Isomorphic WorkspaceTabTreeView (Identical 3-Pane Space View to Wide Sidebar) -->
             <controls:WorkspaceTabTreeView x:Name="WorkspaceView" Grid.Row="1" />
         </Grid>
     </Border>

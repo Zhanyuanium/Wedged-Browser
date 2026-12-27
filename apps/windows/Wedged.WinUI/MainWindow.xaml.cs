@@ -1,3 +1,4 @@
+using Microsoft.UI;
 using Microsoft.UI.Windowing;
 using Microsoft.UI.Xaml;
 using Windows.Graphics;
@@ -12,13 +13,19 @@ public sealed partial class MainWindow : Window
 
         Title = "Wedged";
         ExtendsContentIntoTitleBar = true;
-        SetTitleBar(AppTitleBar);
 
         if (AppWindow is not null)
         {
             AppWindow.Title = "Wedged";
             AppWindow.SetIcon("Assets/AppIcon.ico");
-            AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Standard;
+
+            // 100% frameless window: collapse native persistent titlebar & caption buttons completely.
+            // Auto-revealing floating caption controls live inside MainPage (WindowCaptionOverlay),
+            // and the left sidebar blank space is registered as NonClientRegionKind.Caption.
+            AppWindow.TitleBar.ExtendsContentIntoTitleBar = true;
+            AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Collapsed;
+            AppWindow.TitleBar.ButtonBackgroundColor = Colors.Transparent;
+            AppWindow.TitleBar.ButtonInactiveBackgroundColor = Colors.Transparent;
 
             var display = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary);
             var work = display.WorkArea;

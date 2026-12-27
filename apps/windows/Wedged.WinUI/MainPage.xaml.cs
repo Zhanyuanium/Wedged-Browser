@@ -1,3 +1,4 @@
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -8,13 +9,17 @@ using Microsoft.UI.Xaml.Navigation;
 using Wedged.WinUI.Contracts;
 using Wedged.WinUI.Controls;
 using Wedged.WinUI.Motion;
+using Windows.Foundation;
+using Windows.Graphics;
 using Windows.System;
+using Windows.UI;
 
 namespace Wedged.WinUI;
 
 /// <summary>
 /// Unified Wide (&gt;= 760dip Zen/Arc Sidebar) / Narrow (&lt; 760dip Floating Glass Capsule)
-/// responsive browser shell for Wedged with zero-teardown WebView persistence and 120Hz spring motion.
+/// 100% frameless responsive browser shell for Wedged with zero-teardown WebView persistence,
+/// native sidebar blank-space dragging, auto-revealing caption controls, and 120Hz spring motion.
 /// </summary>
 public sealed partial class MainPage : Page
 {
@@ -22,7 +27,7 @@ public sealed partial class MainPage : Page
     private const double SidebarWidthDip = 264.0;
 
     private readonly ResponsiveMotionController _motion = new();
-    private HardwareRoundedClipHandle? _viewportClip;
+    private readonly AddressBarMorphAnchor _addressBarMorphAnchor = new();
     private HardwareRoundedClipHandle? _capsuleClip;
 
     private Window? _hostWindow;
@@ -38,6 +43,9 @@ public sealed partial class MainPage : Page
     private string? _pendingLocalHtmlPath;
     private PwaManifestCandidate? _detectedPwaManifest;
     private bool _settingsDialogOpen;
+    private bool _nonClientUpdatePending;
+    private RectInt32[] _lastCaptionRects = Array.Empty<RectInt32>();
+    private RectInt32[] _lastPassthroughRects = Array.Empty<RectInt32>();
 
     private IWedgedCoreService CoreService => App.CurrentApp.CoreService;
     private IPlatformServiceRegistry? PlatformServices => App.CurrentApp.PlatformServices;
@@ -55,14 +63,18 @@ public sealed partial class MainPage : Page
         NarrowTabDrawer.IsomorphicWorkspaceView.SetContextMenuProvider(tabId => CoreService.GetTabContextMenu(tabId));
         WideWorkspaceView.SetNewTabAutomationId("NewTabButton");
         NarrowTabDrawer.IsomorphicWorkspaceView.SetNewTabAutomationId("DrawerNewTabButton");
+        WideWorkspaceView.LayoutGeometryChanged += ScheduleNonClientRegionUpdate;
 
         OmniBarOverlayControl.SetQueryProvider(q => CoreService.QueryOmniBar(q, 10));
+        OmniBarOverlayControl.BindMorphAnchor(_addressBarMorphAnchor, ShellRootGrid);
         OmniBarOverlayControl.SuggestionCommitted += OnOmniBarSuggestionCommitted;
         OmniBarOverlayControl.RawInputCommitted += OnOmniBarRawInputCommitted;
+        OmniBarOverlayControl.Dismissed += ScheduleNonClientRegionUpdate;
 
         NarrowTabDrawer.CloseRequested += () => _motion.SetDrawerOpen(false);
 
-        _motion.TabScrubCommitted += OnTabScrubCommitted;
+        _motion.TabScrubStarted += OnTabScrubStarted;
+        _motion.TabScrubSettled += OnTabScrubSettled;
         _motion.TabScrubPreviewChanged += OnTabScrubPreviewChanged;
         _motion.DrawerOpenStateChanged += OnDrawerOpenStateChanged;
         _motion.SpaceSwipeCommitted += OnSpaceSwipeCommitted;
@@ -84,31 +96,42 @@ public sealed partial class MainPage : Page
     private async void OnPageLoaded(object sender, RoutedEventArgs e)
     {
         _hostWindow ??= App.CurrentApp.MainWindowInstance;
+        WindowCaptionOverlayControl.AttachWindow(_hostWindow);
 
-        // Hardware DWM rounded clips for viewport and floating bottom glass capsule
-        _viewportClip?.Dispose();
-        _viewportClip = ResponsiveMotionController.ApplyHardwareRoundedClip(ViewportFrameBorder, 10f);
+        if (XamlRoot is not null)
+        {
+            XamlRoot.Changed += OnXamlRootChanged;
+        }
+
+        // Hardware DWM rounded clip for floating bottom glass capsule (dynamically morphed 26dip -> 10dip)
         _capsuleClip?.Dispose();
         _capsuleClip = ResponsiveMotionController.ApplyHardwareRoundedClip(FloatingCapsule, 26f);
 
-        // Attach 120Hz interactive spring motion engine
+        // Attach 120Hz interactive spring motion engine (Dual-viewport parallax + continuous Hero Morph)
         _motion.AttachNarrowCapsuleAndDrawer(
+            MainStageGrid,
             FloatingCapsule,
+            _capsuleClip,
+            CapsuleChromeContent,
+            CapsuleMorphTabContent,
             ScrubFeedbackPill,
+            ParallaxStage,
             NarrowTabDrawer,
             NarrowTabDrawer.HandleRegion,
-            DrawerScrim);
+            DrawerScrim,
+            ComputeActiveTabTargetRectInStage,
+            opacity => NarrowTabDrawer.IsomorphicWorkspaceView.SetActiveRowMorphOpacity(opacity));
 
-        // Attach identical horizontal Space swipe physics to BOTH Wide Sidebar & Narrow Drawer
-        _motion.AttachSpaceSwipeSurface(WideWorkspaceView.SwipeGestureRegion, WideWorkspaceView.SwipeAnimatedContent);
-        _motion.AttachSpaceSwipeSurface(
-            NarrowTabDrawer.IsomorphicWorkspaceView.SwipeGestureRegion,
-            NarrowTabDrawer.IsomorphicWorkspaceView.SwipeAnimatedContent);
+        // Attach true 3-pane continuous horizontal Space paging to BOTH Wide Sidebar & Narrow Drawer
+        // (Strictly bound to TabListSwipeRegion + SpacesStripSwipeRegion — NEVER blank sidebar space!)
+        _motion.AttachSpacePagingView(WideWorkspaceView);
+        _motion.AttachSpacePagingView(NarrowTabDrawer.IsomorphicWorkspaceView);
 
         CoreService.StateChanged += OnCoreStateChanged;
 
         ApplyResponsiveLayout(ActualWidth, ActualHeight);
         RenderViewModel(CoreService.GetViewModel());
+        ScheduleNonClientRegionUpdate();
 
         await InitializePlatformServicesIfPresentAsync();
     }
@@ -116,6 +139,10 @@ public sealed partial class MainPage : Page
     private void OnPageUnloaded(object sender, RoutedEventArgs e)
     {
         CoreService.StateChanged -= OnCoreStateChanged;
+        if (XamlRoot is not null)
+        {
+            XamlRoot.Changed -= OnXamlRootChanged;
+        }
 
         if (PlatformServices is not null)
         {
@@ -126,8 +153,6 @@ public sealed partial class MainPage : Page
             PlatformServices.DevTools.OpenStateChanged -= OnDevToolsServiceOpenStateChanged;
         }
 
-        _viewportClip?.Dispose();
-        _viewportClip = null;
         _capsuleClip?.Dispose();
         _capsuleClip = null;
         _motion.Dispose();
@@ -153,14 +178,22 @@ public sealed partial class MainPage : Page
         {
             await webViewHost.InitializeAsync(_hostWindow);
 
-            // Mount PersistentViewportHost ONCE inside ViewportHostSlot (zero teardown across breakpoints)
+            // Mount PersistentViewportHost ONCE underneath ParallaxStage (zero teardown across breakpoints)
             var persistentHost = webViewHost.PersistentViewportHost;
             if (!ViewportHostSlot.Children.Contains(persistentHost))
             {
-                ViewportHostSlot.Children.Add(persistentHost);
+                var parallaxIdx = ViewportHostSlot.Children.IndexOf(ParallaxStage);
+                if (parallaxIdx >= 0)
+                {
+                    ViewportHostSlot.Children.Insert(parallaxIdx, persistentHost);
+                }
+                else
+                {
+                    ViewportHostSlot.Children.Add(persistentHost);
+                }
             }
             PreviewCanvasScroll.Visibility = Visibility.Collapsed;
-            webViewHost.SetViewportCornerRadius(_isNarrowMode ? 0f : 10f);
+            webViewHost.SetViewportCornerRadius(0f);
 
             var devToolsHost = PlatformServices.DevTools.DevToolsHostElement;
             if (!DevToolsHostSlot.Children.Contains(devToolsHost))
@@ -177,7 +210,6 @@ public sealed partial class MainPage : Page
         }
         catch
         {
-            // Keep preview canvas visible if WebView2 initialization fails in an isolated test environment
             PreviewCanvasScroll.Visibility = Visibility.Visible;
         }
     }
@@ -235,6 +267,16 @@ public sealed partial class MainPage : Page
         ApplyResponsiveLayout(e.NewSize.Width, e.NewSize.Height);
     }
 
+    private void OnXamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs args)
+    {
+        ScheduleNonClientRegionUpdate();
+    }
+
+    private void OnShellRootPointerPressed(object sender, PointerRoutedEventArgs e)
+    {
+        WindowCaptionOverlayControl.DismissIfRevealed();
+    }
+
     private void ApplyResponsiveLayout(double width, double height)
     {
         if (width <= 0)
@@ -245,14 +287,14 @@ public sealed partial class MainPage : Page
         var nextNarrow = width < ResponsiveBreakpointDip;
         _isNarrowMode = nextNarrow;
 
-        // Drawer height adapts cleanly to viewport height
-        var drawerHeight = Math.Clamp(height * 0.72, 320.0, 620.0);
+        // Isomorphic overview drawer adapts cleanly to viewport height (leaving generous top breathing room)
+        var drawerHeight = Math.Clamp(height * 0.80, 340.0, Math.Max(340.0, height - 32.0));
         NarrowTabDrawer.Height = drawerHeight;
-        _motion.UpdateDrawerBounds(drawerHeight);
+        _motion.UpdateDrawerBounds(height);
 
         if (_isNarrowMode)
         {
-            // Narrow Mode (< 760dip): Hide left sidebar; expand SAME ViewportHostSlot edge-to-edge
+            // Narrow Mode (< 760dip): Hide left sidebar; expand SAME ViewportHostSlot 100% edge-to-edge
             SidebarColumn.Width = new GridLength(0);
             WideSidebarHost.Visibility = Visibility.Collapsed;
             CollapsedSidebarFloatingBar.Visibility = Visibility.Collapsed;
@@ -260,21 +302,23 @@ public sealed partial class MainPage : Page
             ViewportFrameBorder.Margin = new Thickness(0);
             ViewportFrameBorder.CornerRadius = new CornerRadius(0);
             ViewportFrameBorder.BorderThickness = new Thickness(0);
-            _viewportClip?.UpdateCornerRadius(0f);
             PlatformServices?.WebViewHost.SetViewportCornerRadius(0f);
 
             FloatingCapsule.Visibility = Visibility.Visible;
             ScrubFeedbackPill.Visibility = Visibility.Visible;
             NarrowTabDrawer.Visibility = Visibility.Visible;
+
+            WindowCaptionOverlayControl.UpdateSidebarClearance(0);
         }
         else
         {
-            // Wide Mode (>= 760dip): Zen/Arc left sidebar + framed pure web viewport
+            // Wide Mode (>= 760dip): 100% Frameless Zen/Arc left sidebar + top-flush pure web viewport
             if (_motion.IsDrawerOpen)
             {
                 _motion.SetDrawerOpen(false);
             }
 
+            ParallaxStage.CancelImmediate();
             FloatingCapsule.Visibility = Visibility.Collapsed;
             ScrubFeedbackPill.Visibility = Visibility.Collapsed;
             NarrowTabDrawer.Visibility = Visibility.Collapsed;
@@ -285,29 +329,287 @@ public sealed partial class MainPage : Page
                 SidebarColumn.Width = new GridLength(0);
                 WideSidebarHost.Visibility = Visibility.Collapsed;
                 CollapsedSidebarFloatingBar.Visibility = Visibility.Visible;
-                ViewportFrameBorder.Margin = new Thickness(10, 4, 10, 10);
+                ViewportFrameBorder.Margin = new Thickness(0);
+                ViewportFrameBorder.BorderThickness = new Thickness(0);
+                WindowCaptionOverlayControl.UpdateSidebarClearance(0);
             }
             else
             {
                 SidebarColumn.Width = new GridLength(SidebarWidthDip);
                 WideSidebarHost.Visibility = Visibility.Visible;
                 CollapsedSidebarFloatingBar.Visibility = Visibility.Collapsed;
-                ViewportFrameBorder.Margin = new Thickness(0, 4, 10, 10);
+                ViewportFrameBorder.Margin = new Thickness(0);
+                ViewportFrameBorder.BorderThickness = new Thickness(1, 0, 0, 0);
+                WindowCaptionOverlayControl.UpdateSidebarClearance(SidebarWidthDip);
             }
 
-            ViewportFrameBorder.CornerRadius = new CornerRadius(10);
-            ViewportFrameBorder.BorderThickness = new Thickness(1);
-            _viewportClip?.UpdateCornerRadius(10f);
-            PlatformServices?.WebViewHost.SetViewportCornerRadius(10f);
+            ViewportFrameBorder.CornerRadius = new CornerRadius(0);
+            PlatformServices?.WebViewHost.SetViewportCornerRadius(0f);
         }
 
         SyncAutomationIdsForLayout();
         ApplyDevToolsLayout();
+        CaptureTriStateAddressAnchors();
+        ScheduleNonClientRegionUpdate();
+    }
+
+    // =========================================================================
+    // Native Windows 11 Left Sidebar Blank-Space Drag Region (InputNonClientPointerSource)
+    // =========================================================================
+    private void ScheduleNonClientRegionUpdate()
+    {
+        if (_nonClientUpdatePending)
+        {
+            return;
+        }
+
+        _nonClientUpdatePending = true;
+        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
+        {
+            _nonClientUpdatePending = false;
+            UpdateNonClientDragRegions();
+            CaptureTriStateAddressAnchors();
+        });
+    }
+
+    private void UpdateNonClientDragRegions()
+    {
+        if (_hostWindow?.AppWindow is null || XamlRoot is null)
+        {
+            return;
+        }
+
+        InputNonClientPointerSource nonClient;
+        try
+        {
+            nonClient = InputNonClientPointerSource.GetForWindowId(_hostWindow.AppWindow.Id);
+        }
+        catch
+        {
+            return;
+        }
+
+        var shouldEnableSidebarDrag =
+            !_isNarrowMode &&
+            !_isSidebarCollapsed &&
+            !OmniBarOverlayControl.IsOpen &&
+            !_settingsDialogOpen &&
+            WideSidebarHost.Visibility == Visibility.Visible &&
+            WideSidebarHost.ActualWidth > 1 &&
+            WideSidebarHost.ActualHeight > 1;
+
+        if (!shouldEnableSidebarDrag)
+        {
+            if (_lastCaptionRects.Length > 0)
+            {
+                nonClient.ClearRegionRects(NonClientRegionKind.Caption);
+                _lastCaptionRects = Array.Empty<RectInt32>();
+            }
+            if (_lastPassthroughRects.Length > 0)
+            {
+                nonClient.ClearRegionRects(NonClientRegionKind.Passthrough);
+                _lastPassthroughRects = Array.Empty<RectInt32>();
+            }
+            return;
+        }
+
+        var scale = XamlRoot.RasterizationScale;
+        if (!TryGetScaledBounds(WideSidebarHost, scale, clipBounds: null, out var sidebarRect))
+        {
+            return;
+        }
+
+        var captionRects = new RectInt32[] { sidebarRect };
+
+        // Punch out ONLY real interactive children inside the sidebar as Passthrough.
+        // Blank space between top buttons, Space header, margins, and empty area below tab list
+        // remain pure NonClientRegionKind.Caption for native Windows 11 drag + Aero Snap!
+        var unclippedInteractive = new List<FrameworkElement>(12)
+        {
+            BackButton,
+            ForwardButton,
+            ReloadButton,
+            WideSidebarCollapseButton,
+            WideOmniBarBorder,
+            UtilityFooterBorder,
+        };
+        var scrollClippedInteractive = new List<FrameworkElement>(4);
+        WideWorkspaceView.CollectPassthroughElements(
+            unclippedInteractive,
+            scrollClippedInteractive,
+            out var scrollClipContainer);
+
+        var passthroughList = new List<RectInt32>(unclippedInteractive.Count + scrollClippedInteractive.Count);
+        foreach (var el in unclippedInteractive)
+        {
+            if (TryGetScaledBounds(el, scale, clipBounds: null, out var rect))
+            {
+                passthroughList.Add(rect);
+            }
+        }
+
+        Rect? scrollClipDip = TryGetElementRectInRoot(scrollClipContainer, out var clipRect) ? clipRect : null;
+        foreach (var el in scrollClippedInteractive)
+        {
+            if (TryGetScaledBounds(el, scale, scrollClipDip, out var rect))
+            {
+                passthroughList.Add(rect);
+            }
+        }
+
+        var passthroughRects = passthroughList.ToArray();
+
+        if (!AreRectArraysEqual(_lastCaptionRects, captionRects))
+        {
+            nonClient.SetRegionRects(NonClientRegionKind.Caption, captionRects);
+            _lastCaptionRects = captionRects;
+        }
+
+        if (!AreRectArraysEqual(_lastPassthroughRects, passthroughRects))
+        {
+            nonClient.SetRegionRects(NonClientRegionKind.Passthrough, passthroughRects);
+            _lastPassthroughRects = passthroughRects;
+        }
+    }
+
+    private bool TryGetElementRectInRoot(FrameworkElement element, out Rect rect)
+    {
+        rect = default;
+        if (element.Visibility != Visibility.Visible || element.ActualWidth <= 1 || element.ActualHeight <= 1)
+        {
+            return false;
+        }
+
+        try
+        {
+            var transform = element.TransformToVisual(ShellRootGrid);
+            var origin = transform.TransformPoint(new Point(0, 0));
+            rect = new Rect(origin.X, origin.Y, element.ActualWidth, element.ActualHeight);
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private bool TryGetScaledBounds(FrameworkElement element, double scale, Rect? clipBounds, out RectInt32 scaledRect)
+    {
+        scaledRect = default;
+        if (!TryGetElementRectInRoot(element, out var rect))
+        {
+            return false;
+        }
+
+        if (clipBounds is Rect clip)
+        {
+            var left = Math.Max(rect.X, clip.X);
+            var top = Math.Max(rect.Y, clip.Y);
+            var right = Math.Min(rect.X + rect.Width, clip.X + clip.Width);
+            var bottom = Math.Min(rect.Y + rect.Height, clip.Y + clip.Height);
+            if (right <= left + 1.0 || bottom <= top + 1.0)
+            {
+                return false;
+            }
+            rect = new Rect(left, top, right - left, bottom - top);
+        }
+
+        var x = (int)Math.Floor(rect.X * scale);
+        var y = (int)Math.Floor(rect.Y * scale);
+        var w = (int)Math.Ceiling(rect.Width * scale);
+        var h = (int)Math.Ceiling(rect.Height * scale);
+        if (w <= 0 || h <= 0)
+        {
+            return false;
+        }
+
+        scaledRect = new RectInt32(x, y, w, h);
+        return true;
+    }
+
+    private static bool AreRectArraysEqual(RectInt32[] a, RectInt32[] b)
+    {
+        if (a.Length != b.Length)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < a.Length; i++)
+        {
+            if (a[i].X != b[i].X || a[i].Y != b[i].Y || a[i].Width != b[i].Width || a[i].Height != b[i].Height)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
+
+    private void CaptureTriStateAddressAnchors()
+    {
+        if (_isNarrowMode)
+        {
+            _addressBarMorphAnchor.CaptureAnchor(
+                AddressBarVisualState.NarrowCapsule,
+                FloatingCapsule,
+                ShellRootGrid,
+                cornerRadiusDip: 26f,
+                markAsActiveSource: true);
+        }
+        else if (!_isSidebarCollapsed)
+        {
+            _addressBarMorphAnchor.CaptureAnchor(
+                AddressBarVisualState.WideSidebar,
+                WideOmniBarBorder,
+                ShellRootGrid,
+                cornerRadiusDip: 10f,
+                markAsActiveSource: true);
+        }
+
+        if (OmniBarOverlayControl.IsOpen)
+        {
+            _addressBarMorphAnchor.CaptureAnchor(
+                AddressBarVisualState.FloatingOmniBar,
+                OmniBarOverlayControl.AddressPillAnchorElement,
+                ShellRootGrid,
+                cornerRadiusDip: 14f);
+        }
+    }
+
+    /// <summary>
+    /// Computes the exact resting geometry (at drawerProgress = 1.0) of the active tab row
+    /// inside NarrowTabDrawer relative to MainStageGrid, immune to live drawer transform offsets.
+    /// </summary>
+    private Rect? ComputeActiveTabTargetRectInStage()
+    {
+        if (MainStageGrid.ActualWidth <= 1 || MainStageGrid.ActualHeight <= 1)
+        {
+            return null;
+        }
+
+        var drawerW = NarrowTabDrawer.ActualWidth > 1
+            ? NarrowTabDrawer.ActualWidth
+            : Math.Min(MainStageGrid.ActualWidth, 560.0);
+        var drawerH = NarrowTabDrawer.ActualHeight > 1
+            ? NarrowTabDrawer.ActualHeight
+            : NarrowTabDrawer.Height;
+        var drawerLeft = (MainStageGrid.ActualWidth - drawerW) * 0.5;
+        var drawerTop = MainStageGrid.ActualHeight - drawerH;
+
+        if (NarrowTabDrawer.IsomorphicWorkspaceView.TryGetActiveTabSlotRect(NarrowTabDrawer, out var localRect))
+        {
+            return new Rect(
+                drawerLeft + localRect.X,
+                drawerTop + localRect.Y,
+                localRect.Width,
+                localRect.Height);
+        }
+
+        return null;
     }
 
     private void SyncAutomationIdsForLayout()
     {
-        // Guarantee deterministic AutomationIds point to the currently visible interactive control
         if (_isNarrowMode)
         {
             AutomationProperties.SetAutomationId(WideOmniBarButton, "WideOmniBarTriggerHidden");
@@ -382,6 +684,14 @@ public sealed partial class MainPage : Page
         WideOmniBarText.Text = hostLabel;
         CapsuleDomainText.Text = hostLabel;
 
+        // Sync morphed capsule active-row preview so Hero Morph matches the real active row identically
+        var activeTitle = string.IsNullOrWhiteSpace(activeTab?.Title) ? hostLabel : activeTab!.Title;
+        CapsuleMorphTitleText.Text = activeTitle;
+        CapsuleMorphMonogramText.Text = WedgedUiHelpers.ExtractMonogram(activeTab?.Title, activeTab?.Url);
+        var accent = WedgedUiHelpers.ParseHexColor(activeSpace?.AccentHex, Color.FromArgb(255, 76, 194, 255));
+        CapsuleMorphTabContent.Background = new SolidColorBrush(WedgedUiHelpers.WithAlpha(accent, 42));
+        CapsuleMorphTabContent.BorderBrush = new SolidColorBrush(WedgedUiHelpers.WithAlpha(accent, 210));
+
         var isLocal = activeTab?.IsLocalProject == true;
         var isSecure = WedgedUiHelpers.IsSecureUrl(activeTab?.Url);
         var securityGlyph = isLocal ? "\uE8B7" : (isSecure ? "\uE72E" : "\uE774");
@@ -412,6 +722,8 @@ public sealed partial class MainPage : Page
         PreviewTitleText.Text = activeTab?.Title ?? "Wedged";
         PreviewUrlText.Text = activeTab?.Url ?? "about:blank";
         PreviewDevToolsTargetText.Text = $"Target: {activeTab?.Url ?? "about:blank"}";
+
+        ScheduleNonClientRegionUpdate();
     }
 
     private static TabNodeSnapshot? FindActiveTab(BrowserViewModel vm)
@@ -518,11 +830,38 @@ public sealed partial class MainPage : Page
     // =========================================================================
     // 120Hz Motion Discrete Commit Callbacks (ZERO FFI inside 120Hz frame loop)
     // =========================================================================
-    private async void OnTabScrubCommitted(int delta)
+    private void OnTabScrubStarted()
     {
+        var tabs = GetOrderedTabsInActiveSpace(_currentViewModel);
+        var currentIdx = tabs.FindIndex(t => t.Id == _currentViewModel.ActiveTabId);
+        if (currentIdx < 0 && tabs.Count > 0)
+        {
+            currentIdx = 0;
+        }
+
+        TabNodeSnapshot? prevTab = currentIdx > 0 ? tabs[currentIdx - 1] : null;
+        TabNodeSnapshot? currentTab = currentIdx >= 0 && currentIdx < tabs.Count ? tabs[currentIdx] : null;
+        TabNodeSnapshot? nextTab = currentIdx >= 0 && currentIdx + 1 < tabs.Count ? tabs[currentIdx + 1] : null;
+
+        var activeSpace = _currentViewModel.Spaces.FirstOrDefault(s => s.Id == _currentViewModel.ActiveSpaceId)
+                          ?? _currentViewModel.Spaces.FirstOrDefault();
+        var accent = WedgedUiHelpers.ParseHexColor(activeSpace?.AccentHex, Color.FromArgb(255, 76, 194, 255));
+
+        ParallaxStage.BeginScrub(prevTab, currentTab, nextTab, accent, PlatformServices?.WebViewHost);
+    }
+
+    private async void OnTabScrubSettled(int delta)
+    {
+        if (delta == 0)
+        {
+            await ParallaxStage.FadeOutAndHideAsync(110);
+            return;
+        }
+
         var tabs = GetOrderedTabsInActiveSpace(_currentViewModel);
         if (tabs.Count < 2)
         {
+            await ParallaxStage.FadeOutAndHideAsync(100);
             return;
         }
 
@@ -533,19 +872,19 @@ public sealed partial class MainPage : Page
         }
 
         var nextIdx = Math.Clamp(currentIdx + delta, 0, tabs.Count - 1);
-        if (nextIdx == currentIdx)
+        if (nextIdx != currentIdx)
         {
-            return;
+            var target = tabs[nextIdx];
+            var vm = CoreService.ActivateTab(target.Id);
+            await SyncActiveTabToWebViewAsync(vm);
         }
 
-        var target = tabs[nextIdx];
-        var vm = CoreService.ActivateTab(target.Id);
-        await SyncActiveTabToWebViewAsync(vm);
+        await ParallaxStage.FadeOutAndHideAsync(130);
     }
 
     private void OnTabScrubPreviewChanged(float normalizedProgress)
     {
-        if (Math.Abs(normalizedProgress) < 0.08f)
+        if (Math.Abs(normalizedProgress) < 0.06f)
         {
             return;
         }
@@ -755,9 +1094,10 @@ public sealed partial class MainPage : Page
 
             Grid.SetRow(DevToolsPaneBorder, 2);
             Grid.SetColumn(DevToolsPaneBorder, 0);
+            DevToolsPaneBorder.BorderThickness = new Thickness(0, 1, 0, 0);
             DevToolsPaneBorder.Margin = _isNarrowMode
                 ? new Thickness(0, 0, 0, 72)
-                : new Thickness(0, 0, 10, 10);
+                : new Thickness(0);
             DevToolsDockIcon.Glyph = "\uE90E";
         }
         else
@@ -774,7 +1114,8 @@ public sealed partial class MainPage : Page
 
             Grid.SetRow(DevToolsPaneBorder, 0);
             Grid.SetColumn(DevToolsPaneBorder, 2);
-            DevToolsPaneBorder.Margin = new Thickness(0, 4, 10, 10);
+            DevToolsPaneBorder.BorderThickness = new Thickness(1, 0, 0, 0);
+            DevToolsPaneBorder.Margin = new Thickness(0);
             DevToolsDockIcon.Glyph = "\uE90D";
         }
     }
@@ -858,8 +1199,13 @@ public sealed partial class MainPage : Page
     // =========================================================================
     private void OnOpenOmniBarClick(object sender, RoutedEventArgs e)
     {
+        CaptureTriStateAddressAnchors();
         var activeTab = FindActiveTab(_currentViewModel);
-        OmniBarOverlayControl.Open(activeTab?.Url);
+        var isLocal = activeTab?.IsLocalProject == true;
+        var isSecure = WedgedUiHelpers.IsSecureUrl(activeTab?.Url);
+        var glyph = isLocal ? "\uE8B7" : (isSecure ? "\uE72E" : "\uE721");
+        OmniBarOverlayControl.Open(activeTab?.Url, glyph);
+        ScheduleNonClientRegionUpdate();
     }
 
     private void OnToggleSidebarClick(object sender, RoutedEventArgs e)
@@ -1082,7 +1428,6 @@ public sealed partial class MainPage : Page
             return;
         }
 
-        // Graceful fallback in preview mode
         var activeTab = FindActiveTab(_currentViewModel);
         var candidate = _detectedPwaManifest ?? new PwaManifestCandidate(
             activeTab?.Title ?? "Wedged Web App",
@@ -1113,6 +1458,7 @@ public sealed partial class MainPage : Page
 
         OmniBarOverlayControl.Close();
         _settingsDialogOpen = true;
+        UpdateNonClientDragRegions();
         try
         {
             var dialog = new SettingsDialog(CoreService, PlatformServices)
@@ -1124,13 +1470,13 @@ public sealed partial class MainPage : Page
         finally
         {
             _settingsDialogOpen = false;
+            ScheduleNonClientRegionUpdate();
         }
     }
 
     private async void OnPageKeyDown(object sender, KeyRoutedEventArgs e)
     {
-        // Ctrl+, (VirtualKey 188 / OEM Comma) opens Settings Dialog
-        var ctrlState = Microsoft.UI.Input.InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control);
+        var ctrlState = InputKeyboardSource.GetKeyStateForCurrentThread(VirtualKey.Control);
         var ctrlDown = (ctrlState & global::Windows.UI.Core.CoreVirtualKeyStates.Down) != 0;
         if (ctrlDown && (int)e.Key == 188)
         {
@@ -1141,8 +1487,7 @@ public sealed partial class MainPage : Page
 
     private void OnFocusOmniBarAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
-        var activeTab = FindActiveTab(_currentViewModel);
-        OmniBarOverlayControl.Open(activeTab?.Url);
+        OnOpenOmniBarClick(this, new RoutedEventArgs());
         args.Handled = true;
     }
 

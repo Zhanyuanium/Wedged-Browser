@@ -15,7 +15,7 @@
             Background="{ThemeResource WedgedScrimBrush}"
             PointerPressed="OnScrimPointerPressed" />
 
-        <!-- Floating Acrylic Command & Suggestion Card -->
+        <!-- Floating Acrylic Command & Suggestion Card (Unified Tri-State Address Pill Language) -->
         <Border
             x:Name="PaletteCard"
             MaxWidth="620"
@@ -23,9 +23,9 @@
             HorizontalAlignment="Stretch"
             VerticalAlignment="Top"
             Background="{ThemeResource WedgedOverlayAcrylicBrush}"
-            BorderBrush="{ThemeResource WedgedCapsuleStrokeBrush}"
+            BorderBrush="{ThemeResource WedgedAddressPillStrokeBrush}"
             BorderThickness="1"
-            CornerRadius="14">
+            CornerRadius="{StaticResource WedgedAddressPillCornerOmni}">
             <Grid RowSpacing="0">
                 <Grid.RowDefinitions>
                     <RowDefinition Height="Auto" />
@@ -33,47 +33,67 @@
                     <RowDefinition Height="Auto" />
                 </Grid.RowDefinitions>
 
-                <!-- Search / URL Input Header -->
-                <Grid Grid.Row="0" Padding="14,12" ColumnSpacing="10">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
+                <!-- Unified Address Input Header (Matching Security/Shield Placement & Typography) -->
+                <Border
+                    x:Name="OmniBarInputPill"
+                    Grid.Row="0"
+                    Padding="12,10"
+                    Background="{ThemeResource WedgedAddressPillFillBrush}"
+                    CornerRadius="{StaticResource WedgedAddressPillCornerOmni}">
+                    <Grid ColumnSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
 
-                    <FontIcon
-                        Grid.Column="0"
-                        VerticalAlignment="Center"
-                        FontSize="15"
-                        Foreground="{ThemeResource WedgedSecondaryTextBrush}"
-                        Glyph="&#xE721;" />
+                        <Border
+                            Grid.Column="0"
+                            Width="26"
+                            Height="26"
+                            VerticalAlignment="Center"
+                            Background="{ThemeResource WedgedCardFillBrush}"
+                            BorderBrush="{ThemeResource WedgedHairlineBrush}"
+                            BorderThickness="1"
+                            CornerRadius="8">
+                            <FontIcon
+                                x:Name="OmniBarSecurityIcon"
+                                VerticalAlignment="Center"
+                                FontSize="{StaticResource WedgedAddressPillSecurityGlyphSize}"
+                                Foreground="{ThemeResource WedgedShieldActiveBrush}"
+                                Glyph="&#xE72E;" />
+                        </Border>
 
-                    <TextBox
-                        x:Name="OmniBarInput"
-                        Grid.Column="1"
-                        AutomationProperties.AutomationId="OmniBarInput"
-                        AutomationProperties.Name="Search or enter web address"
-                        Background="Transparent"
-                        BorderThickness="0"
-                        FontSize="15"
-                        PlaceholderText="Search or enter address, tab, or command..."
-                        PreviewKeyDown="OnInputPreviewKeyDown"
-                        TextChanged="OnInputTextChanged" />
+                        <TextBox
+                            x:Name="OmniBarInput"
+                            Grid.Column="1"
+                            VerticalAlignment="Center"
+                            AutomationProperties.AutomationId="OmniBarInput"
+                            AutomationProperties.Name="Search or enter web address"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            FontSize="14"
+                            FontWeight="Medium"
+                            PlaceholderText="Search or enter address, tab, or command..."
+                            PreviewKeyDown="OnInputPreviewKeyDown"
+                            TextChanged="OnInputTextChanged" />
 
-                    <Border
-                        Grid.Column="2"
-                        Padding="6,2"
-                        VerticalAlignment="Center"
-                        Background="{ThemeResource WedgedCardFillBrush}"
-                        BorderBrush="{ThemeResource WedgedHairlineBrush}"
-                        BorderThickness="1"
-                        CornerRadius="5">
-                        <TextBlock
-                            FontSize="11"
-                            Foreground="{ThemeResource WedgedTertiaryTextBrush}"
-                            Text="ESC" />
-                    </Border>
-                </Grid>
+                        <Border
+                            Grid.Column="2"
+                            Padding="7,3"
+                            VerticalAlignment="Center"
+                            Background="{ThemeResource WedgedCardFillBrush}"
+                            BorderBrush="{ThemeResource WedgedHairlineBrush}"
+                            BorderThickness="1"
+                            CornerRadius="6">
+                            <TextBlock
+                                FontSize="11"
+                                FontWeight="SemiBold"
+                                Foreground="{ThemeResource WedgedTertiaryTextBrush}"
+                                Text="ESC" />
+                        </Border>
+                    </Grid>
+                </Border>
 
                 <Rectangle
                     x:Name="SuggestionsDivider"
