@@ -35,7 +35,7 @@ public sealed partial class MainWindow : Window
             var y = work.Y + (work.Height - targetHeight) / 2;
             AppWindow.MoveAndResize(new RectInt32(x, y, targetWidth, targetHeight));
         }
-
-        RootFrame.Navigate(typeof(MainPage), this);
     }
+
+    internal void LoadMainPage() => RootFrame.Navigate(typeof(MainPage), this);
 }

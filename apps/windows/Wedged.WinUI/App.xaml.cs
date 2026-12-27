@@ -1,10 +1,11 @@
 ﻿using System.Diagnostics;
 using System.Runtime.InteropServices;
-using Microsoft.UI.Windowing;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Wedged.WinUI.Bridge;
 using Wedged.WinUI.Contracts;
 using Wedged.WinUI.Services;
+using Wedged.WinUI.Windows;
 
 namespace Wedged.WinUI;
 
@@ -25,90 +26,42 @@ public partial class App : Application
     public void ConfigurePlatformServices(IPlatformServiceRegistry registry) => PlatformServices = registry;
 
     [LibraryImport("user32.dll")]
-    private static partial int ShowWindow(nint hwnd, int command);
-
-    [LibraryImport("user32.dll")]
-    private static partial int SetWindowPos(nint hwnd, nint insertAfter, int x, int y, int width, int height, uint flags);
-
-    [LibraryImport("user32.dll")]
-    private static partial int IsIconic(nint hwnd);
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct LastInputInfo
-    {
-        public uint Size;
-        public uint Time;
-    }
-
-    [LibraryImport("user32.dll")]
-    private static partial int GetLastInputInfo(ref LastInputInfo info);
-
-    [LibraryImport("user32.dll")]
-    private static partial int BringWindowToTop(nint hwnd);
-
-    [LibraryImport("user32.dll")]
-    private static partial int SetForegroundWindow(nint hwnd);
-
-    [LibraryImport("user32.dll")]
     private static partial nint GetForegroundWindow();
 
     [LibraryImport("user32.dll")]
-    private static partial nint GetWindow(nint hwnd, uint command);
+    private static partial uint GetWindowThreadProcessId(nint hwnd, out int processId);
 
-    private static bool IsBehind(nint hwnd, nint foreground)
+    private static bool IsStartOrSearch(nint hwnd)
     {
-        // The previous application can still own keyboard focus even after
-        // the pulse succeeded. Only retry if it also covers our window.
-        const uint previous = 3; // GW_HWNDPREV
-        var visited = new HashSet<nint>();
-        for (var above = GetWindow(hwnd, previous); above != 0 && visited.Add(above); above = GetWindow(above, previous))
+        if (hwnd == 0 || GetWindowThreadProcessId(hwnd, out var pid) == 0) return false;
+        try
         {
-            if (above == foreground) return true;
+            using var owner = Process.GetProcessById(pid);
+            return owner.ProcessName is "StartMenuExperienceHost" or "SearchHost";
         }
-        return false;
-    }
-
-    private static void RaiseWindow(Window window, nint hwnd)
-    {
-        // Foreground activation can be denied to an execution alias. Promote and
-        // immediately demote to put the HWND at the front of the normal band.
-        const uint flags = 0x0002 | 0x0001 | 0x0040; // SWP_NOMOVE | SWP_NOSIZE | SWP_SHOWWINDOW
-        SetWindowPos(hwnd, -1, 0, 0, 0, 0, flags); // HWND_TOPMOST
-        if (SetWindowPos(hwnd, -2, 0, 0, 0, 0, flags) == 0 && // HWND_NOTOPMOST
-            window.AppWindow.Presenter is OverlappedPresenter presenter)
-            presenter.IsAlwaysOnTop = false;
-        BringWindowToTop(hwnd);
-        SetForegroundWindow(hwnd);
-    }
-
-    private static void ActivateAtStartup(Window window, Stopwatch startup)
-    {
-        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
-        ShowWindow(hwnd, 1); // SW_SHOWNORMAL
-        window.Activate();
-        RaiseWindow(window, hwnd);
-
-        // Allow the first XAML/WebView frame to settle. Never undo a minimize,
-        // foreground switch or new user input (including a click in the previous app).
-        var foreground = GetForegroundWindow();
-        var input = new LastInputInfo { Size = (uint)Marshal.SizeOf<LastInputInfo>() };
-        if (GetLastInputInfo(ref input) == 0) return;
-        var timer = window.DispatcherQueue.CreateTimer();
-        timer.IsRepeating = false;
-        timer.Interval = TimeSpan.FromMilliseconds(150);
-        timer.Tick += (_, _) =>
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException or System.ComponentModel.Win32Exception)
         {
-            window.Closed -= StopCheck;
-            if (startup.ElapsedMilliseconds >= 1500 || IsIconic(hwnd) != 0 ||
-                GetForegroundWindow() != foreground || foreground == hwnd) return;
-            var current = new LastInputInfo { Size = input.Size };
-            if (GetLastInputInfo(ref current) != 0 && current.Time == input.Time && IsBehind(hwnd, foreground))
-                RaiseWindow(window, hwnd);
-        };
-        window.Closed += StopCheck;
-        timer.Start();
+            // The foreground process may have exited during the lookup.
+            return false;
+        }
+    }
 
-        void StopCheck(object sender, WindowEventArgs args) => timer.Stop();
+    private static async Task ActivateAtStartupAsync(Window window)
+    {
+        // Start can return focus to the previous app at the end of its dismissal
+        // animation. Let that handoff finish before the first (and only) activation.
+        var foreground = GetForegroundWindow();
+        if (IsStartOrSearch(foreground))
+        {
+            var start = Stopwatch.GetTimestamp();
+            while (Stopwatch.GetElapsedTime(start).TotalMilliseconds < 500)
+            {
+                var current = GetForegroundWindow();
+                if (current != 0 && current != foreground && !IsStartOrSearch(current)) break;
+                await Task.Delay(15);
+            }
+        }
+        window.Activate();
     }
 
     private Timer? _exitFallback;
@@ -127,7 +80,6 @@ public partial class App : Application
 
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
-        var startup = Stopwatch.StartNew();
         var arguments = Environment.GetCommandLineArgs().Skip(1).ToArray();
         string? Option(string name)
         {
@@ -137,24 +89,47 @@ public partial class App : Application
         }
 
         var userDataDir = Option("user-data-dir");
-        var dbPath = Option("db-path") ?? Path.Combine(userDataDir ?? AppPaths.DefaultProfile, "wedged.db");
-
-        ConfigureCoreService(RustCoreBridge.CreateDefaultOrFallback(dbPath));
-
-        var services = new PlatformServiceRegistry(CoreService, userDataDir);
-        ConfigurePlatformServices(services);
-        var pwas = (PwaService)services.Pwa;
-        if (userDataDir == null && Option("db-path") == null) pwas.RepairVirtualizedShortcuts();
-        if (Option("pwa") is { } id && CoreService.ListPwaApps().FirstOrDefault(p => p.Id == id) is { } app)
+        var customDb = Option("db-path");
+        PlatformServiceRegistry InitializeServices()
         {
-            var standalone = pwas.CreateWindow(app);
-            MainWindowInstance = standalone;
+            var dbPath = customDb ?? Path.Combine(userDataDir ?? AppPaths.DefaultProfile, "wedged.db");
+            ConfigureCoreService(RustCoreBridge.CreateDefaultOrFallback(dbPath));
+            var registry = new PlatformServiceRegistry(CoreService, userDataDir);
+            ConfigurePlatformServices(registry);
+            return registry;
+        }
+
+        // Only a PWA launch needs the profile to pick and stamp its window.
+        var pwaId = Option("pwa");
+        var services = pwaId == null ? null : InitializeServices();
+        Window window = services != null && CoreService.ListPwaApps().FirstOrDefault(p => p.Id == pwaId) is { } app
+            ? ((PwaService)services.Pwa).CreateWindow(app)
+            : new MainWindow();
+        MainWindowInstance = window;
+        var activation = ActivateAtStartupAsync(window);
+        services ??= InitializeServices();
+        var pwas = (PwaService)services.Pwa;
+        await activation;
+
+        if (userDataDir == null && customDb == null)
+        {
+            // Keep shell COM and the profile on the UI thread, off the first frame.
+            window.DispatcherQueue.TryEnqueue(DispatcherQueuePriority.Low, () =>
+            {
+                if (MainWindowInstance != window) return;
+                try { pwas.RepairVirtualizedShortcuts(); }
+                catch (Exception ex) { Debug.WriteLine(ex); }
+            });
+        }
+
+        if (window is PwaWindow standalone)
+        {
             standalone.Closed += (_, _) =>
             {
+                MainWindowInstance = null;
                 CoreService.Dispose();
                 ExitAfterLastWindow();
             };
-            ActivateAtStartup(standalone, startup);
             try { await standalone.StartAsync((WebView2HostService)services.WebViewHost); }
             catch (Exception ex) { Debug.WriteLine(ex); }
             return;
@@ -163,8 +138,6 @@ public partial class App : Application
         if (Option("open-url") is { } url && Uri.TryCreate(url, UriKind.Absolute, out var target)
             && target.Scheme is "https" or "http" or "about") CoreService.OpenTab(url);
 
-        var window = new MainWindow();
-        MainWindowInstance = window;
         var host = services.WebViewHost;
 
         bool closing = false, closed = false;
@@ -200,7 +173,7 @@ public partial class App : Application
             if (pwas.HasWindows) pwas.LastWindowClosed += ExitAfterLastWindow;
             else ExitAfterLastWindow();
         };
-        ActivateAtStartup(window, startup);
+        ((MainWindow)window).LoadMainPage();
         try
         {
             await host.InitializeAsync(window);
