@@ -34,7 +34,22 @@ public sealed partial class WorkspaceTabTreeView : UserControl
     private int _spaceCount;
     private string? _activeSpaceId;
     private BrowserViewModel? _deferredUpdate;
-    internal bool IsPaging { get; set; }
+    internal bool IsPaging { get; private set; }
+    internal bool ContinuingSwipe { get; set; }
+    internal UIElement CatchRegion => PagingCatchRegion;
+
+    internal void BeginPaging()
+    {
+        if (IsPaging) return;
+        IsPaging = true;
+        var list = CurrentSpacePane.TabListSwipeAreaElement;
+        var clip = CurrentSpacePane.ScrollClipElement;
+        var top = Math.Max(GetStationaryOrigin(list, SpacePagingClipHost).Y,
+            GetStationaryOrigin(clip, SpacePagingClipHost).Y);
+        PagingCatchRegion.Margin = new Thickness(0, top, 0, 0);
+        PagingCatchRegion.Height = Math.Min(list.ActualHeight, clip.ActualHeight);
+        PagingCatchRegion.Visibility = Visibility.Visible;
+    }
 
     public event Action<string>? TabActivated;
     public event Action<string>? TabClosed;
@@ -159,6 +174,7 @@ public sealed partial class WorkspaceTabTreeView : UserControl
         EnsurePagingVisuals();
         PagingReset?.Invoke();
         IsPaging = false;
+        PagingCatchRegion.Visibility = Visibility.Collapsed;
         _trackVisual!.Properties.StopAnimation("Translation");
         if (SpacePagingTrack.RenderTransform is Microsoft.UI.Xaml.Media.TranslateTransform transform)
         {
@@ -262,7 +278,7 @@ public sealed partial class WorkspaceTabTreeView : UserControl
             StripViewport.ScrollTo(Math.Max(0, left - (StripViewport.ActualWidth - 42) / 2), 0);
 
         PositionAdjacentPanes();
-        ClearPagingOffset();
+        if (!ContinuingSwipe) ClearPagingOffset();
         LayoutGeometryChanged?.Invoke();
     }
 

@@ -33,6 +33,9 @@
                     IsHitTestVisible="False"
                     Visibility="Collapsed" />
             </Grid>
+            <!-- Stationary landing area while the interactive pane is off screen. -->
+            <Border x:Name="PagingCatchRegion" VerticalAlignment="Top"
+                    Background="Transparent" Visibility="Collapsed" />
         </Grid>
 
         <!-- Spaces Switcher Strip (Interactive Passthrough + Horizontal Space Swipe Surface) -->

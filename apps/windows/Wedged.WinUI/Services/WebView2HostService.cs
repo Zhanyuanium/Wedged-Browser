@@ -77,6 +77,12 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         CustomUserDataFolder = directory == null ? null : Path.GetFullPath(directory);
         UserDataFolder = CustomUserDataFolder ?? Path.Combine(AppPaths.DefaultProfile, "UserData");
         foreach (var project in core.GetViewModel().LocalProjects) _projects[project.VirtualHost] = project;
+        _previewTimer = _viewport.DispatcherQueue.CreateTimer();
+        _previewTimer.IsRepeating = false;
+        _previewTimer.Tick += (_, _) =>
+        {
+            if (_active != null) _ = CaptureTabPreviewPngAsync(_active.Id);
+        };
         _timer = _viewport.DispatcherQueue.CreateTimer();
         _timer.Interval = TimeSpan.FromSeconds(30);
         _timer.IsRepeating = false;
@@ -92,7 +98,11 @@ internal sealed partial class WebView2HostService : IWebViewHostService
             if (_root != null) _root.Changed -= OnRootChanged;
             _root = null;
         };
-        _viewport.SizeChanged += (_, _) => Resize();
+        _viewport.SizeChanged += (_, _) =>
+        {
+            Resize();
+            if (_active != null) SchedulePreview(_active, 250);
+        };
         _viewport.LayoutUpdated += (_, _) =>
         {
             if (_active?.Controller != null) Resize();
@@ -224,7 +234,8 @@ internal sealed partial class WebView2HostService : IWebViewHostService
             if (_active?.Id == tabId) return;
             if (activate && _active is { } previous)
             {
-                _ = CaptureTabPreviewPngAsync(previous.Id);
+                await RefreshBeforeDetachAsync(previous);
+                if (_disposed) return;
                 Detach();
             }
             var created = !_tabs.TryGetValue(tabId, out var tab);
@@ -282,6 +293,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
             if (_disposed) return;
             if (activate)
             {
+                if (!created) SchedulePreview(tab, 250);
                 PwaManifestDetected?.Invoke(tab.Id, tab.Manifest);
             }
             _core.SetTabMemoryTier(tabId, TabMemoryTier.Active);
@@ -293,6 +305,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
     private void Detach()
     {
         if (_active is not { } tab) return;
+        _previewTimer.Stop();
         _active = null;
         _viewport.ReleasePointerCaptures();
         if (tab.Controller != null)
@@ -373,7 +386,12 @@ internal sealed partial class WebView2HostService : IWebViewHostService
             if (_disposed) return;
             if (tier == null) RemovePreview(id);
             if (!_tabs.TryGetValue(id, out var tab) || (automatic && tab == _active)) return;
-            if (tab == _active) Detach();
+            if (tab == _active)
+            {
+                if (tier != null) await RefreshBeforeDetachAsync(tab);
+                if (_disposed) return;
+                Detach();
+            }
             var page = tab.Page;
             if (tier == TabMemoryTier.Suspended)
             {
@@ -480,6 +498,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
     {
         if (_disposed) return;
         _disposed = true;
+        _previewTimer.Stop();
         _timer.Stop();
         _timer.Tick -= PolicyTick;
         // Never queue shutdown behind a renderer or a pending transition.

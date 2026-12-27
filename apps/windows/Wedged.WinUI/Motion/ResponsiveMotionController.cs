@@ -40,6 +40,7 @@ public sealed class ResponsiveMotionController : IDisposable
     private DragInput? _drag;
     private DragAxis _axis;
     private float _origin;
+    private int _flightDestination;
     private float _trackWidth;
     private float _scrubProgress;
     private float _drawerProgress;
@@ -59,7 +60,7 @@ public sealed class ResponsiveMotionController : IDisposable
     private Spring _scrollFollower;
 
     public event Action? TabScrubStarted;
-    public event Action<int>? TabScrubSettled;
+    public event Func<int, bool>? TabScrubSettled;
     public event Action<int>? SpaceSwipeCommitted;
     public bool IsDrawerOpen { get; private set; }
     public float DrawerProgress => _drawerProgress;
@@ -121,7 +122,7 @@ public sealed class ResponsiveMotionController : IDisposable
             (region, dx, dy) => !bar.CanManipulateCapsule || _pad?.Interacting == true ? DragAxis.None :
                 region == drawerHandleElement || _axis == DragAxis.Vertical || dy > dx
                     ? DragAxis.Vertical : DragAxis.Horizontal,
-            Begin, Move, Settle, trackOnRoot: true);
+            Begin, Move, Settle, () => _axis == DragAxis.Horizontal && _flight.Active, trackOnRoot: true);
         _pad = new TouchpadInput(bar.InputRegion, true, () => bar.CanManipulateCapsule && !_drag.IsDragging && !IsDrawerOpen,
             () => _axis, Begin, Move, Settle);
         capsuleElement.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnWheel), true);
@@ -156,6 +157,7 @@ public sealed class ResponsiveMotionController : IDisposable
     {
         _drag?.Finish();
         _pad?.Cancel();
+        _flightDestination = 0;
         _flight = _scrollFollower = default;
         _axis = DragAxis.None;
         _scrollScale = 1;
@@ -176,6 +178,7 @@ public sealed class ResponsiveMotionController : IDisposable
         {
             if (_axis != DragAxis.Horizontal)
             {
+                _flightDestination = 0;
                 _trackWidth = _bar!.PagingStride;
                 TabScrubStarted?.Invoke();
                 ResetScrollShrinkWithSpring();
@@ -184,6 +187,7 @@ public sealed class ResponsiveMotionController : IDisposable
         }
         else
         {
+            _flightDestination = 0;
             if (_axis == DragAxis.Horizontal)
             {
                 _scrubProgress = 0;
@@ -206,6 +210,17 @@ public sealed class ResponsiveMotionController : IDisposable
             return;
         }
 
+        var destination = _flightDestination;
+        if (ContinuesFlight(destination, distance, _origin))
+        {
+            _flightDestination = 0;
+            if (TabScrubSettled?.Invoke(-destination) == true)
+            {
+                _origin -= destination;
+                TabScrubStarted?.Invoke();
+            }
+        }
+
         var p = _origin + distance / _trackWidth;
         var available = p < 0 ? _parallaxStage!.HasNextTab : _parallaxStage!.HasPrevTab;
         p = available ? Math.Clamp(p, -1, 1) : p / (1 + Math.Abs(p) * 5);
@@ -223,7 +238,7 @@ public sealed class ResponsiveMotionController : IDisposable
         }
 
         var vx = speed / _trackWidth;
-        SettleScrub(Snap(_scrubProgress, vx), vx);
+        SettleScrub(Snap(_scrubProgress, vx, _flightDestination), vx);
     }
 
     private void SettleScrub(int destination, float vx)
@@ -231,13 +246,22 @@ public sealed class ResponsiveMotionController : IDisposable
         if ((destination > 0 && !_parallaxStage!.HasPrevTab) ||
             (destination < 0 && !_parallaxStage!.HasNextTab)) destination = 0;
 
+        _flightDestination = destination;
         _flight = new Spring(_scrubProgress, destination, vx);
         EnsureRenderingLoopActive();
     }
 
-    private static int Snap(float progress, float velocity)
+    // Direction takes precedence over distance: even near the endpoint an
+    // opposite first movement can still drag the original page back to zero.
+    private static bool ContinuesFlight(int destination, float distance, float origin) =>
+        destination * distance > 0 && (Math.Abs(distance) > 2 || destination * origin >= 0.55f);
+
+    private static int Snap(float progress, float velocity, int pending)
     {
         var projected = progress + velocity * 0.14f;
+        // A fast pull back to the original center cancels the pending switch.
+        // To select the opposite neighbor, actually drag past that center.
+        if (pending * projected < 0 && pending * progress > -0.36f) return 0;
         return Math.Abs(projected) < 0.36f ? 0 : Math.Sign(projected);
     }
 
@@ -543,11 +567,13 @@ public sealed class ResponsiveMotionController : IDisposable
                 ApplyScrubFrameVisuals(Math.Clamp(_flight.Step(0.001f), -1, 1));
                 if (!_flight.Active)
                 {
-                    var delta = -(int)_scrubProgress;
+                    var delta = -_flightDestination;
+                    _flightDestination = 0;
                     _axis = DragAxis.None;
                     _scrubProgress = 0;
                     // ActivateTab publishes the new center metadata synchronously.
-                    TabScrubSettled?.Invoke(delta);
+                    if (delta != 0) TabScrubSettled?.Invoke(delta);
+                    _parallaxStage?.CancelImmediate();
                     _bar?.EndPaging();
                     _bar?.HoldGestureRegion(false);
                 }
@@ -586,8 +612,10 @@ public sealed class ResponsiveMotionController : IDisposable
         private readonly DragInput _drag;
         private readonly TouchpadInput _listPad;
         private readonly TouchpadInput _stripPad;
+        private readonly TouchpadInput _catchPad;
+        private int _flightDestination;
         private long _lastNotch;
-        private bool TouchpadActive => _listPad.Interacting || _stripPad.Interacting;
+        private bool TouchpadActive => _listPad.Interacting || _stripPad.Interacting || _catchPad.Interacting;
         private Spring _flight;
         private float _origin;
 
@@ -595,13 +623,14 @@ public sealed class ResponsiveMotionController : IDisposable
         {
             _owner = owner;
             _view = view;
-            _drag = new DragInput(view, [view.TabListSwipeRegion, view.SpacesStripSwipeRegion],
+            _drag = new DragInput(view, [view.TabListSwipeRegion, view.SpacesStripSwipeRegion, view.CatchRegion],
                 (_, dx, dy) => !TouchpadActive && dx > 8 && dx > dy * 1.4f ? DragAxis.Horizontal : DragAxis.None,
-                Begin, Move, Settle);
+                Begin, Move, Settle, () => _flight.Active);
             TouchpadInput CreatePad(UIElement region) => new(region, false,
                 () => !_drag.IsDragging && !TouchpadActive, () => DragAxis.Horizontal, Begin, Move, Settle);
             _listPad = CreatePad(view.TabListSwipeRegion);
             _stripPad = CreatePad(view.SpacesStripSwipeRegion);
+            _catchPad = CreatePad(view.CatchRegion);
             view.TabListSwipeRegion.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnWheel), true);
             view.SpacesStripSwipeRegion.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnWheel), true);
             view.PagingReset += Reset;
@@ -614,6 +643,8 @@ public sealed class ResponsiveMotionController : IDisposable
             _drag.Finish();
             if (_listPad.Interacting) _listPad.Cancel();
             if (_stripPad.Interacting) _stripPad.Cancel();
+            if (_catchPad.Interacting) _catchPad.Cancel();
+            _flightDestination = 0;
             _flight = default;
             _origin = 0;
         }
@@ -622,11 +653,29 @@ public sealed class ResponsiveMotionController : IDisposable
         {
             _flight = default;
             _origin = _view.PagingOffset;
-            _view.IsPaging = true;
+            _view.BeginPaging();
         }
 
         private void Move(float distance)
         {
+            var destination = _flightDestination;
+            var stride = _view.PagingStrideDip;
+            if (ContinuesFlight(destination, distance, _origin / stride))
+            {
+                _flightDestination = 0;
+                // BindViewModel is synchronous. Preserve capture and offset
+                // through this specific rebind only, including the strip.
+                _view.ContinuingSwipe = true;
+                try
+                {
+                    _owner.SpaceSwipeCommitted?.Invoke(-destination);
+                    _origin -= destination * stride;
+                }
+                finally
+                {
+                    _view.ContinuingSwipe = false;
+                }
+            }
             var limit = _view.CanPageSpaces ? _view.PagingStrideDip : 32;
             _view.SetPagingTrackOffset(Math.Clamp(_origin + distance, -limit, limit));
         }
@@ -637,7 +686,8 @@ public sealed class ResponsiveMotionController : IDisposable
             if (_drag.IsDragging || TouchpadActive || _flight.Active || !props.IsHorizontalMouseWheel ||
                 !AcceptNotch(props.MouseWheelDelta, ref _lastNotch)) return;
             Begin(DragAxis.Horizontal);
-            _flight = new Spring(_origin, _view.CanPageSpaces ? -Math.Sign(props.MouseWheelDelta) * _view.PagingStrideDip : 0, 0);
+            _flightDestination = _view.CanPageSpaces ? -Math.Sign(props.MouseWheelDelta) : 0;
+            _flight = new Spring(_origin, _flightDestination * _view.PagingStrideDip, 0);
             _owner.EnsureRenderingLoopActive();
             e.Handled = true;
         }
@@ -645,7 +695,8 @@ public sealed class ResponsiveMotionController : IDisposable
         private void Settle(float velocity)
         {
             var stride = _view.PagingStrideDip;
-            var target = _view.CanPageSpaces ? Snap(_view.PagingOffset / stride, velocity / stride) : 0;
+            var target = _view.CanPageSpaces ? Snap(_view.PagingOffset / stride, velocity / stride, _flightDestination) : 0;
+            _flightDestination = target;
             _flight = new Spring(_view.PagingOffset, target * stride, velocity);
             _owner.EnsureRenderingLoopActive();
         }
@@ -676,6 +727,7 @@ public sealed class ResponsiveMotionController : IDisposable
             _drag.Dispose();
             _listPad.Dispose();
             _stripPad.Dispose();
+            _catchPad.Dispose();
             _view.TabListSwipeRegion.RemoveHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnWheel));
             _view.SpacesStripSwipeRegion.RemoveHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnWheel));
         }

@@ -28,8 +28,10 @@ public sealed partial class UnifiedAddressBar : UserControl
     private AddressBarVisualState _state;
     private readonly SolidColorBrush _hitBrush = new(Microsoft.UI.Colors.Transparent);
     private readonly Microsoft.UI.Composition.Visual _trackVisual;
+    private readonly Microsoft.UI.Composition.Visual _resultsVisual;
     private string? _lastQuery;
     private float _pagingProgress;
+    private bool _paging;
 
     internal float PagingStride { get; private set; }
     internal Canvas InputRegion => GestureRegion;
@@ -43,7 +45,7 @@ public sealed partial class UnifiedAddressBar : UserControl
     internal Border Surface => CurrentCapsule;
     internal Border Hero => CapsuleMorphTabContent;
     internal HardwareRoundedClipHandle? ClipHandle { get; private set; }
-    internal bool CanManipulateCapsule => _narrow && !IsOpen && !_flight.Active;
+    internal bool CanManipulateCapsule => _narrow && !IsOpen;
     public bool IsOpen { get; private set; }
 
     public UnifiedAddressBar()
@@ -51,6 +53,8 @@ public sealed partial class UnifiedAddressBar : UserControl
         InitializeComponent();
         ElementCompositionPreview.SetIsTranslationEnabled(CapsulePagingTrack, true);
         _trackVisual = ElementCompositionPreview.GetElementVisual(CapsulePagingTrack);
+        ElementCompositionPreview.SetIsTranslationEnabled(Results, true);
+        _resultsVisual = ElementCompositionPreview.GetElementVisual(Results);
         Results.SizeChanged += (_, _) => PositionResults();
         SizeChanged += (_, _) => Retarget();
         Unloaded += (_, _) =>
@@ -94,6 +98,7 @@ public sealed partial class UnifiedAddressBar : UserControl
 
     internal void UpdateLayoutMode(bool narrow, bool compact, FrameworkElement slot)
     {
+        if (_slot == slot && _narrow == narrow && _compact == (compact && !narrow)) return;
         _slot = slot;
         _narrow = narrow;
         _compact = compact && !narrow;
@@ -114,9 +119,15 @@ public sealed partial class UnifiedAddressBar : UserControl
         var target = state == AddressBarVisualState.WideDocked
             ? AddressBarMorphAnchor.Dock(_slot, this, _compact)
             : AddressBarMorphAnchor.Floating(state, (float)ActualWidth, (float)ActualHeight, _keyboardHeight);
-        if (_placed && target == _target) return;
+        if (_placed && state == _state && target == _target) return;
+        if (_flight.Active && state == _state)
+        {
+            // Follow the window edge without restarting the breakpoint transition.
+            _target = target;
+            return;
+        }
 
-        var animate = _placed && (_flight.Active || state != _state || target.Visible != _target.Visible ||
+        var animate = _placed && (state != _state || target.Visible != _target.Visible ||
             (state == AddressBarVisualState.NarrowFocused && target.Bounds.Y != _target.Bounds.Y));
         _state = state;
         _placed = true;
@@ -129,7 +140,10 @@ public sealed partial class UnifiedAddressBar : UserControl
 
         _from = _current;
         if (!_flight.Active) CompositionTarget.Rendering += Render;
-        _flight = new Spring(0, 1, 0);
+        // A focused crossing travels nearly the entire window height. Give
+        // that long stroke more time than the short dock and edit morphs.
+        var crossing = IsOpen && _from.Edit == 1 && _from.Narrow != target.Narrow;
+        _flight = new Spring(0, 1, 0, crossing ? 15f : Spring.Omega);
     }
 
     private void Render(object? sender, object e)
@@ -153,7 +167,7 @@ public sealed partial class UnifiedAddressBar : UserControl
         CapsulePagingTrack.Opacity = frame.Visible;
         CapsulePagingTrack.Visibility = frame.Visible > 0 || IsOpen ? Visibility.Visible : Visibility.Collapsed;
 
-        Face.SetNarrowAmount(frame.Narrow);
+        if (frame.Edit < 1) Face.SetNarrowAmount(frame.Narrow);
         Face.Opacity = Math.Clamp(1 - frame.Edit * 2.4f, 0, 1);
         Face.Visibility = frame.Edit < 1 ? Visibility.Visible : Visibility.Collapsed;
         Face.IsHitTestVisible = !IsOpen && !_compact;
@@ -165,36 +179,46 @@ public sealed partial class UnifiedAddressBar : UserControl
         ScrimBackdrop.IsHitTestVisible = IsOpen;
         PositionResults();
 
-        // At the width cap, include the side gutter so no outgoing pixels remain.
-        PagingStride = Math.Max(w + 18, (float)ActualWidth - 24);
+        PagingStride = ParallaxViewportStage.Stride((float)ActualWidth);
         PrevCapsule.Width = NextCapsule.Width = w;
         Canvas.SetLeft(PrevCapsule, -PagingStride);
         Canvas.SetLeft(NextCapsule, PagingStride);
-        if (_pagingProgress != 0) PageTo(_pagingProgress);
+        if (_paging) PageTo(_pagingProgress);
     }
 
     private void PositionResults()
     {
-        var reveal = Math.Clamp((_current.Edit - 0.45f) / 0.55f, 0, 1);
-        // Fold the list away before changing sides on a focused breakpoint crossing.
-        reveal *= Math.Clamp(Math.Abs(_current.Narrow - 0.5f) * 3 - 0.5f, 0, 1);
-        if (_items.Count == 0 || reveal == 0)
+        if (_items.Count == 0 || (!IsOpen && _current.Edit == 0))
         {
             Results.Visibility = Visibility.Collapsed;
             return;
         }
 
-        var b = _current.Bounds;
-        var (x, y, w, h) = (b.X, b.Y, b.Z, b.W);
+        // Keep the list measured, even through the invisible side change.
+        // Only the final available space constrains the virtualizing panel.
         var above = _current.Narrow > 0.5f;
-        var space = above ? y : ActualHeight - y - h;
-        Results.Width = w;
-        Results.MaxHeight = Math.Max(0, Math.Min(342, space - 18) * reveal);
-        Results.Opacity = reveal;
+        var b = _current.Bounds;
+        var layout = IsOpen ? _target : _from;
+        var target = layout.Bounds;
+        var space = layout.Narrow > 0.5f ? target.Y : ActualHeight - target.Y - target.W;
+        var maxHeight = Math.Clamp(space - 18, 0, 342);
+        if (Results.MaxHeight != maxHeight) Results.MaxHeight = maxHeight;
+        if (Results.Width != target.Z) Results.Width = target.Z;
         Results.Visibility = Visibility.Visible;
-        Results.IsHitTestVisible = IsOpen;
-        Canvas.SetLeft(Results, x);
-        Canvas.SetTop(Results, above ? y - Results.ActualHeight - 6 : y + h + 6);
+
+        var reveal = Math.Clamp((_current.Edit - 0.45f) / 0.55f, 0, 1);
+        reveal *= Math.Clamp(Math.Abs(_current.Narrow - 0.5f) * 3 - 0.5f, 0, 1);
+        Results.IsHitTestVisible = IsOpen && reveal > 0.9f;
+        var edge = above ? (float)Results.ActualHeight : 0;
+        var anchor = above ? b.Y - 6 : b.Y + b.W + 6;
+        var top = (above ? target.Y - 6 : target.Y + target.W + 6) - edge;
+        if (Canvas.GetLeft(Results) != target.X) Canvas.SetLeft(Results, target.X);
+        if (Canvas.GetTop(Results) != top) Canvas.SetTop(Results, top);
+        _resultsVisual.CenterPoint = new Vector3(0, edge, 0);
+        _resultsVisual.Opacity = reveal;
+        _resultsVisual.Scale = new Vector3(b.Z / target.Z, 0.65f + 0.35f * reveal, 1);
+        _resultsVisual.Properties.InsertVector3("Translation", new Vector3(
+            b.X - target.X, anchor - top - edge, 0));
     }
 
     internal void Bind(TabNodeSnapshot? tab, SpaceSnapshot? space, AdblockSummary adblock)
@@ -209,6 +233,7 @@ public sealed partial class UnifiedAddressBar : UserControl
 
     internal void PreparePaging(TabNodeSnapshot? prev, TabNodeSnapshot? next, int count, AdblockSummary adblock)
     {
+        _paging = true;
         PrevFace.Bind(prev, count, adblock);
         NextFace.Bind(next, count, adblock);
         PrevCapsule.Visibility = prev == null ? Visibility.Collapsed : Visibility.Visible;
@@ -218,12 +243,15 @@ public sealed partial class UnifiedAddressBar : UserControl
     internal void PageTo(float progress)
     {
         _pagingProgress = progress;
-        _trackVisual.Properties
-            .InsertVector3("Translation", new Vector3(progress * PagingStride, 0, 0));
+        // Also center the track if a grab interrupts the dock-to-capsule morph.
+        var bounds = _current.Bounds;
+        var correction = _paging ? ((float)ActualWidth - bounds.Z) / 2 - bounds.X : 0;
+        _trackVisual.Properties.InsertVector3("Translation", new Vector3(progress * PagingStride + correction, 0, 0));
     }
 
     internal void EndPaging()
     {
+        _paging = false;
         PageTo(0);
         PrevCapsule.Visibility = NextCapsule.Visibility = Visibility.Collapsed;
     }

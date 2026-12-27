@@ -13,21 +13,18 @@ using Windows.UI;
 
 namespace Wedged.WinUI.Controls;
 
-/// <summary>
-/// 120Hz Compositor-driven dual-viewport parallax pan overlay for Narrow Mode horizontal capsule scrubbing.
-/// Shows current and adjacent tab previews translating smoothly side-by-side with a 14dip gap
-/// and subtle 0.95 -> 1.0 depth scale while WebView2 remains untouched underneath.
-/// </summary>
+/// <summary>Places the two neighbor previews alongside the live viewport.</summary>
 public sealed partial class ParallaxViewportStage : UserControl
 {
     private const float InterPageGapDip = 14f;
+    internal static float Stride(float width) => width + InterPageGapDip;
     private const float RestNeighborScale = 0.95f;
 
     private Visual? _stageVisual;
     private Visual? _prevVisual;
     private Visual? _currentVisual;
     private Visual? _nextVisual;
-    private Compositor? _compositor;
+    private FrameworkElement? _liveSlot;
 
     private HardwareRoundedClipHandle? _prevClip;
     private HardwareRoundedClipHandle? _currentClip;
@@ -36,8 +33,9 @@ public sealed partial class ParallaxViewportStage : UserControl
     private float _viewportWidth = 400f;
     private float _viewportHeight = 720f;
     private float _lastProgress;
-    private readonly Dictionary<string, (string Url, BitmapImage Image)> _decoded = new();
-    public int Session { get; private set; }
+    private readonly Dictionary<string, (byte[] Bytes, BitmapImage Image)> _decoded = new();
+    private string? _prevId, _nextId;
+    private int _generation;
     private bool _isActive;
 
     public bool HasPrevTab { get; private set; }
@@ -55,11 +53,19 @@ public sealed partial class ParallaxViewportStage : UserControl
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         EnsureVisuals();
-        UpdateClipBounds();
+    }
+
+    internal void AttachViewport(FrameworkElement slot)
+    {
+        _liveSlot = slot;
+        ElementCompositionPreview.SetIsTranslationEnabled(slot, true);
+        _currentVisual = ElementCompositionPreview.GetElementVisual(slot);
     }
 
     private void OnUnloaded(object sender, RoutedEventArgs e)
     {
+        CancelImmediate();
+        _generation++;
         _prevClip?.Dispose();
         _prevClip = null;
         _currentClip?.Dispose();
@@ -78,17 +84,14 @@ public sealed partial class ParallaxViewportStage : UserControl
         }
 
         ElementCompositionPreview.SetIsTranslationEnabled(PrevCardBorder, true);
-        ElementCompositionPreview.SetIsTranslationEnabled(CurrentCardBorder, true);
         ElementCompositionPreview.SetIsTranslationEnabled(NextCardBorder, true);
 
         _stageVisual = ElementCompositionPreview.GetElementVisual(StageRootGrid);
         _prevVisual = ElementCompositionPreview.GetElementVisual(PrevCardBorder);
-        _currentVisual = ElementCompositionPreview.GetElementVisual(CurrentCardBorder);
         _nextVisual = ElementCompositionPreview.GetElementVisual(NextCardBorder);
-        _compositor = _stageVisual.Compositor;
+        _stageVisual.Clip = _stageVisual.Compositor.CreateInsetClip();
 
         _prevClip = ResponsiveMotionController.ApplyHardwareRoundedClip(PrevCardBorder, 12f);
-        _currentClip = ResponsiveMotionController.ApplyHardwareRoundedClip(CurrentCardBorder, 12f);
         _nextClip = ResponsiveMotionController.ApplyHardwareRoundedClip(NextCardBorder, 12f);
     }
 
@@ -98,7 +101,6 @@ public sealed partial class ParallaxViewportStage : UserControl
         {
             _viewportWidth = (float)e.NewSize.Width;
             _viewportHeight = (float)e.NewSize.Height;
-            UpdateClipBounds();
             if (_isActive)
             {
                 ApplyParallaxProgress(_lastProgress);
@@ -106,31 +108,20 @@ public sealed partial class ParallaxViewportStage : UserControl
         }
     }
 
-    private void UpdateClipBounds()
-    {
-        if (_stageVisual is null || _compositor is null)
-        {
-            return;
-        }
+    internal ImageSource? IncomingImage(int delta) =>
+        (delta > 0 ? NextPreviewImage : PrevPreviewImage).Source;
 
-        // Clip the parallax stage strictly to the viewport slot bounds
-        _stageVisual.Clip = _compositor.CreateInsetClip(0f, 0f, 0f, 0f);
-    }
-
-    /// <summary>
-    /// Prepares current, previous, and next tab previews and activates the parallax stage.
-    /// Zero FFI calls happen on subsequent 120Hz frames.
-    /// </summary>
     public void BeginScrub(
         TabNodeSnapshot? prevTab,
-        TabNodeSnapshot? currentTab,
         TabNodeSnapshot? nextTab,
         Color spaceAccent,
         IWebViewHostService? webViewHost)
     {
         EnsureVisuals();
-        Session++;
         _isActive = true;
+        _currentClip ??= ResponsiveMotionController.ApplyHardwareRoundedClip(_liveSlot!, 12f);
+        _prevId = prevTab?.Id;
+        _nextId = nextTab?.Id;
 
         HasPrevTab = prevTab is not null;
         HasNextTab = nextTab is not null;
@@ -139,11 +130,9 @@ public sealed partial class ParallaxViewportStage : UserControl
         NextCardBorder.Visibility = HasNextTab ? Visibility.Visible : Visibility.Collapsed;
 
         PopulateCardMetadata(prevTab, spaceAccent, PrevMonogramBadge, PrevMonogramText, PrevTitleText, PrevHostText, PrevPreviewImage);
-        PopulateCardMetadata(currentTab, spaceAccent, CurrentMonogramBadge, CurrentMonogramText, CurrentTitleText, CurrentHostText, CurrentPreviewImage);
         PopulateCardMetadata(nextTab, spaceAccent, NextMonogramBadge, NextMonogramText, NextTitleText, NextHostText, NextPreviewImage);
 
         ShowPreview(prevTab, PrevPreviewImage, webViewHost);
-        ShowPreview(currentTab, CurrentPreviewImage, webViewHost);
         ShowPreview(nextTab, NextPreviewImage, webViewHost);
 
         Opacity = 1;
@@ -170,7 +159,7 @@ public sealed partial class ParallaxViewportStage : UserControl
         var width = _viewportWidth;
         var height = _viewportHeight;
         var center = new Vector3(width * 0.5f, height * 0.5f, 0f);
-        var stride = width + InterPageGapDip;
+        var stride = Stride(width);
 
         var offsetX = normalizedProgress * stride;
         var absP = Math.Clamp(Math.Abs(normalizedProgress), 0f, 1f);
@@ -202,8 +191,10 @@ public sealed partial class ParallaxViewportStage : UserControl
 
     public void CancelImmediate()
     {
-        Session++;
         if (!_isActive) return;
+        _currentClip?.Dispose();
+        _currentClip = null;
+        _prevId = _nextId = null;
         _isActive = false;
         Opacity = 0;
         foreach (var visual in new[] { _prevVisual, _currentVisual, _nextVisual })
@@ -212,7 +203,7 @@ public sealed partial class ParallaxViewportStage : UserControl
             visual.Properties.InsertVector3("Translation", Vector3.Zero);
             visual.Scale = Vector3.One;
         }
-        PrevPreviewImage.Source = CurrentPreviewImage.Source = NextPreviewImage.Source = null;
+        PrevPreviewImage.Source = NextPreviewImage.Source = null;
     }
 
     private static void PopulateCardMetadata(
@@ -243,23 +234,23 @@ public sealed partial class ParallaxViewportStage : UserControl
 
     private void ShowPreview(TabNodeSnapshot? tab, Image image, IWebViewHostService? host)
     {
-        if (tab == null) return;
-        if (_decoded.TryGetValue(tab.Id, out var cached) && cached.Url == tab.Url)
-        {
-            image.Source = cached.Image;
-            image.Visibility = Visibility.Visible;
-        }
-        else if (host?.GetCachedTabPreviewPng(tab.Id) is { Length: > 0 } bytes)
-        {
-            _ = WarmAsync(tab, bytes, image);
-        }
+        if (tab == null || host?.GetCachedTabPreviewPng(tab.Id) is not { Length: > 0 } bytes) return;
+        if (_decoded.TryGetValue(tab.Id, out var cached) && cached.Bytes == bytes)
+            SetPreview(image, cached.Image);
+        else
+            _ = WarmAsync(tab.Id, bytes, host);
     }
 
-    // Decode before the next gesture. Keep a small working set of GPU-ready
-    // images in addition to the host's larger, compressed preview cache.
-    public async Task WarmAsync(TabNodeSnapshot tab, byte[] pngBytes, Image? target = null)
+    private static void SetPreview(Image image, BitmapImage bitmap)
     {
-        var session = Session;
+        image.Source = bitmap;
+        image.Visibility = Visibility.Visible;
+    }
+
+    // Compare the actual capture, since two scroll positions share a URL.
+    internal async Task WarmAsync(string id, byte[] pngBytes, IWebViewHostService host)
+    {
+        var generation = _generation;
         try
         {
             using var stream = new InMemoryRandomAccessStream();
@@ -267,14 +258,12 @@ public sealed partial class ParallaxViewportStage : UserControl
             stream.Seek(0);
             var bitmap = new BitmapImage();
             await bitmap.SetSourceAsync(stream);
-            _decoded.Remove(tab.Id);
+            if (generation != _generation || host.GetCachedTabPreviewPng(id) != pngBytes) return;
+            _decoded.Remove(id);
             if (_decoded.Count >= 5) _decoded.Remove(_decoded.Keys.First());
-            _decoded.Add(tab.Id, (tab.Url, bitmap));
-            if (target != null && session == Session && _isActive)
-            {
-                target.Source = bitmap;
-                target.Visibility = Visibility.Visible;
-            }
+            _decoded.Add(id, (pngBytes, bitmap));
+            if (_prevId == id) SetPreview(PrevPreviewImage, bitmap);
+            if (_nextId == id) SetPreview(NextPreviewImage, bitmap);
         }
         catch (Exception ex)
         {

@@ -20,6 +20,7 @@ internal sealed class DragInput : IDisposable
     private readonly UIElement[] _trackingSurfaces;
     private readonly Func<UIElement, float, float, DragAxis> _choose;
     private readonly Action<DragAxis> _begin;
+    private readonly Func<bool> _catchFlight;
     private readonly Action<float> _move;
     private readonly Action<float> _release;
     private readonly VelocityEstimator _velocity = new();
@@ -34,13 +35,14 @@ internal sealed class DragInput : IDisposable
 
     public DragInput(UIElement root, UIElement[] regions,
         Func<UIElement, float, float, DragAxis> choose, Action<DragAxis> begin,
-        Action<float> move, Action<float> release, bool trackOnRoot = false)
+        Action<float> move, Action<float> release, Func<bool> catchFlight, bool trackOnRoot = false)
     {
         _root = root;
         _regions = regions;
         _trackingSurfaces = trackOnRoot ? [root] : regions;
         _choose = choose;
         _begin = begin;
+        _catchFlight = catchFlight;
         _move = move;
         _release = release;
 
@@ -70,6 +72,9 @@ internal sealed class DragInput : IDisposable
         _origin = point.Position;
         _velocity.Reset();
         _velocity.Record(0);
+        // A fresh press catches the page before slop or a child click can
+        // let the old spring finish. Resting controls keep normal tap behavior.
+        if (_catchFlight() && Capture(e, DragAxis.Horizontal)) e.Handled = true;
     }
 
     private void Moved(object sender, PointerRoutedEventArgs e)
@@ -97,33 +102,38 @@ internal sealed class DragInput : IDisposable
                 return;
             }
 
-            _transferring = true;
-            try
-            {
-                // WinUI buttons capture on press. Releasing their capture cancels
-                // the pending click, and can synchronously raise CaptureLost.
-                for (var node = _source; node != null && node != _region; node = VisualTreeHelper.GetParent(node))
-                {
-                    if (node is UIElement child && child.PointerCaptures?.Any(p => p.PointerId == e.Pointer.PointerId) == true)
-                        child.ReleasePointerCapture(e.Pointer);
-                }
-                _region.CancelDirectManipulations();
-                if (!_region.CapturePointer(e.Pointer))
-                {
-                    Finish();
-                    return;
-                }
-            }
-            finally
-            {
-                _transferring = false;
-            }
-            _axis = axis;
-            _begin(axis);
+            if (!Capture(e, axis)) return;
         }
 
         Track(dx, dy);
         e.Handled = true;
+    }
+
+    private bool Capture(PointerRoutedEventArgs e, DragAxis axis)
+    {
+        _transferring = true;
+        try
+        {
+            // Buttons can synchronously raise CaptureLost during transfer.
+            for (var node = _source; node != null && node != _region; node = VisualTreeHelper.GetParent(node))
+            {
+                if (node is UIElement child && child.PointerCaptures?.Any(p => p.PointerId == e.Pointer.PointerId) == true)
+                    child.ReleasePointerCapture(e.Pointer);
+            }
+            _region!.CancelDirectManipulations();
+            if (!_region.CapturePointer(e.Pointer))
+            {
+                Finish();
+                return false;
+            }
+        }
+        finally
+        {
+            _transferring = false;
+        }
+        _axis = axis;
+        _begin(axis);
+        return true;
     }
 
     private void Track(float dx, float dy)

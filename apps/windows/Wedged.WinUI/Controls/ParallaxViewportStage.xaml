@@ -73,67 +73,7 @@
 
                 <Image
                     x:Name="PrevPreviewImage"
-                    Stretch="Fill"
-                    Visibility="Collapsed" />
-            </Grid>
-        </Border>
-
-        <!-- Current Tab Viewport Card (Positioned at 0) -->
-        <Border
-            x:Name="CurrentCardBorder"
-            Background="{ThemeResource WedgedPreviewCanvasBrush}"
-            BorderBrush="{ThemeResource WedgedViewportFrameStrokeBrush}"
-            BorderThickness="0"
-            CornerRadius="0">
-            <Grid>
-                <StackPanel
-                    x:Name="CurrentFallbackPanel"
-                    MaxWidth="360"
-                    Padding="28"
-                    HorizontalAlignment="Center"
-                    VerticalAlignment="Center"
-                    Spacing="12">
-                    <Border
-                        x:Name="CurrentMonogramBadge"
-                        Width="52"
-                        Height="52"
-                        HorizontalAlignment="Center"
-                        Background="{ThemeResource WedgedCardFillBrush}"
-                        BorderBrush="{ThemeResource WedgedHairlineBrush}"
-                        BorderThickness="1"
-                        CornerRadius="14">
-                        <TextBlock
-                            x:Name="CurrentMonogramText"
-                            HorizontalAlignment="Center"
-                            VerticalAlignment="Center"
-                            FontSize="22"
-                            FontWeight="SemiBold"
-                            Foreground="{ThemeResource WedgedPrimaryTextBrush}"
-                            Text="W" />
-                    </Border>
-                    <TextBlock
-                        x:Name="CurrentTitleText"
-                        HorizontalAlignment="Center"
-                        FontSize="18"
-                        FontWeight="SemiBold"
-                        Foreground="{ThemeResource WedgedPrimaryTextBrush}"
-                        MaxLines="2"
-                        Text="Current Tab"
-                        TextAlignment="Center"
-                        TextTrimming="CharacterEllipsis"
-                        TextWrapping="Wrap" />
-                    <TextBlock
-                        x:Name="CurrentHostText"
-                        HorizontalAlignment="Center"
-                        FontSize="12"
-                        Foreground="{ThemeResource WedgedSecondaryTextBrush}"
-                        Text="example.com"
-                        TextTrimming="CharacterEllipsis" />
-                </StackPanel>
-
-                <Image
-                    x:Name="CurrentPreviewImage"
-                    Stretch="Fill"
+                    Stretch="UniformToFill" HorizontalAlignment="Left" VerticalAlignment="Top"
                     Visibility="Collapsed" />
             </Grid>
         </Border>
@@ -194,7 +134,7 @@
 
                 <Image
                     x:Name="NextPreviewImage"
-                    Stretch="Fill"
+                    Stretch="UniformToFill" HorizontalAlignment="Left" VerticalAlignment="Top"
                     Visibility="Collapsed" />
             </Grid>
         </Border>
