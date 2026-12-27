@@ -30,6 +30,9 @@
     <TrimMode>partial</TrimMode>
     <IlcOptimizationPreference>Speed</IlcOptimizationPreference>
     <InvariantGlobalization>false</InvariantGlobalization>
+    <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)' == 'Debug'">

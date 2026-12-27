@@ -23,7 +23,8 @@ internal sealed class PwaService(IWedgedCoreService core, WebView2HostService ho
         var icons = Directory.CreateDirectory(Path.Combine(host.UserDataFolder, "PwaIcons"));
         var app = core.PreparePwaInstall(candidate, icons.FullName);
         var name = string.Concat(app.Name.Where(c => !Path.GetInvalidFileNameChars().Contains(c)).Take(80)).Trim(' ', '.');
-        var file = $"{name} (Wedged {app.Id}).lnk";
+        if (string.IsNullOrEmpty(name)) name = "Wedged App";
+        var file = $"{name}.lnk";
         var desktop = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), file);
         var programs = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), file);
         PwaShell.CreateShortcuts(app, desktop, programs);

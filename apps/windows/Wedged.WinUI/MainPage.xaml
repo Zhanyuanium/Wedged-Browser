@@ -807,15 +807,31 @@
                         Grid.Column="1"
                         Padding="6,0"
                         HorizontalAlignment="Stretch"
-                        HorizontalContentAlignment="Center"
+                        VerticalAlignment="Stretch"
+                        HorizontalContentAlignment="Stretch"
+                        VerticalContentAlignment="Stretch"
                         AutomationProperties.Name="Address and Command Bar"
                         Background="Transparent"
                         BorderThickness="0"
                         Click="OnOpenOmniBarClick"
                         CornerRadius="18"
                         ManipulationMode="TranslateX,TranslateY,TranslateInertia">
-                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="1">
-                            <StackPanel HorizontalAlignment="Center" Orientation="Horizontal" Spacing="5">
+                        <Grid>
+                            <Border
+                                Width="28"
+                                Height="2.5"
+                                Margin="0,4,0,0"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Top"
+                                Background="{ThemeResource WedgedTertiaryTextBrush}"
+                                CornerRadius="1.25"
+                                Opacity="0.45" />
+                            <StackPanel
+                                Margin="0,4,0,0"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                Orientation="Horizontal"
+                                Spacing="5">
                                 <FontIcon
                                     x:Name="CapsuleSecurityIcon"
                                     VerticalAlignment="Center"
@@ -830,14 +846,7 @@
                                     Text="example.com"
                                     TextTrimming="CharacterEllipsis" />
                             </StackPanel>
-                            <Border
-                                Width="28"
-                                Height="2.5"
-                                HorizontalAlignment="Center"
-                                Background="{ThemeResource WedgedTertiaryTextBrush}"
-                                CornerRadius="1.25"
-                                Opacity="0.45" />
-                        </StackPanel>
+                        </Grid>
                     </Button>
 
                     <!-- Tab Count Badge (Opens Isomorphic Tab Drawer with Spring Physics) -->

@@ -19,7 +19,14 @@ public sealed partial class MainWindow : Window
             AppWindow.Title = "Wedged";
             AppWindow.SetIcon("Assets/AppIcon.ico");
             AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Standard;
-            AppWindow.Resize(new SizeInt32(1280, 820));
+
+            var display = DisplayArea.GetFromWindowId(AppWindow.Id, DisplayAreaFallback.Primary);
+            var work = display.WorkArea;
+            var targetWidth = Math.Clamp((int)(work.Width * 0.78), Math.Min(1280, work.Width), work.Width);
+            var targetHeight = Math.Clamp((int)(work.Height * 0.84), Math.Min(820, work.Height), work.Height);
+            var x = work.X + (work.Width - targetWidth) / 2;
+            var y = work.Y + (work.Height - targetHeight) / 2;
+            AppWindow.MoveAndResize(new RectInt32(x, y, targetWidth, targetHeight));
         }
 
         RootFrame.Navigate(typeof(MainPage), this);

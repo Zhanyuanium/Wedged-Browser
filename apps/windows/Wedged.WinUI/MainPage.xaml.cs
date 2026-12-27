@@ -1111,6 +1111,7 @@ public sealed partial class MainPage : Page
             return;
         }
 
+        OmniBarOverlayControl.Close();
         _settingsDialogOpen = true;
         try
         {
