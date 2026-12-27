@@ -10,14 +10,15 @@ public sealed partial class PwaWindow : Window
     private readonly PwaAppInfo _app;
     private bool _foreground;
 
-    internal PwaWindow(PwaAppInfo app)
+    internal PwaWindow(PwaAppInfo app, string? userDataFolder)
     {
         InitializeComponent();
         _app = app;
         ExtendsContentIntoTitleBar = true;
         SetTitleBar(DragStrip);
         Title = app.Name;
-        PwaShell.StampWindow(WinRT.Interop.WindowNative.GetWindowHandle(this), app);
+        try { PwaShell.StampWindow(WinRT.Interop.WindowNative.GetWindowHandle(this), app, userDataFolder); }
+        catch (FileNotFoundException) { } // In-app launch still works with the alias disabled.
         if (File.Exists(app.IconPath)) AppWindow.SetIcon(app.IconPath);
         Activated += (_, args) => _foreground = args.WindowActivationState != WindowActivationState.Deactivated;
         Closed += (_, _) => Browser.Close();

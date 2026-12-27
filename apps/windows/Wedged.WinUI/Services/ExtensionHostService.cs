@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Microsoft.UI.Xaml;
@@ -20,7 +22,7 @@ internal sealed partial class ExtensionHostService : IExtensionHostService
     private readonly Dictionary<CoreWebView2, int> _popups = new();
     private readonly Dictionary<(string Extension, string Action, int? Tab), JsonNode?> _actions = new();
     internal event Action<string, string, int?, JsonNode?>? ActionChanged;
-    private string? _probeId;
+    private Task<string>? _probeId;
 
     internal ExtensionHostService(IWedgedCoreService core, WebView2HostService host)
     {
@@ -74,10 +76,35 @@ internal sealed partial class ExtensionHostService : IExtensionHostService
         }
     }
 
-    private async Task RegisterAsync(CoreWebView2Profile profile, InstalledExtensionInfo info)
+    // Chromium derives the ID of an unpacked extension without a manifest key
+    // from the UTF-16 folder path on Windows. Only use it to look up a profile entry.
+    private static string UnpackedId(string path)
     {
-        await NormalizePreludeNamesAsync(info);
-        var extension = await profile.AddBrowserExtensionAsync(info.UnpackedDir);
+        var digest = SHA256.HashData(Encoding.Unicode.GetBytes(path));
+        return string.Create(32, digest, static (chars, hash) =>
+        {
+            for (int i = 0; i < 16; i++)
+            {
+                chars[2 * i] = (char)('a' + (hash[i] >> 4));
+                chars[2 * i + 1] = (char)('a' + (hash[i] & 15));
+            }
+        });
+    }
+
+    private async Task RegisterAsync(CoreWebView2Profile profile, InstalledExtensionInfo info,
+        IReadOnlyDictionary<string, CoreWebView2BrowserExtension>? existing = null)
+    {
+        // Older packages stored the virtual AppData spelling in the profile.
+        var previous = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Wedged", "UserData", "Extensions");
+        if (_host.CustomUserDataFolder == null && Path.GetDirectoryName(info.UnpackedDir) == previous)
+            info = info with { UnpackedDir = Path.Combine(_host.UserDataFolder, "Extensions", Path.GetFileName(info.UnpackedDir)) };
+        var extension = existing?.GetValueOrDefault(info.ExtensionId) ?? existing?.GetValueOrDefault(UnpackedId(info.UnpackedDir));
+        if (extension == null)
+        {
+            await NormalizePreludeNamesAsync(info);
+            extension = await profile.AddBrowserExtensionAsync(info.UnpackedDir);
+        }
         if (extension.IsEnabled != info.Enabled) await extension.EnableAsync(info.Enabled);
         _installed[info.ExtensionId] = extension;
     }
@@ -121,30 +148,46 @@ internal sealed partial class ExtensionHostService : IExtensionHostService
         _core.RemoveExtension(extensionId);
     }
 
+    private async Task<string> InitializeExtensionsAsync(CoreWebView2Profile profile)
+    {
+        // AddBrowserExtensionAsync reinstalls even an unchanged extension. This
+        // can take seconds, restart workers and open first-run tabs on every launch.
+        var apps = _core.GetViewModel().Extensions;
+        var existing = (await profile.GetBrowserExtensionsAsync()).ToDictionary(extension => extension.Id);
+        var root = Directory.CreateDirectory(Path.Combine(_host.UserDataFolder, "TabProbe")).FullName;
+        if (!existing.TryGetValue(UnpackedId(root), out var probe))
+        {
+            // This extension has no host permissions. Its own initial page can
+            // read the enclosing Chromium tab ID even for duplicate URLs.
+            await File.WriteAllTextAsync(Path.Combine(root, "manifest.json"),
+                """{"manifest_version":3,"name":"Wedged Tab Probe","version":"1.0"}""");
+            await File.WriteAllTextAsync(Path.Combine(root, "probe.html"),
+                """<!doctype html><script src="probe.js"></script>""");
+            await File.WriteAllTextAsync(Path.Combine(root, "probe.js"),
+                """chrome.tabs.getCurrent(t=>chrome.webview.postMessage({kind:"wedged.probe",tabId:t.id}));""");
+            probe = await profile.AddBrowserExtensionAsync(root);
+        }
+        foreach (var info in apps) _ = RestoreExtensionAsync(profile, info, existing);
+        return probe.Id;
+    }
+
+    private async Task RestoreExtensionAsync(CoreWebView2Profile profile, InstalledExtensionInfo info,
+        IReadOnlyDictionary<string, CoreWebView2BrowserExtension> existing)
+    {
+        try { await RegisterAsync(profile, info, existing); }
+        catch (Exception ex) { Debug.WriteLine(ex); }
+    }
+
     private async Task PrepareAsync(string id, CoreWebView2 page)
     {
         _views.Add(page, id);
         try
         {
-            if (_probeId == null)
-            {
-                // This extension has no host permissions. Its own initial page can
-                // read the enclosing Chromium tab ID even for duplicate URLs.
-                var root = Directory.CreateDirectory(Path.Combine(_host.UserDataFolder, "TabProbe")).FullName;
-                await File.WriteAllTextAsync(Path.Combine(root, "manifest.json"),
-                    """{"manifest_version":3,"name":"Wedged Tab Probe","version":"1.0"}""");
-                await File.WriteAllTextAsync(Path.Combine(root, "probe.html"),
-                    """<!doctype html><script src="probe.js"></script>""");
-                await File.WriteAllTextAsync(Path.Combine(root, "probe.js"),
-                    """chrome.tabs.getCurrent(t=>chrome.webview.postMessage({kind:"wedged.probe",tabId:t.id}));""");
-                _probeId = (await page.Profile.AddBrowserExtensionAsync(root)).Id;
-                foreach (var info in _core.GetViewModel().Extensions)
-                {
-                    try { await RegisterAsync(page.Profile, info); }
-                    catch (Exception ex) { Debug.WriteLine(ex); }
-                }
-            }
-            var url = $"chrome-extension://{_probeId}/probe.html";
+            if (_probeId is { IsFaulted: true } or { IsCanceled: true }) _probeId = null;
+            _probeId ??= InitializeExtensionsAsync(page.Profile);
+            var probeId = await _probeId.WaitAsync(TimeSpan.FromMilliseconds(400));
+            if (!_views.ContainsKey(page)) return;
+            var url = $"chrome-extension://{probeId}/probe.html";
             var probe = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
             void Receive(CoreWebView2 sender, CoreWebView2WebMessageReceivedEventArgs args)
             {
@@ -157,12 +200,14 @@ internal sealed partial class ExtensionHostService : IExtensionHostService
             try
             {
                 page.Navigate(url);
-                Map(page, await probe.Task.WaitAsync(TimeSpan.FromSeconds(2)));
+                Map(page, await probe.Task.WaitAsync(TimeSpan.FromMilliseconds(400)));
             }
             finally { page.WebMessageReceived -= Receive; }
         }
         catch (Exception ex) { Debug.WriteLine(ex); }
-        await AttachWorkerRelayAsync(page);
+        if (!_views.ContainsKey(page)) return;
+        try { await AttachWorkerRelayAsync(page).WaitAsync(TimeSpan.FromMilliseconds(400)); }
+        catch (Exception ex) { Debug.WriteLine(ex); }
     }
 
     public async Task<UIElement?> CreateExtensionPopupElementAsync(string extensionId, double width = 380, double height = 520)

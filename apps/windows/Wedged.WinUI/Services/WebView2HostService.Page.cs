@@ -10,6 +10,9 @@ internal sealed partial class WebView2HostService
 {
     internal static bool IsLocal(Uri uri) => uri.Host.EndsWith(".local.wedged.invalid", StringComparison.OrdinalIgnoreCase);
 
+    private static bool IsWebPage(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "https" or "http";
+
     private void Suggest(Tab tab, Uri resource)
     {
         if (tab.Suggested || _active != tab) return;
@@ -30,7 +33,7 @@ internal sealed partial class WebView2HostService
         var token = Guid.NewGuid().ToString("N");
         void Publish()
         {
-            if (!tab.Closed && !string.IsNullOrEmpty(page.Source))
+            if (!_disposed && !tab.Closed && IsWebPage(page.Source))
                 _core.UpdateTabNavigation(tab.Id, page.Source, page.DocumentTitle, page.FaviconUri,
                     tab.Loading, page.CanGoBack, page.CanGoForward, page.IsDocumentPlayingAudio);
         }
@@ -42,6 +45,7 @@ internal sealed partial class WebView2HostService
                 Suggest(tab, uri);
                 return;
             }
+            tab.NavigationVersion++;
             tab.Manifest = null;
             if (_active == tab) PwaManifestDetected?.Invoke(tab.Id, null);
             tab.Loading = true;
@@ -58,11 +62,12 @@ internal sealed partial class WebView2HostService
             if (Uri.TryCreate(args.Uri, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https")
                 NewTabRequested?.Invoke(args.Uri, tab.Id);
         };
-        page.NavigationCompleted += async (_, args) =>
+        page.NavigationCompleted += async (sender, args) =>
         {
             tab.Loading = false;
             Publish();
-            if (!args.IsSuccess || tab.Closed) return;
+            if (!args.IsSuccess || tab.Closed || _disposed || !IsWebPage(page.Source)) return;
+            _ = SchedulePreviewAsync(tab);
             try
             {
                 if (tab.Restore is { } restore)
@@ -82,6 +87,7 @@ internal sealed partial class WebView2HostService
         page.AddWebResourceRequestedFilter("*", CoreWebView2WebResourceContext.All, CoreWebView2WebResourceRequestSourceKinds.All);
         page.WebResourceRequested += (_, args) =>
         {
+            if (_disposed || tab.Closed) return;
             var request = args.Request.Uri;
             var source = page.Source;
             if (Uri.TryCreate(request, UriKind.Absolute, out var uri) && uri.IsFile) Suggest(tab, uri);
@@ -102,6 +108,7 @@ internal sealed partial class WebView2HostService
         };
         page.DOMContentLoaded += async (_, _) =>
         {
+            if (_disposed || tab.Closed) return;
             try
             {
                 var filters = _core.GetCosmeticFilters(page.Source);
