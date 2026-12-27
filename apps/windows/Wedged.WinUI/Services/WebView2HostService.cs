@@ -66,6 +66,8 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         return File.Exists(runtime) ? runtime : direct;
     }
     public string? GetActiveTabUrl() => _active?.Page.Source;
+    public Task<byte[]?> CaptureTabPreviewPngAsync(string tabId) => Task.FromResult<byte[]?>(null);
+    public byte[]? GetCachedTabPreviewPng(string tabId) => null;
 
     internal WebView2HostService(IWedgedCoreService core, string? directory)
     {

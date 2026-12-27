@@ -46,6 +46,8 @@ public interface IWebViewHostService : IAsyncDisposable
     Task CloseTabAsync(string tabId);
     void SetViewportCornerRadius(float radiusDip);
     Task<PwaManifestCandidate?> ProbeActivePageManifestAsync();
+    Task<byte[]?> CaptureTabPreviewPngAsync(string tabId);
+    byte[]? GetCachedTabPreviewPng(string tabId);
     string? GetDevToolsPortFilePath();
     string? GetActiveTabUrl();
     long GetEstimatedPrivateMemoryBytes();

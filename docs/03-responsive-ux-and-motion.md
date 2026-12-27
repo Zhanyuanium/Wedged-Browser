@@ -19,15 +19,19 @@ flowchart LR
 ```
 
 ### Wide Mode (Broad Window / Landscape)
-- **Zen / Arc Pure Sidebar**: Consolidates the Omni-Bar, Spaces switcher, Pinned Tabs icon grid, and hierarchical vertical tab tree into a clean left sidebar (collapsible to edge hover), leaving the right pane as a **100% distraction-free web viewport**.
-- Horizontal two-finger trackpad scroll or touch drag across the sidebar continuously scrubs between **Spaces**.
+- **Zero-Chrome Edge-to-Edge Frameless Window**: The web viewport reaches 100% flush to the top window edge with **no persistent title bar of any kind**. On Windows, the top-right window caption buttons (Minimize / Maximize / Close) remain **completely hidden at rest** and glide in transiently as a translucent floating overlay only when the pointer approaches the top-right edge hotzone or a touch gesture swipes down from the top edge.
+- **Zen / Arc Pure Sidebar & Blank-Space Window Drag**: Consolidates the Omni-Bar, Spaces switcher, Pinned Tabs icon grid, and hierarchical vertical tab tree into a clean left sidebar (collapsible to edge hover). **The entire left sidebar acts as the native window drag canvas** (`Caption` non-client region), with interactive controls (address pill, buttons, pinned grid, tab list) layered above as `Passthrough` hit targets—every exposed blank area of the sidebar drags the window directly and **must not** hijack horizontal Space swipes.
+- Horizontal two-finger trackpad scroll or touch drag **strictly over the tab list / Spaces strip** continuously pans real adjacent Spaces side-by-side (never a threshold-triggered instant swap).
 
 ### Narrow Mode (Phone Portrait / Narrowed Desktop Window)
 An iPhone Safari-caliber minimalist **Floating Bottom Translucent Capsule** driven by four orthogonal continuous gestures:
-1. **Horizontal Scrub on Capsule**: 1:1 continuous finger/trackpad pan across adjacent tabs (live neighboring viewport or full-res GPU snapshot translates in lockstep).
-2. **Pull Up on Capsule**: 1:1 continuous drag pulling out the vertical tab drawer—**backed by the exact same isomorphic `Space -> Pinned Grid -> Tab Tree` data structure as the wide sidebar** (zero duplicate mobile-only tab model).
-3. **Horizontal Swipe Inside Open Tab Drawer**: 1:1 continuous paging across **Spaces**.
+1. **Horizontal Scrub on Capsule (Coordinated Dual-Viewport Parallax)**: 1:1 continuous finger/trackpad pan across adjacent tabs—**both the capsule and the live webpage viewport / adjacent tab snapshots translate together with a coordinated parallax velocity ratio** (never moving the capsule alone while snapping the page instantaneously).
+2. **Pull Up on Capsule (Continuous Hero Morph Into Active Tab Row)**: 1:1 continuous drag where **the capsule itself rises and smoothly morphs into the active tab item inside the isomorphic vertical tab list** (width, height, corner radius, and elevation interpolate continuously while sibling tabs, pinned grid, and Spaces unfold around it—never leaving a detached capsule behind while popping up a separate sheet).
+3. **Horizontal Swipe Inside Open Tab List / Spaces Strip**: 1:1 continuous multi-pane paging across **Spaces**.
 4. **Webpage Vertical Scroll**: The floating capsule continuously scales down and simplifies pixel-for-pixel with downward document scroll, expanding smoothly on reverse scroll.
+
+### Unified Tri-State Address Bar Continuity
+Across all platforms, the **Wide Sidebar Address Bar**, **Floating Command/Omni-Bar**, and **Narrow Floating Bottom Capsule** share one unified visual language (consistent pill geometry, shield/security glyphs, typography, and hairline stroke) and preserve matching layout/compositor anchor slots so they can smoothly morph across states and wide/narrow breakpoints.
 
 ---
 
