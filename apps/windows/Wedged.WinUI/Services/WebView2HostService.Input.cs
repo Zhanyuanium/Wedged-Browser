@@ -26,7 +26,6 @@ internal sealed partial class WebView2HostService
             ProtectedCursor = InputCursor.CreateFromCoreCursor(controller.Cursor);
     }
 
-    private readonly Dictionary<uint, double> _touchY = new();
     private (Mouse Kind, ulong Time, Point Point) _click;
 
     private void WireFocus(CoreWebView2CompositionController controller)
@@ -71,18 +70,6 @@ internal sealed partial class WebView2HostService
         var point = e.GetCurrentPoint(_viewport);
         var p = point.Properties;
         var touch = point.PointerDeviceType == PointerDeviceType.Touch;
-        if (wheel && !p.IsHorizontalMouseWheel && !e.KeyModifiers.HasFlag(VirtualKeyModifiers.Control))
-            PredictScroll(tab, -p.MouseWheelDelta);
-        else if (touch)
-        {
-            if (kind == Contact.Down) _touchY[point.PointerId] = point.Position.Y;
-            if (kind == Contact.Up) _touchY.Remove(point.PointerId);
-            if (kind == Contact.Update && _touchY.TryGetValue(point.PointerId, out var y))
-            {
-                PredictScroll(tab, y - point.Position.Y);
-                _touchY[point.PointerId] = point.Position.Y;
-            }
-        }
         if (tab.Controller is not { } controller) return;
         if (kind == Contact.Down)
         {
@@ -174,11 +161,4 @@ internal sealed partial class WebView2HostService
 
     [System.Runtime.InteropServices.LibraryImport("user32.dll")]
     private static partial uint GetDoubleClickTime();
-
-    private void PredictScroll(Tab tab, double delta)
-    {
-        if (delta == 0) return;
-        tab.Scroll = Math.Max(0, tab.Scroll + delta);
-        ActiveViewportScrollChanged?.Invoke(delta, tab.Scroll);
-    }
 }

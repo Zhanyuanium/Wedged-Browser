@@ -254,6 +254,12 @@ public sealed partial class WorkspaceTabTreeView : UserControl
             spaceItems.Add(new SpaceDisplayItem(space, space.Id == activeSpace.Id));
         }
         SpacesRepeater.ItemsSource = spaceItems;
+        // The strip has 42 DIP buttons and a 4 DIP gap. Keep the selected
+        // space visible even when the horizontal gesture pages the workspace.
+        var left = activeIdx * 46.0;
+        var right = left + 42;
+        if (left < StripViewport.HorizontalOffset || right > StripViewport.HorizontalOffset + StripViewport.ActualWidth)
+            StripViewport.ScrollTo(Math.Max(0, left - (StripViewport.ActualWidth - 42) / 2), 0);
 
         PositionAdjacentPanes();
         ClearPagingOffset();

@@ -9,6 +9,37 @@
     Background="Transparent"
     SizeChanged="OnPageSizeChanged">
 
+    <Page.Resources>
+        <MenuFlyout x:Key="CapsuleTools" Placement="TopEdgeAlignedRight">
+            <MenuFlyoutItem Click="OnBackClick" Text="Back">
+                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE72B;" /></MenuFlyoutItem.Icon>
+            </MenuFlyoutItem>
+            <MenuFlyoutItem Click="OnForwardClick" Text="Forward">
+                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE72A;" /></MenuFlyoutItem.Icon>
+            </MenuFlyoutItem>
+            <MenuFlyoutItem Click="OnReloadClick" Text="Reload">
+                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE72C;" /></MenuFlyoutItem.Icon>
+            </MenuFlyoutItem>
+            <MenuFlyoutSeparator />
+            <MenuFlyoutItem Click="OnExtensionsFromMenuClick" Text="Extensions">
+                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xEA86;" /></MenuFlyoutItem.Icon>
+            </MenuFlyoutItem>
+            <MenuFlyoutItem Click="OnToggleDevToolsClick" Text="Split DevTools (F12)">
+                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xEC7A;" /></MenuFlyoutItem.Icon>
+            </MenuFlyoutItem>
+            <MenuFlyoutItem Click="OnOpenLocalFolderClick" Text="Open Local Folder">
+                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8B7;" /></MenuFlyoutItem.Icon>
+            </MenuFlyoutItem>
+            <MenuFlyoutItem Click="OnInstallPwaClick" Text="Install Web App (PWA)">
+                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE896;" /></MenuFlyoutItem.Icon>
+            </MenuFlyoutItem>
+            <MenuFlyoutSeparator />
+            <MenuFlyoutItem Click="OnOpenSettingsClick" Text="Settings (Ctrl+,)">
+                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE713;" /></MenuFlyoutItem.Icon>
+            </MenuFlyoutItem>
+        </MenuFlyout>
+    </Page.Resources>
+
     <Page.KeyboardAccelerators>
         <KeyboardAccelerator Key="L" Modifiers="Control" Invoked="OnFocusOmniBarAccelerator" />
         <KeyboardAccelerator Key="T" Modifiers="Control" Invoked="OnNewTabAccelerator" />
@@ -103,89 +134,7 @@
                 </Button>
             </Grid>
 
-            <!-- Unified Tri-State Address Bar (State 1: Wide Sidebar Pill) -->
-            <Border
-                x:Name="WideOmniBarBorder"
-                Grid.Row="1"
-                Background="{ThemeResource WedgedAddressPillFillBrush}"
-                BorderBrush="{ThemeResource WedgedAddressPillStrokeBrush}"
-                BorderThickness="1"
-                CornerRadius="{StaticResource WedgedAddressPillCornerWide}">
-                <Grid MinHeight="36" Padding="4,2" ColumnSpacing="2">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-
-                    <Button
-                        x:Name="WideOmniBarButton"
-                        Grid.Column="0"
-                        Padding="6,4"
-                        HorizontalAlignment="Stretch"
-                        HorizontalContentAlignment="Stretch"
-                        AutomationProperties.AutomationId="OmniBarTrigger"
-                        AutomationProperties.Name="Address and Command Bar"
-                        Background="Transparent"
-                        BorderThickness="0"
-                        Click="OnOpenOmniBarClick"
-                        CornerRadius="7"
-                        ToolTipService.ToolTip="Search or enter address (Ctrl+L)">
-                        <Grid ColumnSpacing="6">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-
-                            <FontIcon
-                                x:Name="WideSecurityIcon"
-                                Grid.Column="0"
-                                VerticalAlignment="Center"
-                                FontSize="{StaticResource WedgedAddressPillSecurityGlyphSize}"
-                                Foreground="{ThemeResource WedgedSecondaryTextBrush}"
-                                Glyph="&#xE72E;" />
-
-                            <TextBlock
-                                x:Name="WideOmniBarText"
-                                Grid.Column="1"
-                                VerticalAlignment="Center"
-                                FontSize="{StaticResource WedgedAddressPillFontSize}"
-                                FontWeight="Medium"
-                                Foreground="{ThemeResource WedgedPrimaryTextBrush}"
-                                Text="example.com"
-                                TextTrimming="CharacterEllipsis" />
-                        </Grid>
-                    </Button>
-
-                    <!-- Live Adblock Shield Badge -->
-                    <Button
-                        x:Name="WideAdblockShieldButton"
-                        Grid.Column="1"
-                        Height="26"
-                        Padding="6,0"
-                        AutomationProperties.AutomationId="AdblockShieldButton"
-                        AutomationProperties.Name="Adblock Shield"
-                        Background="Transparent"
-                        BorderThickness="0"
-                        Click="OnAdblockShieldClick"
-                        CornerRadius="7"
-                        ToolTipService.ToolTip="Wedged Shield (Ad &amp; Tracker Blocker)">
-                        <StackPanel Orientation="Horizontal" Spacing="4">
-                            <FontIcon
-                                x:Name="WideShieldIcon"
-                                FontSize="{StaticResource WedgedAddressPillSecurityGlyphSize}"
-                                Foreground="{ThemeResource WedgedShieldActiveBrush}"
-                                Glyph="&#xEA18;" />
-                            <TextBlock
-                                x:Name="WideShieldCountText"
-                                VerticalAlignment="Center"
-                                FontSize="11"
-                                FontWeight="SemiBold"
-                                Foreground="{ThemeResource WedgedSecondaryTextBrush}"
-                                Text="0" />
-                        </StackPanel>
-                    </Button>
-                </Grid>
-            </Border>
+            <Border x:Name="WideAddressSlot" Grid.Row="1" Height="38" />
 
             <!-- Isomorphic 3-Pane Workspace View (Pinned Grid + Vertical Tab Tree + Spaces Strip) -->
             <controls:WorkspaceTabTreeView x:Name="WideWorkspaceView" Grid.Row="2" />
@@ -755,250 +704,9 @@
                 IsHitTestVisible="False"
                 Visibility="Collapsed" />
 
-            <!-- Scrub Feedback Pill (Lightweight tab title cue during horizontal dual-viewport scrub) -->
-            <Border
-                x:Name="ScrubFeedbackPill"
-                Margin="24,0,24,78"
-                Padding="12,6"
-                HorizontalAlignment="Center"
-                VerticalAlignment="Bottom"
-                Background="{ThemeResource WedgedCapsuleAcrylicBrush}"
-                BorderBrush="{ThemeResource WedgedAddressPillStrokeBrush}"
-                BorderThickness="1"
-                CornerRadius="14"
-                IsHitTestVisible="False"
-                Opacity="0"
-                Visibility="Collapsed">
-                <TextBlock
-                    x:Name="ScrubFeedbackText"
-                    FontSize="12"
-                    FontWeight="SemiBold"
-                    Foreground="{ThemeResource WedgedPrimaryTextBrush}"
-                    Text="Switch Tab" />
-            </Border>
-
-            <!-- Unified Tri-State Address Bar (State 3: Narrow Floating Bottom Capsule) -->
-            <!-- Continuously hero-morphs (Translation, Scale, CornerRadius 26->10) into active tab row on pull-up -->
-            <Border
-                x:Name="FloatingCapsule"
-                ManipulationMode="None"
-                Height="52"
-                MaxWidth="520"
-                Margin="24,0,24,14"
-                HorizontalAlignment="Stretch"
-                VerticalAlignment="Bottom"
-                AutomationProperties.AutomationId="FloatingCapsule"
-                AutomationProperties.Name="Floating Navigation Capsule"
-                Background="{ThemeResource WedgedCapsuleAcrylicBrush}"
-                BorderBrush="{ThemeResource WedgedAddressPillStrokeBrush}"
-                BorderThickness="1"
-                CornerRadius="{StaticResource WedgedAddressPillCornerCapsule}"
-                Visibility="Collapsed">
-                <Grid>
-                    <!-- Resting Capsule Chrome Layer (Fades out smoothly during pull-up hero morph) -->
-                    <Grid x:Name="CapsuleChromeContent" Padding="8,0" ColumnSpacing="4">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-
-                        <!-- Capsule Adblock Shield Button -->
-                        <Button
-                            x:Name="CapsuleAdblockShieldButton"
-                            Grid.Column="0"
-                            AutomationProperties.Name="Adblock Shield"
-                            Click="OnAdblockShieldClick"
-                            Style="{StaticResource WedgedCapsuleIconButtonStyle}"
-                            ToolTipService.ToolTip="Wedged Shield">
-                            <FontIcon
-                                x:Name="CapsuleShieldIcon"
-                                FontSize="13"
-                                Foreground="{ThemeResource WedgedShieldActiveBrush}"
-                                Glyph="&#xEA18;" />
-                        </Button>
-
-                        <!-- Domain / Title Tap Trigger (Opens Omni-Bar; horizontal drag scrubs dual viewport; pull up hero-morphs) -->
-                        <Button
-                            x:Name="CapsuleOmniBarButton"
-                            Grid.Column="1"
-                            Padding="6,0"
-                            HorizontalAlignment="Stretch"
-                            VerticalAlignment="Stretch"
-                            HorizontalContentAlignment="Stretch"
-                            VerticalContentAlignment="Stretch"
-                            AutomationProperties.Name="Address and Command Bar"
-                            Background="Transparent"
-                            BorderThickness="0"
-                            Click="OnOpenOmniBarClick"
-                            CornerRadius="18">
-                            <Grid>
-                                <Border
-                                    Width="28"
-                                    Height="2.5"
-                                    Margin="0,4,0,0"
-                                    HorizontalAlignment="Center"
-                                    VerticalAlignment="Top"
-                                    Background="{ThemeResource WedgedTertiaryTextBrush}"
-                                    CornerRadius="1.25"
-                                    Opacity="0.45" />
-                                <StackPanel
-                                    Margin="0,4,0,0"
-                                    HorizontalAlignment="Center"
-                                    VerticalAlignment="Center"
-                                    Orientation="Horizontal"
-                                    Spacing="5">
-                                    <FontIcon
-                                        x:Name="CapsuleSecurityIcon"
-                                        VerticalAlignment="Center"
-                                        FontSize="{StaticResource WedgedAddressPillSecurityGlyphSize}"
-                                        Foreground="{ThemeResource WedgedSecondaryTextBrush}"
-                                        Glyph="&#xE72E;" />
-                                    <TextBlock
-                                        x:Name="CapsuleDomainText"
-                                        FontSize="{StaticResource WedgedAddressPillFontSize}"
-                                        FontWeight="Medium"
-                                        Foreground="{ThemeResource WedgedPrimaryTextBrush}"
-                                        Text="example.com"
-                                        TextTrimming="CharacterEllipsis" />
-                                </StackPanel>
-                            </Grid>
-                        </Button>
-
-                        <!-- Tab Count Badge (Triggers Hero Morph Open with 120Hz Spring Physics) -->
-                        <Button
-                            x:Name="CapsuleTabCountButton"
-                            Grid.Column="2"
-                            AutomationProperties.AutomationId="CapsuleTabCountButton"
-                            AutomationProperties.Name="Open Tabs Drawer"
-                            Click="OnCapsuleTabCountClick"
-                            Style="{StaticResource WedgedCapsuleIconButtonStyle}"
-                            ToolTipService.ToolTip="Tabs Overview (Pull Up)">
-                            <Border
-                                MinWidth="22"
-                                Height="22"
-                                Padding="5,0"
-                                BorderBrush="{ThemeResource WedgedPrimaryTextBrush}"
-                                BorderThickness="1.4"
-                                CornerRadius="6">
-                                <TextBlock
-                                    x:Name="CapsuleTabCountText"
-                                    HorizontalAlignment="Center"
-                                    VerticalAlignment="Center"
-                                    FontSize="11"
-                                    FontWeight="SemiBold"
-                                    Text="1" />
-                            </Border>
-                        </Button>
-
-                        <!-- Quick New Tab Button -->
-                        <Button
-                            x:Name="CapsuleNewTabButton"
-                            Grid.Column="3"
-                            AutomationProperties.Name="New Tab"
-                            Click="OnNewTabClick"
-                            Style="{StaticResource WedgedCapsuleIconButtonStyle}"
-                            ToolTipService.ToolTip="New Tab (Ctrl+T)">
-                            <FontIcon FontSize="13" Glyph="&#xE710;" />
-                        </Button>
-
-                        <!-- Compact Overflow Utility Menu -->
-                        <Button
-                            x:Name="CapsuleMenuButton"
-                            Grid.Column="4"
-                            AutomationProperties.AutomationId="CapsuleMenuButton"
-                            AutomationProperties.Name="Browser Tools Menu"
-                            Style="{StaticResource WedgedCapsuleIconButtonStyle}"
-                            ToolTipService.ToolTip="Tools">
-                            <Button.Flyout>
-                                <MenuFlyout Placement="TopEdgeAlignedRight">
-                                    <MenuFlyoutItem Click="OnBackClick" Text="Back">
-                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE72B;" /></MenuFlyoutItem.Icon>
-                                    </MenuFlyoutItem>
-                                    <MenuFlyoutItem Click="OnForwardClick" Text="Forward">
-                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE72A;" /></MenuFlyoutItem.Icon>
-                                    </MenuFlyoutItem>
-                                    <MenuFlyoutItem Click="OnReloadClick" Text="Reload">
-                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE72C;" /></MenuFlyoutItem.Icon>
-                                    </MenuFlyoutItem>
-                                    <MenuFlyoutSeparator />
-                                    <MenuFlyoutItem Click="OnExtensionsFromMenuClick" Text="Extensions">
-                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xEA86;" /></MenuFlyoutItem.Icon>
-                                    </MenuFlyoutItem>
-                                    <MenuFlyoutItem Click="OnToggleDevToolsClick" Text="Split DevTools (F12)">
-                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xEC7A;" /></MenuFlyoutItem.Icon>
-                                    </MenuFlyoutItem>
-                                    <MenuFlyoutItem Click="OnOpenLocalFolderClick" Text="Open Local Folder">
-                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8B7;" /></MenuFlyoutItem.Icon>
-                                    </MenuFlyoutItem>
-                                    <MenuFlyoutItem Click="OnInstallPwaClick" Text="Install Web App (PWA)">
-                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE896;" /></MenuFlyoutItem.Icon>
-                                    </MenuFlyoutItem>
-                                    <MenuFlyoutSeparator />
-                                    <MenuFlyoutItem Click="OnOpenSettingsClick" Text="Settings (Ctrl+,)">
-                                        <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE713;" /></MenuFlyoutItem.Icon>
-                                    </MenuFlyoutItem>
-                                </MenuFlyout>
-                            </Button.Flyout>
-                            <FontIcon FontSize="13" Glyph="&#xE712;" />
-                        </Button>
-                    </Grid>
-
-                    <!-- Morphed Active Tab Row Layer (Fades in seamlessly as capsule rises into active tab row) -->
-                    <Border
-                        x:Name="CapsuleMorphTabContent"
-                        Background="{ThemeResource WedgedActiveTabFillBrush}"
-                        BorderBrush="{ThemeResource WedgedAddressPillStrokeBrush}"
-                        BorderThickness="1"
-                        CornerRadius="10"
-                        IsHitTestVisible="False"
-                        Opacity="0">
-                        <Grid Padding="10,0,10,0" ColumnSpacing="8">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-
-                            <Border
-                                Grid.Column="0"
-                                Width="18"
-                                Height="18"
-                                VerticalAlignment="Center"
-                                Background="{ThemeResource WedgedCardFillBrush}"
-                                CornerRadius="5">
-                                <TextBlock
-                                    x:Name="CapsuleMorphMonogramText"
-                                    HorizontalAlignment="Center"
-                                    VerticalAlignment="Center"
-                                    FontSize="10"
-                                    FontWeight="SemiBold"
-                                    Foreground="{ThemeResource WedgedSecondaryTextBrush}"
-                                    Text="E" />
-                            </Border>
-
-                            <TextBlock
-                                x:Name="CapsuleMorphTitleText"
-                                Grid.Column="1"
-                                VerticalAlignment="Center"
-                                FontSize="13"
-                                FontWeight="Medium"
-                                Foreground="{ThemeResource WedgedPrimaryTextBrush}"
-                                Text="Example Domain"
-                                TextTrimming="CharacterEllipsis" />
-                        </Grid>
-                    </Border>
-                </Grid>
-            </Border>
         </Grid>
 
-        <!-- ================================================================== -->
-        <!-- FLOATING OMNI-BAR COMMAND & SUGGESTION PALETTE (Spans Full Shell)   -->
-        <!-- ================================================================== -->
-        <controls:OmniBarOverlay
-            x:Name="OmniBarOverlayControl"
-            Grid.ColumnSpan="2" />
+        <controls:UnifiedAddressBar x:Name="AddressBar" Grid.ColumnSpan="2" />
 
         <!-- ================================================================== -->
         <!-- AUTO-REVEALING FRAMELESS TOP-RIGHT WINDOW CONTROLS PILL             -->

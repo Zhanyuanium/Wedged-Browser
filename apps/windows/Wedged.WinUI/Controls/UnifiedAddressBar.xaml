@@ -1,0 +1,168 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<UserControl
+    x:Class="Wedged.WinUI.Controls.UnifiedAddressBar"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Wedged.WinUI.Controls">
+    <Grid>
+        <Border x:Name="ScrimBackdrop" Background="{ThemeResource WedgedScrimBrush}"
+                Visibility="Collapsed" PointerPressed="OnScrimPointerPressed" />
+        <Canvas>
+            <Border x:Name="Results" Visibility="Collapsed"
+                    Background="{ThemeResource WedgedOverlayAcrylicBrush}" CornerRadius="14"
+                    BorderBrush="{ThemeResource WedgedAddressPillStrokeBrush}" BorderThickness="1">
+                <!-- Ranked Suggestions List -->
+                <ListView
+                    x:Name="SuggestionsList"
+                    MaxHeight="340"
+                    Padding="6,6"
+                    IsItemClickEnabled="True"
+                    ItemClick="OnSuggestionItemClick"
+                    ItemContainerStyle="{StaticResource WedgedSubtleListViewItemStyle}"
+                    SelectionMode="Single">
+                    <ListView.ItemTemplate>
+                        <DataTemplate x:DataType="controls:OmniBarDisplayItem">
+                            <Grid Padding="10,8" ColumnSpacing="10">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="Auto" />
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+
+                                <Border
+                                    Grid.Column="0"
+                                    Width="28"
+                                    Height="28"
+                                    VerticalAlignment="Center"
+                                    Background="{ThemeResource WedgedCardFillBrush}"
+                                    CornerRadius="7">
+                                    <FontIcon
+                                        FontSize="13"
+                                        Foreground="{ThemeResource WedgedSecondaryTextBrush}"
+                                        Glyph="{x:Bind Glyph}" />
+                                </Border>
+
+                                <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                                    <TextBlock
+                                        FontSize="13"
+                                        FontWeight="Medium"
+                                        Foreground="{ThemeResource WedgedPrimaryTextBrush}"
+                                        Text="{x:Bind Title}"
+                                        TextTrimming="CharacterEllipsis" />
+                                    <TextBlock
+                                        FontSize="11"
+                                        Foreground="{ThemeResource WedgedTertiaryTextBrush}"
+                                        Text="{x:Bind Subtitle}"
+                                        TextTrimming="CharacterEllipsis" />
+                                </StackPanel>
+
+                                <Border
+                                    Grid.Column="2"
+                                    Padding="7,2"
+                                    VerticalAlignment="Center"
+                                    Background="{ThemeResource WedgedCardFillBrush}"
+                                    CornerRadius="5">
+                                    <TextBlock
+                                        FontSize="10"
+                                        FontWeight="SemiBold"
+                                        Foreground="{ThemeResource WedgedSecondaryTextBrush}"
+                                        Text="{x:Bind KindBadge}" />
+                                </Border>
+                            </Grid>
+                        </DataTemplate>
+                    </ListView.ItemTemplate>
+                </ListView>
+            </Border>
+
+            <!-- Stay under the cursor during a flight, even when the outgoing pill leaves the window. -->
+            <Canvas x:Name="GestureRegion">
+                <Canvas x:Name="CapsulePagingTrack">
+                    <Border x:Name="PrevCapsule" Height="52" CornerRadius="26" Visibility="Collapsed"
+                            Background="{ThemeResource WedgedCapsuleAcrylicBrush}" IsHitTestVisible="False"
+                            BorderBrush="{ThemeResource WedgedAddressPillStrokeBrush}" BorderThickness="1"
+                            AutomationProperties.AccessibilityView="Raw">
+                        <controls:CapsuleFace x:Name="PrevFace" />
+                    </Border>
+                    <Border x:Name="NextCapsule" Height="52" CornerRadius="26" Visibility="Collapsed"
+                            Background="{ThemeResource WedgedCapsuleAcrylicBrush}" IsHitTestVisible="False"
+                            BorderBrush="{ThemeResource WedgedAddressPillStrokeBrush}" BorderThickness="1"
+                            AutomationProperties.AccessibilityView="Raw">
+                        <controls:CapsuleFace x:Name="NextFace" />
+                    </Border>
+                    <Border x:Name="CurrentCapsule" ManipulationMode="None"
+                            Background="{ThemeResource WedgedCapsuleAcrylicBrush}"
+                            BorderBrush="{ThemeResource WedgedAddressPillStrokeBrush}" BorderThickness="1">
+                        <Grid>
+                            <controls:CapsuleFace x:Name="Face" />
+                            <Grid x:Name="Editor" Padding="8,0" Visibility="Collapsed">
+                                <Grid.ColumnDefinitions>
+                                    <ColumnDefinition Width="*" />
+                                    <ColumnDefinition Width="Auto" />
+                                </Grid.ColumnDefinitions>
+                                <TextBox
+                                    x:Name="OmniBarInput"
+                                    Grid.Column="0"
+                                    VerticalAlignment="Center"
+                                    AutomationProperties.AutomationId="OmniBarInput"
+                                    AutomationProperties.Name="Search or enter web address"
+                                    Background="Transparent"
+                                    BorderThickness="0"
+                                    FontSize="14"
+                                    FontWeight="Medium"
+                                    PlaceholderText="Search or enter address, tab, or command..."
+                                    PreviewKeyDown="OnInputPreviewKeyDown"
+                                    TextChanged="OnInputTextChanged" />
+
+                                <Button Grid.Column="1" Padding="8,3" CornerRadius="8" Content="Esc"
+                                        AutomationProperties.Name="Dismiss address bar" Click="OnDismissClick" />
+                            </Grid>
+                            <!-- Morphed Active Tab Row Layer (Fades in seamlessly as capsule rises into active tab row) -->
+                            <Border
+                                x:Name="CapsuleMorphTabContent"
+                                Background="{ThemeResource WedgedActiveTabFillBrush}"
+                                BorderBrush="{ThemeResource WedgedAddressPillStrokeBrush}"
+                                BorderThickness="1"
+                                CornerRadius="10"
+                                IsHitTestVisible="False"
+                                Opacity="0">
+                                <Grid Padding="10,0,10,0" ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <Border
+                                        Grid.Column="0"
+                                        Width="18"
+                                        Height="18"
+                                        VerticalAlignment="Center"
+                                        Background="{ThemeResource WedgedCardFillBrush}"
+                                        CornerRadius="5">
+                                        <TextBlock
+                                            x:Name="CapsuleMorphMonogramText"
+                                            HorizontalAlignment="Center"
+                                            VerticalAlignment="Center"
+                                            FontSize="10"
+                                            FontWeight="SemiBold"
+                                            Foreground="{ThemeResource WedgedSecondaryTextBrush}"
+                                            Text="E" />
+                                    </Border>
+
+                                    <TextBlock
+                                        x:Name="CapsuleMorphTitleText"
+                                        Grid.Column="1"
+                                        VerticalAlignment="Center"
+                                        FontSize="13"
+                                        FontWeight="Medium"
+                                        Foreground="{ThemeResource WedgedPrimaryTextBrush}"
+                                        Text="Example Domain"
+                                        TextTrimming="CharacterEllipsis" />
+                                </Grid>
+                            </Border>
+                        </Grid>
+                    </Border>
+                </Canvas>
+            </Canvas>
+        </Canvas>
+    </Grid>
+</UserControl>

@@ -27,8 +27,6 @@ public sealed partial class MainPage : Page
     private const double SidebarWidthDip = 264.0;
 
     private readonly ResponsiveMotionController _motion = new();
-    private readonly AddressBarMorphAnchor _addressBarMorphAnchor = new();
-    private HardwareRoundedClipHandle? _capsuleClip;
 
     private Window? _hostWindow;
     private BrowserViewModel _currentViewModel;
@@ -42,7 +40,6 @@ public sealed partial class MainPage : Page
     private TabNodeSnapshot? _scrubPrev;
     private TabNodeSnapshot? _scrubNext;
     private string? _scrubSourceId;
-    private int _scrubHintDirection;
 
     private double _lastPreviewScrollOffset;
     private string? _pendingLocalHtmlPath;
@@ -70,17 +67,19 @@ public sealed partial class MainPage : Page
         NarrowTabDrawer.IsomorphicWorkspaceView.SetNewTabAutomationId("DrawerNewTabButton");
         WideWorkspaceView.LayoutGeometryChanged += ScheduleNonClientRegionUpdate;
 
-        OmniBarOverlayControl.SetQueryProvider(q => CoreService.QueryOmniBar(q, 10));
-        OmniBarOverlayControl.BindMorphAnchor(_addressBarMorphAnchor, ShellRootGrid);
-        OmniBarOverlayControl.SuggestionCommitted += OnOmniBarSuggestionCommitted;
-        OmniBarOverlayControl.RawInputCommitted += OnOmniBarRawInputCommitted;
-        OmniBarOverlayControl.Dismissed += ScheduleNonClientRegionUpdate;
+        AddressBar.Chrome.AddressButton.Click += OnOpenOmniBarClick;
+        AddressBar.Chrome.ShieldButton.Click += OnAdblockShieldClick;
+        AddressBar.Chrome.NewTabButton.Click += OnNewTabClick;
+        AddressBar.Chrome.TabsButton.Click += OnCapsuleTabCountClick;
+        AddressBar.Chrome.MenuButton.Flyout = (MenuFlyout)Resources["CapsuleTools"];
+        AddressBar.SuggestionCommitted += OnOmniBarSuggestionCommitted;
+        AddressBar.RawInputCommitted += OnOmniBarRawInputCommitted;
+        AddressBar.Dismissed += ScheduleNonClientRegionUpdate;
 
         NarrowTabDrawer.CloseRequested += () => _motion.SetDrawerOpen(false);
 
         _motion.TabScrubStarted += OnTabScrubStarted;
         _motion.TabScrubSettled += OnTabScrubSettled;
-        _motion.TabScrubPreviewChanged += OnTabScrubPreviewChanged;
         _motion.SpaceSwipeCommitted += OnSpaceSwipeCommitted;
 
         Loaded += OnPageLoaded;
@@ -108,18 +107,10 @@ public sealed partial class MainPage : Page
             XamlRoot.Changed += OnXamlRootChanged;
         }
 
-        // Hardware DWM rounded clip for floating bottom glass capsule (dynamically morphed 26dip -> 10dip)
-        _capsuleClip?.Dispose();
-        _capsuleClip = ResponsiveMotionController.ApplyHardwareRoundedClip(FloatingCapsule, 26f);
-
-        // Attach 120Hz interactive spring motion engine (Dual-viewport parallax + continuous Hero Morph)
+        AddressBar.Attach(_hostWindow, q => CoreService.QueryOmniBar(q, 10));
         _motion.AttachNarrowCapsuleAndDrawer(
-            MainStageGrid,
-            FloatingCapsule,
-            _capsuleClip,
-            CapsuleChromeContent,
-            CapsuleMorphTabContent,
-            ScrubFeedbackPill,
+            ShellRootGrid,
+            AddressBar,
             ParallaxStage,
             NarrowTabDrawer,
             NarrowTabDrawer.HandleRegion,
@@ -152,6 +143,8 @@ public sealed partial class MainPage : Page
 
         if (PlatformServices is not null)
         {
+            if (PlatformServices.WebViewHost is Services.WebView2HostService host)
+                host.AddressFocusRequested -= FocusAddressBar;
             PlatformServices.WebViewHost.ActiveViewportScrollChanged -= OnActiveViewportScrollChanged;
             PlatformServices.WebViewHost.LocalResourcePermissionSuggested -= OnLocalResourcePermissionSuggested;
             PlatformServices.WebViewHost.NewTabRequested -= OnWebViewNewTabRequested;
@@ -159,8 +152,6 @@ public sealed partial class MainPage : Page
             PlatformServices.DevTools.OpenStateChanged -= OnDevToolsServiceOpenStateChanged;
         }
 
-        _capsuleClip?.Dispose();
-        _capsuleClip = null;
         _motion.Dispose();
     }
 
@@ -174,6 +165,8 @@ public sealed partial class MainPage : Page
         _platformInitialized = true;
         var webViewHost = PlatformServices.WebViewHost;
 
+        if (webViewHost is Services.WebView2HostService host)
+            host.AddressFocusRequested += FocusAddressBar;
         webViewHost.ActiveViewportScrollChanged += OnActiveViewportScrollChanged;
         webViewHost.LocalResourcePermissionSuggested += OnLocalResourcePermissionSuggested;
         webViewHost.NewTabRequested += OnWebViewNewTabRequested;
@@ -312,8 +305,6 @@ public sealed partial class MainPage : Page
             ViewportFrameBorder.BorderThickness = new Thickness(0);
             PlatformServices?.WebViewHost.SetViewportCornerRadius(0f);
 
-            FloatingCapsule.Visibility = Visibility.Visible;
-            ScrubFeedbackPill.Visibility = Visibility.Visible;
             NarrowTabDrawer.Visibility = Visibility.Visible;
 
             WindowCaptionOverlayControl.UpdateSidebarClearance(0);
@@ -321,8 +312,6 @@ public sealed partial class MainPage : Page
         else
         {
             // Wide Mode (>= 760dip): 100% Frameless Zen/Arc left sidebar + top-flush pure web viewport
-            FloatingCapsule.Visibility = Visibility.Collapsed;
-            ScrubFeedbackPill.Visibility = Visibility.Collapsed;
             NarrowTabDrawer.Visibility = Visibility.Collapsed;
 
             if (_isSidebarCollapsed)
@@ -350,7 +339,8 @@ public sealed partial class MainPage : Page
 
         SyncAutomationIdsForLayout();
         ApplyDevToolsLayout();
-        CaptureTriStateAddressAnchors();
+        AddressBar.UpdateLayoutMode(_isNarrowMode, _isSidebarCollapsed,
+            _isSidebarCollapsed ? CollapsedOmniBarButton : WideAddressSlot);
         ScheduleNonClientRegionUpdate();
     }
 
@@ -369,7 +359,7 @@ public sealed partial class MainPage : Page
         {
             _nonClientUpdatePending = false;
             UpdateNonClientDragRegions();
-            CaptureTriStateAddressAnchors();
+            AddressBar.Retarget();
         });
     }
 
@@ -393,7 +383,7 @@ public sealed partial class MainPage : Page
         var shouldEnableSidebarDrag =
             !_isNarrowMode &&
             !_isSidebarCollapsed &&
-            !OmniBarOverlayControl.IsOpen &&
+            !AddressBar.IsOpen &&
             !_settingsDialogOpen &&
             WideSidebarHost.Visibility == Visibility.Visible &&
             WideSidebarHost.ActualWidth > 1 &&
@@ -431,7 +421,7 @@ public sealed partial class MainPage : Page
             ForwardButton,
             ReloadButton,
             WideSidebarCollapseButton,
-            WideOmniBarBorder,
+            WideAddressSlot,
             UtilityFooterBorder,
         };
         var scrollClippedInteractive = new List<FrameworkElement>(4);
@@ -545,37 +535,6 @@ public sealed partial class MainPage : Page
         return true;
     }
 
-    private void CaptureTriStateAddressAnchors()
-    {
-        if (_isNarrowMode)
-        {
-            _addressBarMorphAnchor.CaptureAnchor(
-                AddressBarVisualState.NarrowCapsule,
-                FloatingCapsule,
-                ShellRootGrid,
-                cornerRadiusDip: 26f,
-                markAsActiveSource: true);
-        }
-        else if (!_isSidebarCollapsed)
-        {
-            _addressBarMorphAnchor.CaptureAnchor(
-                AddressBarVisualState.WideSidebar,
-                WideOmniBarBorder,
-                ShellRootGrid,
-                cornerRadiusDip: 10f,
-                markAsActiveSource: true);
-        }
-
-        if (OmniBarOverlayControl.IsOpen)
-        {
-            _addressBarMorphAnchor.CaptureAnchor(
-                AddressBarVisualState.FloatingOmniBar,
-                OmniBarOverlayControl.AddressPillAnchorElement,
-                ShellRootGrid,
-                cornerRadiusDip: 14f);
-        }
-    }
-
     /// <summary>
     /// Computes the exact resting geometry (at drawerProgress = 1.0) of the active tab row
     /// inside NarrowTabDrawer relative to MainStageGrid, immune to live drawer transform offsets.
@@ -610,51 +569,11 @@ public sealed partial class MainPage : Page
 
     private void SyncAutomationIdsForLayout()
     {
-        if (_isNarrowMode)
-        {
-            AutomationProperties.SetAutomationId(WideOmniBarButton, "WideOmniBarTriggerHidden");
-            AutomationProperties.SetAutomationId(CollapsedOmniBarButton, "CollapsedOmniBarTriggerHidden");
-            AutomationProperties.SetAutomationId(CapsuleOmniBarButton, "OmniBarTrigger");
-
-            AutomationProperties.SetAutomationId(WideAdblockShieldButton, "WideAdblockShieldHidden");
-            AutomationProperties.SetAutomationId(CapsuleAdblockShieldButton, "AdblockShieldButton");
-
-            WideWorkspaceView.SetNewTabAutomationId("WideNewTabButtonHidden");
-            AutomationProperties.SetAutomationId(CapsuleNewTabButton, "NewTabButton");
-
-            AutomationProperties.SetAutomationId(WideSidebarCollapseButton, "SidebarToggleButton");
-            AutomationProperties.SetAutomationId(FloatingSidebarExpandButton, "FloatingSidebarExpandHidden");
-        }
-        else if (_isSidebarCollapsed)
-        {
-            AutomationProperties.SetAutomationId(WideOmniBarButton, "WideOmniBarTriggerHidden");
-            AutomationProperties.SetAutomationId(CapsuleOmniBarButton, "CapsuleOmniBarTriggerHidden");
-            AutomationProperties.SetAutomationId(CollapsedOmniBarButton, "OmniBarTrigger");
-
-            AutomationProperties.SetAutomationId(WideSidebarCollapseButton, "WideSidebarCollapseHidden");
-            AutomationProperties.SetAutomationId(FloatingSidebarExpandButton, "SidebarToggleButton");
-
-            AutomationProperties.SetAutomationId(WideAdblockShieldButton, "AdblockShieldButton");
-            AutomationProperties.SetAutomationId(CapsuleAdblockShieldButton, "CapsuleAdblockShieldHidden");
-
-            WideWorkspaceView.SetNewTabAutomationId("NewTabButton");
-            AutomationProperties.SetAutomationId(CapsuleNewTabButton, "CapsuleNewTabButtonHidden");
-        }
-        else
-        {
-            AutomationProperties.SetAutomationId(WideOmniBarButton, "OmniBarTrigger");
-            AutomationProperties.SetAutomationId(CollapsedOmniBarButton, "CollapsedOmniBarTriggerHidden");
-            AutomationProperties.SetAutomationId(CapsuleOmniBarButton, "CapsuleOmniBarTriggerHidden");
-
-            AutomationProperties.SetAutomationId(WideSidebarCollapseButton, "SidebarToggleButton");
-            AutomationProperties.SetAutomationId(FloatingSidebarExpandButton, "FloatingSidebarExpandHidden");
-
-            AutomationProperties.SetAutomationId(WideAdblockShieldButton, "AdblockShieldButton");
-            AutomationProperties.SetAutomationId(CapsuleAdblockShieldButton, "CapsuleAdblockShieldHidden");
-
-            WideWorkspaceView.SetNewTabAutomationId("NewTabButton");
-            AutomationProperties.SetAutomationId(CapsuleNewTabButton, "CapsuleNewTabButtonHidden");
-        }
+        var compact = !_isNarrowMode && _isSidebarCollapsed;
+        AutomationProperties.SetAutomationId(CollapsedOmniBarButton, compact ? "OmniBarTrigger" : "");
+        AutomationProperties.SetAutomationId(WideSidebarCollapseButton, compact ? "" : "SidebarToggleButton");
+        AutomationProperties.SetAutomationId(FloatingSidebarExpandButton, compact ? "SidebarToggleButton" : "");
+        WideWorkspaceView.SetNewTabAutomationId(_isNarrowMode ? "" : "NewTabButton");
     }
 
     private void OnCoreStateChanged(BrowserViewModel vm)
@@ -678,6 +597,7 @@ public sealed partial class MainPage : Page
             activeTab.Title.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase) &&
             activeTab.Title.EndsWith("/probe.html", StringComparison.OrdinalIgnoreCase)) return;
 
+        if (_currentViewModel.ActiveTabId != vm.ActiveTabId) _motion.ResetScrollShrinkWithSpring();
         _currentViewModel = vm;
 
         // Bind BOTH Wide Sidebar and Narrow Drawer from the exact same immutable ViewModel
@@ -686,42 +606,11 @@ public sealed partial class MainPage : Page
 
         var activeSpace = vm.Spaces.FirstOrDefault(s => s.Id == vm.ActiveSpaceId) ?? vm.Spaces.FirstOrDefault();
 
-        var hostLabel = WedgedUiHelpers.ExtractDisplayHost(activeTab?.Url);
-        WideOmniBarText.Text = hostLabel;
-        CapsuleDomainText.Text = hostLabel;
-
-        // Sync morphed capsule active-row preview so Hero Morph matches the real active row identically
-        var activeTitle = string.IsNullOrWhiteSpace(activeTab?.Title) ? hostLabel : activeTab!.Title;
-        CapsuleMorphTitleText.Text = activeTitle;
-        CapsuleMorphMonogramText.Text = WedgedUiHelpers.ExtractMonogram(activeTab?.Title, activeTab?.Url);
-        var accent = WedgedUiHelpers.ParseHexColor(activeSpace?.AccentHex, Color.FromArgb(255, 76, 194, 255));
-        CapsuleMorphTabContent.Background = new SolidColorBrush(WedgedUiHelpers.WithAlpha(accent, 42));
-        CapsuleMorphTabContent.BorderBrush = new SolidColorBrush(WedgedUiHelpers.WithAlpha(accent, 210));
-
-        var isLocal = activeTab?.IsLocalProject == true;
-        var isSecure = WedgedUiHelpers.IsSecureUrl(activeTab?.Url);
-        var securityGlyph = isLocal ? "\uE8B7" : (isSecure ? "\uE72E" : "\uE774");
-        WideSecurityIcon.Glyph = securityGlyph;
-        CapsuleSecurityIcon.Glyph = securityGlyph;
+        AddressBar.Bind(activeTab, activeSpace, vm.Adblock);
 
         BackButton.IsEnabled = activeTab?.CanGoBack == true;
         ForwardButton.IsEnabled = activeTab?.CanGoForward == true;
         ReloadButtonIcon.Glyph = activeTab?.IsLoading == true ? "\uE711" : "\uE72C";
-
-        var shieldActive = vm.Adblock.Enabled && !vm.Adblock.CurrentSiteAllowlisted;
-        var shieldBrushKey = shieldActive ? "WedgedShieldActiveBrush" : "WedgedShieldMutedBrush";
-        if (Application.Current.Resources.TryGetValue(shieldBrushKey, out var brushObj) && brushObj is Brush shieldBrush)
-        {
-            WideShieldIcon.Foreground = shieldBrush;
-            CapsuleShieldIcon.Foreground = shieldBrush;
-        }
-        var blockedCount = activeTab?.BlockedCount ?? 0;
-        WideShieldCountText.Text = blockedCount > 0 ? blockedCount.ToString() : vm.Adblock.TotalBlockedCount.ToString();
-
-        var totalTabs = activeSpace is not null
-            ? activeSpace.PinnedTabs.Count + activeSpace.TreeTabs.Count
-            : 0;
-        CapsuleTabCountText.Text = totalTabs.ToString();
 
         // Update graceful preview canvas & preview DevTools readout
         PreviewSpaceText.Text = activeSpace?.Name ?? "Wedged";
@@ -886,7 +775,7 @@ public sealed partial class MainPage : Page
         _scrubPrev = prevTab;
         _scrubNext = nextTab;
         _scrubSourceId = currentTab?.Id;
-        _scrubHintDirection = 0;
+        AddressBar.PreparePaging(prevTab, nextTab, tabs.Count, _currentViewModel.Adblock);
         ParallaxStage.BeginScrub(prevTab, currentTab, nextTab, accent, PlatformServices?.WebViewHost);
     }
 
@@ -912,34 +801,6 @@ public sealed partial class MainPage : Page
         {
             if (session == ParallaxStage.Session && IsLoaded)
                 ParallaxStage.CancelImmediate();
-        }
-    }
-
-    private void OnTabScrubPreviewChanged(float normalizedProgress)
-    {
-        if (Math.Abs(normalizedProgress) < 0.06f)
-        {
-            return;
-        }
-
-        var direction = Math.Sign(normalizedProgress);
-        if (_scrubHintDirection == direction) return;
-        _scrubHintDirection = direction;
-        if (_scrubPrev == null && _scrubNext == null)
-        {
-            ScrubFeedbackText.Text = "Single Tab";
-            return;
-        }
-
-        var target = direction < 0 ? _scrubNext : _scrubPrev;
-        if (target == null)
-        {
-            ScrubFeedbackText.Text = normalizedProgress < 0 ? "End of Space" : "First Tab";
-        }
-        else
-        {
-            var arrow = normalizedProgress < 0 ? "→ " : "← ";
-            ScrubFeedbackText.Text = $"{arrow}{target.Title}";
         }
     }
 
@@ -1005,7 +866,7 @@ public sealed partial class MainPage : Page
 
         if (_isNarrowMode && Math.Abs(deltaY) > 0.1)
         {
-            _motion.OnViewportScrolled(deltaY, currentOffset);
+            _motion.OnViewportScrolled(PreviewCanvasScroll.ScrollableHeight < 160 ? 0 : deltaY, currentOffset);
         }
     }
 
@@ -1222,14 +1083,13 @@ public sealed partial class MainPage : Page
     // =========================================================================
     // Button & Keyboard Handlers
     // =========================================================================
-    private void OnOpenOmniBarClick(object sender, RoutedEventArgs e)
+    private void OnOpenOmniBarClick(object sender, RoutedEventArgs e) => FocusAddressBar();
+
+    private void FocusAddressBar()
     {
-        CaptureTriStateAddressAnchors();
-        var activeTab = FindActiveTab(_currentViewModel);
-        var isLocal = activeTab?.IsLocalProject == true;
-        var isSecure = WedgedUiHelpers.IsSecureUrl(activeTab?.Url);
-        var glyph = isLocal ? "\uE8B7" : (isSecure ? "\uE72E" : "\uE721");
-        OmniBarOverlayControl.Open(activeTab?.Url, glyph);
+        if (_settingsDialogOpen) return;
+        _motion.PrepareForEditing();
+        AddressBar.Open(FindActiveTab(_currentViewModel)?.Url);
         ScheduleNonClientRegionUpdate();
     }
 
@@ -1357,7 +1217,7 @@ public sealed partial class MainPage : Page
 
     private void OnExtensionsFromMenuClick(object sender, RoutedEventArgs e)
     {
-        ShowExtensionsFlyoutAt(FloatingCapsule);
+        ShowExtensionsFlyoutAt(AddressBar.Surface);
     }
 
     private void ShowExtensionsFlyoutAt(FrameworkElement anchor)
@@ -1481,7 +1341,7 @@ public sealed partial class MainPage : Page
             return;
         }
 
-        OmniBarOverlayControl.Close();
+        AddressBar.Close();
         _settingsDialogOpen = true;
         UpdateNonClientDragRegions();
         try
@@ -1512,7 +1372,7 @@ public sealed partial class MainPage : Page
 
     private void OnFocusOmniBarAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
-        OnOpenOmniBarClick(this, new RoutedEventArgs());
+        FocusAddressBar();
         args.Handled = true;
     }
 
@@ -1569,9 +1429,9 @@ public sealed partial class MainPage : Page
 
     private void OnEscapeAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
-        if (OmniBarOverlayControl.IsOpen)
+        if (AddressBar.IsOpen)
         {
-            OmniBarOverlayControl.Close();
+            AddressBar.Close();
             args.Handled = true;
         }
         else if (_motion.IsDrawerOpen)

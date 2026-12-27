@@ -8,6 +8,8 @@ namespace Wedged.WinUI.Services;
 
 internal sealed partial class WebView2HostService
 {
+    internal event Action? AddressFocusRequested;
+
     internal static bool IsLocal(Uri uri) => uri.Host.EndsWith(".local.wedged.invalid", StringComparison.OrdinalIgnoreCase);
 
     private static bool IsWebPage(string url) =>
@@ -121,7 +123,7 @@ internal sealed partial class WebView2HostService
             catch (Exception ex) { Debug.WriteLine(ex); }
         };
         page.WebMessageReceived += (_, args) => Receive(tab, args, token);
-        await page.AddScriptToExecuteOnDocumentCreatedAsync(PageScript(token));
+        await page.AddScriptToExecuteOnDocumentCreatedAsync(PageScript(token, enableAddressShortcut: true));
     }
 
     private void Receive(Tab tab, CoreWebView2WebMessageReceivedEventArgs args, string token)
@@ -138,11 +140,24 @@ internal sealed partial class WebView2HostService
         if (data.ValueKind != JsonValueKind.Object || !data.TryGetProperty("wedged", out var key) ||
             key.ValueKind != JsonValueKind.String || !key.ValueEquals(token) ||
             !data.TryGetProperty("event", out var kind) || kind.ValueKind != JsonValueKind.String) return;
-        if (kind.ValueEquals("scroll") && data.TryGetProperty("y", out var y) && y.ValueKind == JsonValueKind.Number && y.TryGetDouble(out var top) && double.IsFinite(top))
+        if (kind.ValueEquals("address") && _active == tab && _foreground)
         {
+            AddressFocusRequested?.Invoke();
+            return;
+        }
+        if (kind.ValueEquals("scroll") && data.TryGetProperty("range", out var range) &&
+            range.ValueKind == JsonValueKind.Array && range.GetArrayLength() == 2 &&
+            range[0].ValueKind == JsonValueKind.Number && range[0].TryGetDouble(out var y) && double.IsFinite(y) &&
+            range[1].ValueKind == JsonValueKind.Number && range[1].TryGetDouble(out var max) && double.IsFinite(max) && max >= 0)
+        {
+            var top = Math.Clamp(y, 0, max);
             var delta = top - tab.Scroll;
             tab.Scroll = top;
-            if (_active == tab && delta != 0) ActiveViewportScrollChanged?.Invoke(delta, top);
+            // Preserve the (delta, offset) contract. Zero travel resets the follower
+            // on short documents, even if resize alone changed the scroll range.
+            if (_active == tab && (delta != 0 || top == 0 || max < 160))
+                ActiveViewportScrollChanged?.Invoke(max < 160 ? 0 : delta, top);
+            return;
         }
         if (kind.ValueEquals("missing") && data.TryGetProperty("url", out var missing) &&
             missing.ValueKind == JsonValueKind.String && Uri.TryCreate(missing.GetString(), UriKind.Absolute, out var url)
@@ -158,18 +173,39 @@ internal sealed partial class WebView2HostService
             Toast?.Invoke(title.GetString()!, body.GetString()!, origin.Host);
     }
 
-    internal static string PageScript(string token) => $$"""
+    internal static string PageScript(string token, bool enableAddressShortcut = false) => $$"""
         (() => {
           if (self !== top || !window.chrome?.webview) return;
           const post = chrome.webview.postMessage.bind(chrome.webview);
           const send = message => post({wedged:"{{token}}", ...message});
-          const reconcile = () => send({event:'scroll', y:scrollY});
+          // The WinUI WebView2 bridge can own keyboard focus outside the XAML accelerator route.
+          if ({{(enableAddressShortcut ? "true" : "false")}}) addEventListener('keydown', e => {
+            if (!e.isTrusted || !e.ctrlKey || e.shiftKey || e.altKey || e.metaKey ||
+                (e.code !== 'KeyL' && e.key?.toLowerCase() !== 'l')) return;
+            e.preventDefault();
+            e.stopImmediatePropagation();
+            if (!e.repeat) send({event:'address'});
+          }, true);
+          let lastY, lastMax;
+          const reconcile = () => {
+            const root = document.scrollingElement;
+            if (!root) return;
+            const max = Math.max(0, root.scrollHeight - root.clientHeight);
+            const y = Math.min(max, Math.max(0, scrollY));
+            if (y === lastY && max === lastMax) return;
+            lastY = y;
+            lastMax = max;
+            send({event:'scroll', range:[y, max]});
+          };
           let frame = 0;
           const schedule = () => {
             if (!frame) frame = requestAnimationFrame(() => { frame = 0; reconcile(); });
           };
-          for (const event of ['pageshow','scroll','wheel','touchmove','touchend'])
+          for (const event of ['pageshow','scroll','resize'])
             addEventListener(event, schedule, {passive:true});
+          addEventListener('DOMContentLoaded', () => {
+            if (document.body) new ResizeObserver(schedule).observe(document.body);
+          }, {once:true});
           addEventListener('error', e => {
             const url = e.target?.src || e.target?.href;
             if (url && (url.startsWith('file:') || location.hostname.endsWith('.local.wedged.invalid')))
