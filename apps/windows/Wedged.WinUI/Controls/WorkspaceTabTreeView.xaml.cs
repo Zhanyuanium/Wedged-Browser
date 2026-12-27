@@ -32,6 +32,9 @@ public sealed partial class WorkspaceTabTreeView : UserControl
 
     private float _paneWidth = 244f;
     private int _spaceCount;
+    private string? _activeSpaceId;
+    private BrowserViewModel? _deferredUpdate;
+    internal bool IsPaging { get; set; }
 
     public event Action<string>? TabActivated;
     public event Action<string>? TabClosed;
@@ -47,9 +50,24 @@ public sealed partial class WorkspaceTabTreeView : UserControl
     /// </summary>
     public UIElement TabListSwipeRegion => CurrentSpacePane.TabListSwipeAreaElement;
     public UIElement SpacesStripSwipeRegion => SpacesSwitcherBorder;
-    public UIElement PagingTrackElement => SpacePagingTrack;
 
-    public float PagingStrideDip => Math.Max(_paneWidth, 180f) + InterPaneGapDip;
+    // The compositor may still present the last translated frame during the
+    // synchronous SwitchSpace notification. Caption holes must never follow it.
+    internal Point GetStationaryOrigin(FrameworkElement element, UIElement relativeTo)
+    {
+        if (element == TabListSwipeRegion || element == CurrentSpacePane.ScrollClipElement)
+        {
+            var local = element.TransformToVisual(CurrentSpacePane).TransformPoint(default);
+            return SpacePagingClipHost.TransformToVisual(relativeTo).TransformPoint(local);
+        }
+        return element.TransformToVisual(relativeTo).TransformPoint(default);
+    }
+
+    private float _offsetX;
+    internal float PagingOffset => _offsetX;
+    internal event Action? PagingReset;
+
+    public float PagingStrideDip => _paneWidth + InterPaneGapDip;
     public bool CanPageSpaces => _spaceCount >= 2;
 
     public WorkspaceTabTreeView()
@@ -98,6 +116,7 @@ public sealed partial class WorkspaceTabTreeView : UserControl
         {
             _paneWidth = (float)e.NewSize.Width;
             PositionAdjacentPanes();
+            ResetPagingTrackOffset();
             LayoutGeometryChanged?.Invoke();
         }
     }
@@ -125,14 +144,33 @@ public sealed partial class WorkspaceTabTreeView : UserControl
     /// Instantly re-centers the 3-pane paging track to X=0 right after BindViewModel swaps the Spaces,
     /// eliminating any visual jump or flicker.
     /// </summary>
-    public void ResetPagingTrackImmediate()
+    public void ResetPagingTrackOffset()
+    {
+        if (_deferredUpdate is { } latest)
+        {
+            BindViewModel(latest);
+            return;
+        }
+        ClearPagingOffset();
+    }
+
+    private void ClearPagingOffset()
     {
         EnsurePagingVisuals();
-        if (_trackVisual is not null)
+        PagingReset?.Invoke();
+        IsPaging = false;
+        _trackVisual!.Properties.StopAnimation("Translation");
+        if (SpacePagingTrack.RenderTransform is Microsoft.UI.Xaml.Media.TranslateTransform transform)
         {
-            _trackVisual.StopAnimation("Translation");
-            _trackVisual.Properties.InsertVector3("Translation", Vector3.Zero);
+            transform.X = transform.Y = 0;
         }
+        SetPagingTrackOffset(0);
+    }
+
+    internal void SetPagingTrackOffset(float offset)
+    {
+        _offsetX = offset;
+        _trackVisual?.Properties.InsertVector3("Translation", new Vector3(offset, 0, 0));
     }
 
     public void SetContextMenuProvider(Func<string, IReadOnlyList<ContextMenuItem>> provider)
@@ -145,8 +183,22 @@ public sealed partial class WorkspaceTabTreeView : UserControl
         CurrentSpacePane.SetNewTabAutomationId(automationId);
     }
 
+    // Loading, history and favicon changes can arrive during a drag. Defer
+    // those refreshes, but always bind a newly selected Space synchronously.
+    public void UpdateViewModel(BrowserViewModel vm)
+    {
+        if (IsPaging && _activeSpaceId == vm.ActiveSpaceId)
+        {
+            _deferredUpdate = vm;
+            return;
+        }
+        BindViewModel(vm);
+    }
+
     public void BindViewModel(BrowserViewModel vm)
     {
+        _deferredUpdate = null;
+        _activeSpaceId = vm.ActiveSpaceId;
         var spaces = vm.Spaces;
         _spaceCount = spaces.Count;
 
@@ -158,7 +210,7 @@ public sealed partial class WorkspaceTabTreeView : UserControl
             PrevSpacePane.Visibility = Visibility.Collapsed;
             NextSpacePane.Visibility = Visibility.Collapsed;
             SpacesRepeater.ItemsSource = Array.Empty<SpaceDisplayItem>();
-            ResetPagingTrackImmediate();
+            ClearPagingOffset();
             return;
         }
 
@@ -204,7 +256,7 @@ public sealed partial class WorkspaceTabTreeView : UserControl
         SpacesRepeater.ItemsSource = spaceItems;
 
         PositionAdjacentPanes();
-        ResetPagingTrackImmediate();
+        ClearPagingOffset();
         LayoutGeometryChanged?.Invoke();
     }
 

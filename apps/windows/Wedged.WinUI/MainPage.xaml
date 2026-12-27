@@ -5,6 +5,7 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:controls="using:Wedged.WinUI.Controls"
     xmlns:local="using:Wedged.WinUI"
+    KeyboardAcceleratorPlacementMode="Hidden"
     Background="Transparent"
     SizeChanged="OnPageSizeChanged">
 
@@ -780,6 +781,7 @@
             <!-- Continuously hero-morphs (Translation, Scale, CornerRadius 26->10) into active tab row on pull-up -->
             <Border
                 x:Name="FloatingCapsule"
+                ManipulationMode="None"
                 Height="52"
                 MaxWidth="520"
                 Margin="24,0,24,14"
@@ -831,8 +833,7 @@
                             Background="Transparent"
                             BorderThickness="0"
                             Click="OnOpenOmniBarClick"
-                            CornerRadius="18"
-                            ManipulationMode="TranslateX,TranslateY,TranslateInertia">
+                            CornerRadius="18">
                             <Grid>
                                 <Border
                                     Width="28"

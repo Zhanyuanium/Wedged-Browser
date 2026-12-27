@@ -38,6 +38,11 @@ public sealed partial class MainPage : Page
     private bool _isDevToolsDockedBottom;
     private double _devToolsPaneSize = 360.0;
     private bool _platformInitialized;
+    private int _previewVersion;
+    private TabNodeSnapshot? _scrubPrev;
+    private TabNodeSnapshot? _scrubNext;
+    private string? _scrubSourceId;
+    private int _scrubHintDirection;
 
     private double _lastPreviewScrollOffset;
     private string? _pendingLocalHtmlPath;
@@ -76,11 +81,11 @@ public sealed partial class MainPage : Page
         _motion.TabScrubStarted += OnTabScrubStarted;
         _motion.TabScrubSettled += OnTabScrubSettled;
         _motion.TabScrubPreviewChanged += OnTabScrubPreviewChanged;
-        _motion.DrawerOpenStateChanged += OnDrawerOpenStateChanged;
         _motion.SpaceSwipeCommitted += OnSpaceSwipeCommitted;
 
         Loaded += OnPageLoaded;
         Unloaded += OnPageUnloaded;
+        ViewportHostSlot.SizeChanged += (_, _) => SchedulePreview();
         KeyDown += OnPageKeyDown;
     }
 
@@ -138,6 +143,7 @@ public sealed partial class MainPage : Page
 
     private void OnPageUnloaded(object sender, RoutedEventArgs e)
     {
+        _previewVersion++;
         CoreService.StateChanged -= OnCoreStateChanged;
         if (XamlRoot is not null)
         {
@@ -206,6 +212,7 @@ public sealed partial class MainPage : Page
             if (activeTab is not null)
             {
                 await webViewHost.ActivateTabAsync(activeTab.Id, activeTab.Url);
+                SchedulePreview();
             }
         }
         catch
@@ -285,6 +292,7 @@ public sealed partial class MainPage : Page
         }
 
         var nextNarrow = width < ResponsiveBreakpointDip;
+        if (_isNarrowMode != nextNarrow) _motion.ResetForBreakpoint();
         _isNarrowMode = nextNarrow;
 
         // Isomorphic overview drawer adapts cleanly to viewport height (leaving generous top breathing room)
@@ -313,16 +321,9 @@ public sealed partial class MainPage : Page
         else
         {
             // Wide Mode (>= 760dip): 100% Frameless Zen/Arc left sidebar + top-flush pure web viewport
-            if (_motion.IsDrawerOpen)
-            {
-                _motion.SetDrawerOpen(false);
-            }
-
-            ParallaxStage.CancelImmediate();
             FloatingCapsule.Visibility = Visibility.Collapsed;
             ScrubFeedbackPill.Visibility = Visibility.Collapsed;
             NarrowTabDrawer.Visibility = Visibility.Collapsed;
-            DrawerScrim.IsHitTestVisible = false;
 
             if (_isSidebarCollapsed)
             {
@@ -482,8 +483,7 @@ public sealed partial class MainPage : Page
 
         try
         {
-            var transform = element.TransformToVisual(ShellRootGrid);
-            var origin = transform.TransformPoint(new Point(0, 0));
+            var origin = WideWorkspaceView.GetStationaryOrigin(element, ShellRootGrid);
             rect = new Rect(origin.X, origin.Y, element.ActualWidth, element.ActualHeight);
             return true;
         }
@@ -671,14 +671,20 @@ public sealed partial class MainPage : Page
 
     private void RenderViewModel(BrowserViewModel vm)
     {
+        // On first activation WebView2 can publish the destination URL while
+        // DocumentTitle still belongs to the internal tab probe.
+        var activeTab = FindActiveTab(vm);
+        if (activeTab is { IsLoading: true } && activeTab.Id == _currentViewModel.ActiveTabId &&
+            activeTab.Title.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase) &&
+            activeTab.Title.EndsWith("/probe.html", StringComparison.OrdinalIgnoreCase)) return;
+
         _currentViewModel = vm;
 
         // Bind BOTH Wide Sidebar and Narrow Drawer from the exact same immutable ViewModel
-        WideWorkspaceView.BindViewModel(vm);
-        NarrowTabDrawer.IsomorphicWorkspaceView.BindViewModel(vm);
+        WideWorkspaceView.UpdateViewModel(vm);
+        NarrowTabDrawer.IsomorphicWorkspaceView.UpdateViewModel(vm);
 
         var activeSpace = vm.Spaces.FirstOrDefault(s => s.Id == vm.ActiveSpaceId) ?? vm.Spaces.FirstOrDefault();
-        var activeTab = FindActiveTab(vm);
 
         var hostLabel = WedgedUiHelpers.ExtractDisplayHost(activeTab?.Url);
         WideOmniBarText.Text = hostLabel;
@@ -723,7 +729,34 @@ public sealed partial class MainPage : Page
         PreviewUrlText.Text = activeTab?.Url ?? "about:blank";
         PreviewDevToolsTargetText.Text = $"Target: {activeTab?.Url ?? "about:blank"}";
 
+        SchedulePreview();
         ScheduleNonClientRegionUpdate();
+    }
+
+    private void SchedulePreview()
+    {
+        var version = ++_previewVersion;
+        if (_platformInitialized && _currentViewModel.ActiveTabId != null)
+            _ = WarmActivePreviewAsync(version);
+    }
+
+    private async Task WarmActivePreviewAsync(int version)
+    {
+        try
+        {
+            // Let the newly attached WebView present and coalesce navigation,
+            // resize and scroll notifications into one capture.
+            await Task.Delay(180);
+            if (version != _previewVersion || !IsLoaded || PlatformServices == null ||
+                FindActiveTab(_currentViewModel) is not { IsLoading: false } tab) return;
+            var bytes = await PlatformServices.WebViewHost.CaptureTabPreviewPngAsync(tab.Id);
+            if (bytes is { Length: > 0 } && version == _previewVersion)
+                await ParallaxStage.WarmAsync(tab, bytes);
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine(ex);
+        }
     }
 
     private static TabNodeSnapshot? FindActiveTab(BrowserViewModel vm)
@@ -765,6 +798,7 @@ public sealed partial class MainPage : Page
         if (activeTab is not null && PlatformServices is not null)
         {
             await PlatformServices.WebViewHost.ActivateTabAsync(activeTab.Id, activeTab.Url);
+            SchedulePreview();
             if (_isDevToolsOpen)
             {
                 await PlatformServices.DevTools.OpenForTabAsync(activeTab.Id);
@@ -778,6 +812,7 @@ public sealed partial class MainPage : Page
         if (PlatformServices is not null)
         {
             await PlatformServices.WebViewHost.ActivateTabAsync(created.Id, created.Url);
+            SchedulePreview();
         }
     }
 
@@ -795,6 +830,7 @@ public sealed partial class MainPage : Page
         if (PlatformServices is not null)
         {
             await PlatformServices.WebViewHost.NavigateActiveAsync(url);
+            SchedulePreview();
         }
         else
         {
@@ -847,39 +883,36 @@ public sealed partial class MainPage : Page
                           ?? _currentViewModel.Spaces.FirstOrDefault();
         var accent = WedgedUiHelpers.ParseHexColor(activeSpace?.AccentHex, Color.FromArgb(255, 76, 194, 255));
 
+        _scrubPrev = prevTab;
+        _scrubNext = nextTab;
+        _scrubSourceId = currentTab?.Id;
+        _scrubHintDirection = 0;
         ParallaxStage.BeginScrub(prevTab, currentTab, nextTab, accent, PlatformServices?.WebViewHost);
     }
 
     private async void OnTabScrubSettled(int delta)
     {
-        if (delta == 0)
+        var session = ParallaxStage.Session;
+        try
         {
-            await ParallaxStage.FadeOutAndHideAsync(110);
-            return;
-        }
-
-        var tabs = GetOrderedTabsInActiveSpace(_currentViewModel);
-        if (tabs.Count < 2)
-        {
-            await ParallaxStage.FadeOutAndHideAsync(100);
-            return;
-        }
-
-        var currentIdx = tabs.FindIndex(t => t.Id == _currentViewModel.ActiveTabId);
-        if (currentIdx < 0)
-        {
-            currentIdx = 0;
-        }
-
-        var nextIdx = Math.Clamp(currentIdx + delta, 0, tabs.Count - 1);
-        if (nextIdx != currentIdx)
-        {
-            var target = tabs[nextIdx];
+            var target = delta > 0 ? _scrubNext : _scrubPrev;
+            if (delta == 0 || target == null || _currentViewModel.ActiveTabId != _scrubSourceId ||
+                !GetOrderedTabsInActiveSpace(_currentViewModel).Any(tab => tab.Id == target.Id)) return;
             var vm = CoreService.ActivateTab(target.Id);
             await SyncActiveTabToWebViewAsync(vm);
+            // Keep the opaque snapshot until WebView2 presents. Animating the
+            // opacity of the layered cards also fades their dark backplates.
+            await Task.Delay(120);
         }
-
-        await ParallaxStage.FadeOutAndHideAsync(130);
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine(ex);
+        }
+        finally
+        {
+            if (session == ParallaxStage.Session && IsLoaded)
+                ParallaxStage.CancelImmediate();
+        }
     }
 
     private void OnTabScrubPreviewChanged(float normalizedProgress)
@@ -889,34 +922,25 @@ public sealed partial class MainPage : Page
             return;
         }
 
-        var tabs = GetOrderedTabsInActiveSpace(_currentViewModel);
-        if (tabs.Count < 2)
+        var direction = Math.Sign(normalizedProgress);
+        if (_scrubHintDirection == direction) return;
+        _scrubHintDirection = direction;
+        if (_scrubPrev == null && _scrubNext == null)
         {
             ScrubFeedbackText.Text = "Single Tab";
             return;
         }
 
-        var currentIdx = tabs.FindIndex(t => t.Id == _currentViewModel.ActiveTabId);
-        if (currentIdx < 0)
-        {
-            currentIdx = 0;
-        }
-
-        var targetIdx = normalizedProgress < 0 ? currentIdx + 1 : currentIdx - 1;
-        if (targetIdx < 0 || targetIdx >= tabs.Count)
+        var target = direction < 0 ? _scrubNext : _scrubPrev;
+        if (target == null)
         {
             ScrubFeedbackText.Text = normalizedProgress < 0 ? "End of Space" : "First Tab";
         }
         else
         {
             var arrow = normalizedProgress < 0 ? "→ " : "← ";
-            ScrubFeedbackText.Text = $"{arrow}{tabs[targetIdx].Title}";
+            ScrubFeedbackText.Text = $"{arrow}{target.Title}";
         }
-    }
-
-    private void OnDrawerOpenStateChanged(bool isOpen)
-    {
-        DrawerScrim.IsHitTestVisible = isOpen;
     }
 
     private async void OnSpaceSwipeCommitted(int delta)
@@ -965,6 +989,7 @@ public sealed partial class MainPage : Page
         if (DispatcherQueue.HasThreadAccess)
         {
             _motion.OnViewportScrolled(deltaY, scrollTopY);
+            SchedulePreview();
         }
         else
         {
