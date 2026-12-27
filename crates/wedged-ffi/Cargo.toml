@@ -17,3 +17,10 @@ wedged-pwa = { path = "../wedged-pwa" }
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+rusqlite.workspace = true
+url.workspace = true
+uuid.workspace = true
+tempfile = "3"
+
+[dev-dependencies]
+zip = { version = "6", default-features = false, features = ["deflate"] }
