@@ -25,20 +25,24 @@ flowchart LR
 
 ### Narrow Mode (Phone Portrait / Narrowed Desktop Window)
 An iPhone Safari-caliber minimalist **Floating Bottom Translucent Capsule** driven by four orthogonal continuous gestures:
-1. **Horizontal Scrub on Capsule (Coordinated Dual-Viewport Parallax)**: 1:1 continuous finger/trackpad pan across adjacent tabs—**both the capsule and the live webpage viewport / adjacent tab snapshots translate together with a coordinated parallax velocity ratio** (never moving the capsule alone while snapping the page instantaneously).
+1. **Horizontal Scrub on Capsule (3-Capsule Track + Coordinated Dual-Viewport Parallax)**: 1:1 continuous finger/trackpad pan across adjacent tabs—**both the webpage viewport and a dedicated 3-capsule track (`Prev / Current / Next` independent capsules) translate together with a coordinated parallax ratio so the current capsule glides completely off-screen while the neighboring tab's capsule slides in from off-screen** (never reusing a single capsule that awkwardly snaps back).
 2. **Pull Up on Capsule (Continuous Hero Morph Into Active Tab Row)**: 1:1 continuous drag where **the capsule itself rises and smoothly morphs into the active tab item inside the isomorphic vertical tab list** (width, height, corner radius, and elevation interpolate continuously while sibling tabs, pinned grid, and Spaces unfold around it—never leaving a detached capsule behind while popping up a separate sheet).
 3. **Horizontal Swipe Inside Open Tab List / Spaces Strip**: 1:1 continuous multi-pane paging across **Spaces**.
-4. **Webpage Vertical Scroll**: The floating capsule continuously scales down and simplifies pixel-for-pixel with downward document scroll, expanding smoothly on reverse scroll.
+4. **Webpage Vertical Scroll**: The floating capsule continuously scales down and simplifies pixel-for-pixel via a single deduplicated, hysteresis-damped scroll signal (ignoring rubber-band overscroll bounce at top/bottom), expanding smoothly on reverse scroll with zero jitter.
 
-### Unified Tri-State Address Bar Continuity
-Across all platforms, the **Wide Sidebar Address Bar**, **Floating Command/Omni-Bar**, and **Narrow Floating Bottom Capsule** share one unified visual language (consistent pill geometry, shield/security glyphs, typography, and hairline stroke) and preserve matching layout/compositor anchor slots so they can smoothly morph across states and wide/narrow breakpoints.
+### Single Unified Address Bar Identity (Four Continuous Morph States)
+Splitting the address bar into separate unrelated widgets (e.g., a detached floating command modal that looks foreign to the sidebar bar and bottom capsule) is **strictly prohibited**. Across all platforms, the address bar is **one single continuous visual object** morphing smoothly across four states:
+1. **`WideDocked`**: Resting docked inside the top of the left sidebar.
+2. **`WideFocused`**: On click or `Ctrl+L` / `Cmd+L`, the same bar pops out from its sidebar slot (or from the top-left compact trigger when the sidebar is collapsed), glides to upper-center, expands into an editable full-width input bar, and unfolds ranked suggestions **directly below**; dismissing/committing glides it smoothly back to its origin slot.
+3. **`NarrowCapsule`**: Resizing across the wide/narrow breakpoint smoothly transitions the same address bar object between its wide sidebar anchor and the floating bottom capsule anchor.
+4. **`NarrowFocused`**: Tapping the narrow bottom capsule or pressing `Ctrl+L` **expands it in-place at the bottom (or right above the soft keyboard) into a full-width editable input bar**—smoothly hiding flanking icons (shield, tab count, new-tab, menu)—while ranked suggestions unfold **directly above** the input bar; dismissing/committing collapses it smoothly back into the bottom capsule.
 
 ---
 
 ## 2. 120Hz Interactive Spring Physics Redline
 
 - **STRICT PROHIBITION (The "Firefox Mobile Anti-Pattern")**: Threshold-triggered canned animations—where dragging past $X$ pixels fires a fixed-duration, non-reversible tween switch—are **categorically banned**.
-- **Mandatory Motion Standard**: Every gesture across both touchscreens and desktop precision trackpads—specifically macOS `NSEvent.hasPreciseScrollingDeltas` (`began` / `changed` / `ended` / `momentumPhase` streams) and Windows DirectManipulation wired directly into `Microsoft.UI.Composition.Interactions.InteractionTracker`—must enforce:
+- **Mandatory Motion Standard**: Every gesture across both touchscreens and desktop precision trackpads—specifically macOS `NSEvent.hasPreciseScrollingDeltas` (`began` / `changed` / `ended` / `momentumPhase` streams) and Windows DirectManipulation wired directly into `Microsoft.UI.Composition.Interactions.InteractionTracker` (`CapableTouchpadOnly` for precision touchpads, strictly prohibiting raw `PointerWheelChanged` + timer hacks that cause uninterruptible jitter and overspeed)—must enforce:
   1. **1:1 Continuous Progress Binding**: Every sub-pixel of finger or trackpad delta translates the target layer on the exact same frame.
   2. **Mid-Flight Interruptibility**: Grabbing or reversing a settling element mid-animation immediately re-anchors tracking with zero jump.
   3. **True Initial Velocity Projection**: Release velocity ($\text{px/s}$) feeds directly into a critically/slightly under-damped physical spring solver to decide target snap point and travel duration naturally.
