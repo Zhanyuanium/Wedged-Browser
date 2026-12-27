@@ -39,15 +39,17 @@ flowchart LR
     IDX --> D03["03: Responsive UX & 120Hz Motion"]
     IDX --> D04["04: Extensions & Content Blocking"]
     IDX --> D05["05: DevTools, Local Files & PWA"]
+    IDX --> D06["06: Packaging, Icons & Verification"]
 ```
 
 | Document | Scope & Binding Mandates |
 | :--- | :--- |
 | **[01 — Vision, Identity & Platform Boundaries](./01-vision-and-platform-boundaries.md)** | Naming rules (`Wedged` / `app.doubao.wedged`), OS baselines, 4-platform capability ceiling matrix, 4 unbreakable OS iron curtains, `DIRECT_DIST` vs. `STORE_COMPLIANT` dual-track `[STORE-GATE]` registry. |
-| **[02 — Core Architecture, Sync & Lifecycle](./02-architecture-and-sync-core.md)** | Rust/Shell split, `facet` + `UniFFI` bridge, semantic UI schema boundaries, Day-1 UUIDv7/ULID + HLC + CRDT/OpLog E2EE sync readiness, 3-tier WebView memory state machine & Android single-renderer survival rule. |
-| **[03 — Responsive UX & 120Hz Motion](./03-responsive-ux-and-motion.md)** | Unified wide-sidebar / narrow-floating-capsule paradigm, isomorphic tab trees, 1:1 velocity-projected spring physics (no threshold-canned animations), zero-teardown WebView persistence, scroll coupling & orthogonal hit-test zones. |
+| **[02 — Core Architecture, Sync & Lifecycle](./02-architecture-and-sync-core.md)** | Rust/Shell split, `facet` + `UniFFI` bridge, semantic UI schema boundaries, Day-1 UUIDv7/ULID + HLC + CRDT/OpLog E2EE sync readiness, 3-tier WebView memory state machine, startup handoff & bounded shutdown redlines. |
+| **[03 — Responsive UX & 120Hz Motion](./03-responsive-ux-and-motion.md)** | Unified wide-sidebar / narrow-floating-capsule paradigm, single 4-state morphing address bar, 3-capsule & live-viewport panning, 120Hz interruptible/high-speed repeat spring state machines, scroll coupling & orthogonal hit-test zones. |
 | **[04 — Extensions & Content Blocking](./04-extensions-and-content-blocking.md)** | Cross-platform CRX/MV3 ingestion, native extension controllers vs. polyfill worlds, `adblock-rust` network/cosmetic pipelines, and `WKContentRuleList` compilation. |
-| **[05 — DevTools, Local Files & PWA](./05-devtools-local-files-and-pwa.md)** | On-device inspection strategies per engine, secure local-file virtual host/scheme handlers, and platform-authentic standalone PWA container architectures. |
+| **[05 — DevTools, Local Files & PWA](./05-devtools-local-files-and-pwa.md)** | On-device inspection strategies per engine, secure local-file virtual host/scheme handlers, and frameless standalone PWA containers with container-escape rules. |
+| **[06 — Packaging, Icons & Real-Device Verification](./06-packaging-assets-and-verification.md)** | Platform-calibrated icon optical scaling & high-DPI asset completeness, mandatory video frame-by-frame motion verification gates, and authentic OS-entry reproduction rules. |
 
 ---
 
@@ -58,4 +60,4 @@ flowchart LR
    - **`DIRECT_DIST` (Default Mainline)**: Direct web / GitHub Release builds (notarized DMG, sideloaded/self-signed IPA, standalone APK, Windows installer) shipping 100% full capability.
    - **`STORE_COMPLIANT`**: Official store builds (App Store, Mac App Store, Google Play, Microsoft Store). Every feature marked **`[STORE-GATE]`** across `docs/` must be cleanly gated behind compile-time flags (`cfg(feature = "direct-dist")`, `#if DIRECT_DIST`, Gradle flavor `directDist` vs `storeCompliant`) so private symbols and restricted flows are completely stripped from store binaries at link time.
 3. **Physics & Latency Over Abstraction Purity**: Cross-platform code sharing ends strictly at deterministic business state and semantic schemas. Never compromise 120Hz touch/trackpad tracking, native scroll coupling, or compositor materials for the sake of shared UI code.
-4. **Respect Verified Platform Truths**: Never hallucinate non-existent WebView APIs (e.g., WebView2 `SaveState`, `WKProcessPool` isolation, Android `shouldInterceptRequest` POST bodies, or background Web Push). Build strictly upon the verified architectural contracts documented in `01`–`05`.
+4. **Respect Verified Platform Truths**: Never hallucinate non-existent WebView APIs (e.g., WebView2 `SaveState`, `WKProcessPool` isolation, Android `shouldInterceptRequest` POST bodies, or background Web Push). Build strictly upon the verified architectural contracts documented in `01`–`06`.

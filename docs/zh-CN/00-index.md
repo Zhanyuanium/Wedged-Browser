@@ -39,15 +39,17 @@ flowchart LR
     IDX --> D03["03: 响应式交互与120Hz动效"]
     IDX --> D04["04: 扩展体系与内容拦截"]
     IDX --> D05["05: DevTools、本地文件与PWA"]
+    IDX --> D06["06: 打包、图标与真机验收"]
 ```
 
 | 宪章分册 | 核心管辖域与强制约束 |
 | :--- | :--- |
 | **[01 — 产品标识、平台基线与真实能力边界](./01-vision-and-platform-boundaries.md)** | 命名铁律（`Wedged` / `app.doubao.wedged`）、四端基线、能力天花板矩阵、四大系统级不可逾越铁幕、`DIRECT_DIST` 与 `STORE_COMPLIANT` 双轨发行 `[STORE-GATE]` 总清单。 |
-| **[02 — 跨平台核心架构、实时同步预留与内存生命周期](./02-architecture-and-sync-core.md)** | Rust/薄壳职责切分、`facet` + `UniFFI` 桥接、语义 Schema 黄金区与禁区、Day-1 UUIDv7/ULID + HLC + CRDT/OpLog 端到端加密同步预留、WebView 三级内存压榨状态机与 Android 单渲染进程防连坐死线。 |
-| **[03 — 响应式交互体系与 120Hz 跟手物理动效标准](./03-responsive-ux-and-motion.md)** | 全平台宽窄统一范式（侧边栏 vs 底部悬浮胶囊）、同构标签树、1:1 初速度投影物理弹簧（禁开关式伪手势）、跨断点 WebView 零销毁保活、原生滚动直连与正交热区防冲突。 |
+| **[02 — 跨平台核心架构、实时同步预留与内存生命周期](./02-architecture-and-sync-core.md)** | Rust/薄壳职责切分、`facet` + `UniFFI` 桥接、语义 Schema 黄金区与禁区、Day-1 UUIDv7/ULID + HLC + CRDT/OpLog 端到端加密同步预留、WebView 三级内存压榨与启动交接/限时秒关红线。 |
+| **[03 — 响应式交互体系与 120Hz 跟手物理动效标准](./03-responsive-ux-and-motion.md)** | 全平台宽窄统一范式、单一四态变形地址栏、三胶囊与活视口平推、120Hz 高速连滑与空中打断手势状态机、单源滞回滚动滤波与正交热区防冲突。 |
 | **[04 — 扩展兼容架构与高性能内容拦截](./04-extensions-and-content-blocking.md)** | 跨端 CRX/MV3 解包适配、原生扩展控制器与隔离世界 Polyfill 边界、`adblock-rust` 网络/元素隐藏管线及 `WKContentRuleList` 编译策略。 |
-| **[05 — 本机开发者工具、本地文件协议与 PWA 容器](./05-devtools-local-files-and-pwa.md)** | 四端本机网页调试架构、安全本地文件虚拟主机/自定义协议映射，以及符合各系统原生形态的独立 PWA 容器规范。 |
+| **[05 — 本机开发者工具、本地文件协议与 PWA 容器](./05-devtools-local-files-and-pwa.md)** | 四端本机网页调试架构、安全本地文件虚拟主机/自定义协议映射、无边框独立 PWA 容器规范与容器虚拟化穿透红线。 |
+| **[06 — 打包规范、图标光学缩放与真机验收门控](./06-packaging-assets-and-verification.md)** | 跨平台图标分轨光学填充与高 DPI 完整度标准、动效手势真机录屏逐帧核验门控，以及系统级行为真人入口复现红线。 |
 
 ---
 
@@ -58,4 +60,4 @@ flowchart LR
    - **`DIRECT_DIST`（默认主线构建）**：面向官网 / GitHub Release 独立分发（公证 DMG、侧载/自签 IPA、独立 APK、Windows 安装包），开启 100% 满血能力。
    - **`STORE_COMPLIANT`（商店合规构建）**：面向官方应用商店（App Store、Mac App Store、Google Play、Microsoft Store）。凡宪章中标注 **`[STORE-GATE]`** 的私有 API、沙盒外写出或外部扩展获取能力，必须在代码层通过编译特性开关（`cfg(feature = "direct-dist")`、`#if DIRECT_DIST`、Gradle `directDist` / `storeCompliant` 变体）干净隔离，确保商店包在链接期彻底剥离敏感符号。
 3. **性能与物理体感高于抽象洁癖**：跨平台共享严格止步于确定性业务状态与语义结构；绝不允许为了复用 UI 代码而牺牲 120Hz 触控/触控板跟手率、原生滚动耦合度或第一方材质合成质量。
-4. **敬畏底层实锤事实（Verified Truths）**：严禁臆造系统 WebView 不存在的 API（如臆想 WebView2 有原生 `SaveState`、`WKProcessPool` 仍能合并进程、Android `shouldInterceptRequest` 能读 POST Body 或 WebView 能跑离线 Web Push），一切实现以 `01`～`05` 的调研实锤结论为准绳。
+4. **敬畏底层实锤事实（Verified Truths）**：严禁臆造系统 WebView 不存在的 API（如臆想 WebView2 有原生 `SaveState`、`WKProcessPool` 仍能合并进程、Android `shouldInterceptRequest` 能读 POST Body 或 WebView 能跑离线 Web Push），一切实现以 `01`～`06` 的调研实锤结论为准绳。

@@ -42,6 +42,7 @@
 4. [**03 · 响应式交互与物理动效**](./docs/zh-CN/03-responsive-ux-and-motion.md) — 宽窄自适应外壳拓扑、120Hz 可打断手势物理曲线与四端当代原生视觉规范。
 5. [**04 · 原生内容过滤与浏览器扩展**](./docs/zh-CN/04-extensions-and-content-blocking.md) — `adblock-rust` 原生拦截管线、CRX3 预清洗与四端扩展运行时红线。
 6. [**05 · 内嵌 DevTools、本地项目与 PWA**](./docs/zh-CN/05-devtools-local-files-and-pwa.md) — 内嵌分屏开发者工具、免 CORS 本地多文件目录挂载与独立 PWA 容器规范。
+7. [**06 · 打包、图标与真机验收**](./docs/zh-CN/06-packaging-assets-and-verification.md) — 跨平台图标光学缩放、动效录屏逐帧核验门控与系统级行为真人入口复现红线。
 
 ---
 

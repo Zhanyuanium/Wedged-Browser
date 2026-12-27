@@ -56,7 +56,9 @@
 
 所有已安装 Web App 统一归属 **`app.doubao.wedged.pwa.<id>`** 命名空间，由 Rust 核心统一解析清单与合成图标：
 
-- **Windows**：生成多尺寸 `.ico` 与 `.lnk` 启动 `--pwa=<id>` 独立无框宿主窗口；显式绑定窗口级 `AppUserModelID` (`app.doubao.wedged.pwa.<id>`) 与 `PKEY_AppUserModel_RelaunchCommand`，实现独立任务栏身份、分组与右键固定。
+- **Windows**：生成多尺寸 `.ico` 与桌面/开始菜单 `.lnk`，通过已注册的 App Execution Alias（`wedged.exe --pwa=<id>`）拉起**100% 无边框宿主窗口**（与主浏览器共享零常驻顶栏 + 顶边浮出控制条规范）；显式绑定窗口级 `AppUserModelID` (`app.doubao.wedged.pwa.<id>`) 与 `PKEY_AppUserModel_RelaunchCommand`，实现独立任务栏身份、分组与右键固定。
+- **容器虚拟化穿透红线**：在打包/沙盒运行态（Windows MSIX VFS、macOS App Sandbox、Android Scoped Storage）下，向常规用户数据目录写入可能被静默重定向到容器私有缓存，导致外部系统壳（Explorer / 开始菜单）读不到图标（图标空白）或找不到快捷方式。所有交由系统壳消费的外部产物（`.ico`、`.lnk`、`.app` 启动器）**必须落盘到容器外可直读的真实物理路径**，并在进程外模拟双击直启实测。
+- **无边框一视同仁铁律**：桌面端独立 PWA 窗口必须与主浏览器一致保持顶边直抵零常驻标题栏，绝不退回常驻顶部黑条。
 - **macOS**：`DIRECT_DIST` 下自动在 `~/Applications/<Name>.app` 生成极薄 Launcher Bundle（`app.doubao.wedged.pwa.<id>`）并调 `/usr/bin/codesign --force --deep -s -` 本地 ad-hoc 签名驻留 Dock。**`[STORE-GATE]`**：`STORE_COMPLIANT` 沙盒版**严禁**静默写 `~/Applications` 与调 `codesign`，降级为用户手动导出或应用内启动台。
 - **Android**：`ShortcutManagerCompat.requestPinShortcut` + 独立 `PwaStandaloneActivity`（`FLAG_ACTIVITY_NEW_DOCUMENT | FLAG_ACTIVITY_MULTIPLE_TASKS` 独立最近任务卡片）；坦诚接受无 Google Play 特权真 WebAPK 带来的桌面图标宿主角标客观限制。
 - **iOS**：默认提供应用内独立无栏 Web App 工作台 + 基于 `App Intents` / Shortcuts 引导一键添加主屏幕直达跳板。**`[STORE-GATE: IOS-WEBCLIP]`**：本地 HTTP `.mobileconfig` WebClip 描述文件生成器（需跳转系统设置多次验证密码）在 `STORE_COMPLIANT` 构建中必须编译剔除，仅允许在 `DIRECT_DIST` 下作为可选实验性路径。

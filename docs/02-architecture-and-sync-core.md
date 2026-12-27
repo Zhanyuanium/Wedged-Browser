@@ -68,3 +68,12 @@ Every tab progresses deterministically through three memory tiers orchestrated b
 - **Android (`System WebView`) — LETHAL SINGLE-PROCESS REDLINE**:
   - **Verified Truth**: All `WebView` instances under the same `Profile` share **one single sandboxed renderer process** (`sandboxed_process`). Keeping 10+ live `WebView` instances guarantees an OOM or OS Low-Memory-Killer strike that triggers `onRenderProcessGone` and kills **every open tab simultaneously**.
   - **Hard Cap Mandate**: The Android shell **must strictly cap live hot `WebView` instances in RAM to $\le 2\text{--}3$** (active tab + immediate previous tab). Every evicted tab must immediately capture a hardware bitmap thumbnail, call **`WebViewCompat.saveState()`** (with explicit byte-budget pruning enabled to stay strictly below Android's **1MB Binder/Bundle transaction crash ceiling**), detach from the view hierarchy, and call `webView.destroy()`.
+
+---
+
+## 5. Window Startup Activation, Clean Shutdown & Session Restoration Redlines
+
+Verified across desktop packaging and real OS launcher flows:
+1. **First-Millisecond Window Activation (Respect OS Foreground Handoff)**: Never execute heavy synchronous initialization (FFI library loading, DB migrations, shortcut repair, filter compilation) before showing and activating the initial window—delaying `Activate()` burns the OS launcher's foreground activation token. Never brute-force foreground focus via repeated `SetForegroundWindow` or lingering `TOPMOST` hacks (which trigger OS taskbar flashing and steal focus from user-switched apps); if a system launcher/search overlay (e.g., Windows `SearchHost`) is still completing its dismiss animation, wait politely within a short bounded window ($\le 500\text{ms}$) for clean handoff.
+2. **Bounded Shutdown Budget (Zero Zombie Locks)**: Window closing (`Closing` / `Dispose`) **must never** perform unbounded cross-process async waits (such as serial CDP navigation-history fetches across open tabs). Cap shutdown cleanup strictly (e.g., $\le 500\text{ms}$ total budget), dispose native controllers immediately on timeout, and guarantee prompt process exit so zombie processes never lock `UserData` or SQLite profiles on reopen.
+3. **Safe Session Hydration**: When restoring persisted tabs on relaunch, never allow an empty string or incomplete `about:blank` navigation snapshot to overwrite a valid persisted tab URL.
