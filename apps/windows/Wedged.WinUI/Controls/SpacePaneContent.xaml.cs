@@ -34,6 +34,15 @@ public sealed partial class SpacePaneContent : UserControl
     public SpacePaneContent()
     {
         InitializeComponent();
+        var pins = new SpacePaneLayout(pinned: true);
+        var rows = new SpacePaneLayout(pinned: false);
+        PinnedTabsRepeater.Layout = pins;
+        TreeTabsRepeater.Layout = rows;
+        TabsScrollViewer.SizeChanged += (_, e) =>
+        {
+            pins.SetViewportHeight(e.NewSize.Height);
+            rows.SetViewportHeight(e.NewSize.Height);
+        };
     }
 
     public void SetNewTabAutomationId(string automationId)
@@ -258,5 +267,68 @@ public sealed partial class SpacePaneContent : UserControl
             }
         }
         return null;
+    }
+}
+
+// During paging even the current pane can have an empty XAML realization
+// rect. Keep at least one viewport ready for the compositor, and follow the
+// ScrollViewer's realization window when scrolling a long list.
+internal sealed partial class SpacePaneLayout(bool pinned) : VirtualizingLayout
+{
+    private double _viewportHeight = 720;
+    private readonly List<UIElement> _visible = new();
+    private int _firstRow;
+    private int _columns;
+    private double _width;
+    private readonly double _height = pinned ? 44 : 38;
+    private readonly double _gap = pinned ? 6 : 2;
+
+    public void SetViewportHeight(double height)
+    {
+        _viewportHeight = height;
+        InvalidateMeasure();
+    }
+
+    protected override void OnItemsChangedCore(VirtualizingLayoutContext context, object source,
+        System.Collections.Specialized.NotifyCollectionChangedEventArgs args)
+    {
+        // A new Space can have the same number of tabs. An index from the old
+        // source must never be reused with its previous one-time bindings.
+        foreach (var item in _visible) context.RecycleElement(item);
+        _visible.Clear();
+        InvalidateMeasure();
+    }
+
+    protected override Size MeasureOverride(VirtualizingLayoutContext context, Size availableSize)
+    {
+        var width = double.IsFinite(availableSize.Width) ? availableSize.Width : 0;
+        _columns = pinned ? Math.Max(1, (int)((width + _gap) / (46 + _gap))) : 1;
+        _width = Math.Max(0, (width + _gap) / _columns - _gap);
+        var rows = (context.ItemCount + _columns - 1) / _columns;
+        var rect = context.RealizationRect;
+        var top = rect.Height > 0 && double.IsFinite(rect.Y) ? Math.Max(0, rect.Y) : 0;
+        var height = double.IsFinite(rect.Height) ? Math.Max(_viewportHeight, rect.Height) : _viewportHeight;
+        var stride = _height + _gap;
+        _firstRow = Math.Clamp((int)(top / stride) - 1, 0, Math.Max(0, rows - 1));
+        var lastRow = Math.Min(rows, (int)Math.Ceiling((top + height) / stride) + 1);
+        var end = Math.Min(context.ItemCount, lastRow * _columns);
+        _visible.Clear();
+        for (var i = _firstRow * _columns; i < end; i++)
+        {
+            var item = context.GetOrCreateElementAt(i);
+            item.Measure(new Size(_width, _height));
+            _visible.Add(item);
+        }
+        return new Size(width, Math.Max(0, rows * (_height + _gap) - _gap));
+    }
+
+    protected override Size ArrangeOverride(VirtualizingLayoutContext context, Size finalSize)
+    {
+        for (var i = 0; i < _visible.Count; i++)
+        {
+            _visible[i].Arrange(new Rect(i % _columns * (_width + _gap),
+                (_firstRow + i / _columns) * (_height + _gap), _width, _height));
+        }
+        return finalSize;
     }
 }

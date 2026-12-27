@@ -70,14 +70,6 @@
                         Text="PINNED" />
 
                     <ItemsRepeater x:Name="PinnedTabsRepeater">
-                        <ItemsRepeater.Layout>
-                            <UniformGridLayout
-                                ItemsStretch="Fill"
-                                MinColumnSpacing="6"
-                                MinItemHeight="44"
-                                MinItemWidth="46"
-                                MinRowSpacing="6" />
-                        </ItemsRepeater.Layout>
                         <ItemsRepeater.ItemTemplate>
                             <DataTemplate x:DataType="controls:TabDisplayItem">
                                 <Button
@@ -136,9 +128,6 @@
                 <!-- Hierarchical Vertical Tab Tree -->
                 <StackPanel Spacing="3">
                     <ItemsRepeater x:Name="TreeTabsRepeater">
-                        <ItemsRepeater.Layout>
-                            <StackLayout Orientation="Vertical" Spacing="2" />
-                        </ItemsRepeater.Layout>
                         <ItemsRepeater.ItemTemplate>
                             <DataTemplate x:DataType="controls:TabDisplayItem">
                                 <Grid

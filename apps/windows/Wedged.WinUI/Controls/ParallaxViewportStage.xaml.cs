@@ -16,12 +16,12 @@ namespace Wedged.WinUI.Controls;
 /// <summary>
 /// 120Hz Compositor-driven dual-viewport parallax pan overlay for Narrow Mode horizontal capsule scrubbing.
 /// Shows current and adjacent tab previews translating smoothly side-by-side with a 14dip gap
-/// and subtle 0.96 -> 1.0 depth scale while WebView2 remains untouched underneath.
+/// and subtle 0.95 -> 1.0 depth scale while WebView2 remains untouched underneath.
 /// </summary>
 public sealed partial class ParallaxViewportStage : UserControl
 {
     private const float InterPageGapDip = 14f;
-    private const float RestNeighborScale = 0.96f;
+    private const float RestNeighborScale = 0.95f;
 
     private Visual? _stageVisual;
     private Visual? _prevVisual;
@@ -36,7 +36,8 @@ public sealed partial class ParallaxViewportStage : UserControl
     private float _viewportWidth = 400f;
     private float _viewportHeight = 720f;
     private float _lastProgress;
-    private int _scrubSessionId;
+    private readonly Dictionary<string, (string Url, BitmapImage Image)> _decoded = new();
+    public int Session { get; private set; }
     private bool _isActive;
 
     public bool HasPrevTab { get; private set; }
@@ -65,6 +66,8 @@ public sealed partial class ParallaxViewportStage : UserControl
         _currentClip = null;
         _nextClip?.Dispose();
         _nextClip = null;
+        _stageVisual = null;
+        _decoded.Clear();
     }
 
     private void EnsureVisuals()
@@ -126,7 +129,7 @@ public sealed partial class ParallaxViewportStage : UserControl
         IWebViewHostService? webViewHost)
     {
         EnsureVisuals();
-        var session = Interlocked.Increment(ref _scrubSessionId);
+        Session++;
         _isActive = true;
 
         HasPrevTab = prevTab is not null;
@@ -139,52 +142,18 @@ public sealed partial class ParallaxViewportStage : UserControl
         PopulateCardMetadata(currentTab, spaceAccent, CurrentMonogramBadge, CurrentMonogramText, CurrentTitleText, CurrentHostText, CurrentPreviewImage);
         PopulateCardMetadata(nextTab, spaceAccent, NextMonogramBadge, NextMonogramText, NextTitleText, NextHostText, NextPreviewImage);
 
-        if (webViewHost is not null)
-        {
-            if (prevTab is not null)
-            {
-                var cachedPrev = webViewHost.GetCachedTabPreviewPng(prevTab.Id);
-                if (cachedPrev is { Length: > 0 })
-                {
-                    _ = ApplyPreviewBytesAsync(cachedPrev, PrevPreviewImage, session);
-                }
-            }
+        ShowPreview(prevTab, PrevPreviewImage, webViewHost);
+        ShowPreview(currentTab, CurrentPreviewImage, webViewHost);
+        ShowPreview(nextTab, NextPreviewImage, webViewHost);
 
-            if (nextTab is not null)
-            {
-                var cachedNext = webViewHost.GetCachedTabPreviewPng(nextTab.Id);
-                if (cachedNext is { Length: > 0 })
-                {
-                    _ = ApplyPreviewBytesAsync(cachedNext, NextPreviewImage, session);
-                }
-            }
-
-            if (currentTab is not null)
-            {
-                var cachedCurrent = webViewHost.GetCachedTabPreviewPng(currentTab.Id);
-                if (cachedCurrent is { Length: > 0 })
-                {
-                    _ = ApplyPreviewBytesAsync(cachedCurrent, CurrentPreviewImage, session);
-                }
-
-                // Refresh live snapshot asynchronously without blocking first scrub frame
-                _ = CaptureAndApplyLivePreviewAsync(webViewHost, currentTab.Id, CurrentPreviewImage, session);
-            }
-        }
-
-        Visibility = Visibility.Visible;
-        if (_stageVisual is not null)
-        {
-            _stageVisual.StopAnimation("Opacity");
-            _stageVisual.Opacity = 1f;
-        }
+        Opacity = 1;
 
         ApplyParallaxProgress(0f);
     }
 
     /// <summary>
     /// Updates all three viewport cards on the GPU compositor for a single 120Hz frame.
-    /// normalizedProgress in [-1.15, +1.15]:
+    /// normalizedProgress in [-1, +1]:
     ///   negative = dragging left (Current moves left, Next enters from right),
     ///   positive = dragging right (Current moves right, Prev enters from left).
     /// </summary>
@@ -198,15 +167,15 @@ public sealed partial class ParallaxViewportStage : UserControl
             return;
         }
 
-        var width = Math.Max(_viewportWidth, 240f);
-        var height = Math.Max(_viewportHeight, 320f);
+        var width = _viewportWidth;
+        var height = _viewportHeight;
         var center = new Vector3(width * 0.5f, height * 0.5f, 0f);
         var stride = width + InterPageGapDip;
 
         var offsetX = normalizedProgress * stride;
         var absP = Math.Clamp(Math.Abs(normalizedProgress), 0f, 1f);
 
-        // Current card gently recesses 1.0 -> 0.96 as neighbor rises 0.96 -> 1.0
+        // Current card gently recesses 1.0 -> 0.95 as neighbor rises 0.95 -> 1.0
         var currentScale = 1f - ((1f - RestNeighborScale) * absP);
         var incomingScale = RestNeighborScale + ((1f - RestNeighborScale) * absP);
 
@@ -231,46 +200,19 @@ public sealed partial class ParallaxViewportStage : UserControl
         }
     }
 
-    /// <summary>
-    /// Smoothly crossfades the preview stage out once the underlying real WebView2 is ready
-    /// (or when the scrub snapped back to the current tab).
-    /// </summary>
-    public async Task FadeOutAndHideAsync(int durationMs = 130)
-    {
-        var session = _scrubSessionId;
-        if (!_isActive)
-        {
-            return;
-        }
-
-        if (_stageVisual is not null && _compositor is not null && durationMs > 0)
-        {
-            var fade = _compositor.CreateScalarKeyFrameAnimation();
-            fade.InsertKeyFrame(1f, 0f);
-            fade.Duration = TimeSpan.FromMilliseconds(durationMs);
-            _stageVisual.StartAnimation("Opacity", fade);
-            await Task.Delay(durationMs);
-        }
-
-        if (session != _scrubSessionId)
-        {
-            // A new scrub interrupted the fade-out mid-flight
-            return;
-        }
-
-        _isActive = false;
-        Visibility = Visibility.Collapsed;
-        if (_stageVisual is not null)
-        {
-            _stageVisual.Opacity = 1f;
-        }
-    }
-
     public void CancelImmediate()
     {
-        Interlocked.Increment(ref _scrubSessionId);
+        Session++;
+        if (!_isActive) return;
         _isActive = false;
-        Visibility = Visibility.Collapsed;
+        Opacity = 0;
+        foreach (var visual in new[] { _prevVisual, _currentVisual, _nextVisual })
+        {
+            if (visual == null) continue;
+            visual.Properties.InsertVector3("Translation", Vector3.Zero);
+            visual.Scale = Vector3.One;
+        }
+        PrevPreviewImage.Source = CurrentPreviewImage.Source = NextPreviewImage.Source = null;
     }
 
     private static void PopulateCardMetadata(
@@ -299,53 +241,44 @@ public sealed partial class ParallaxViewportStage : UserControl
         hostText.Text = WedgedUiHelpers.ExtractDisplayHost(tab.Url);
     }
 
-    private async Task CaptureAndApplyLivePreviewAsync(
-        IWebViewHostService webViewHost,
-        string tabId,
-        Image targetImage,
-        int session)
+    private void ShowPreview(TabNodeSnapshot? tab, Image image, IWebViewHostService? host)
     {
-        try
+        if (tab == null) return;
+        if (_decoded.TryGetValue(tab.Id, out var cached) && cached.Url == tab.Url)
         {
-            var bytes = await webViewHost.CaptureTabPreviewPngAsync(tabId);
-            if (bytes is { Length: > 0 } && session == _scrubSessionId)
-            {
-                await ApplyPreviewBytesAsync(bytes, targetImage, session);
-            }
+            image.Source = cached.Image;
+            image.Visibility = Visibility.Visible;
         }
-        catch
+        else if (host?.GetCachedTabPreviewPng(tab.Id) is { Length: > 0 } bytes)
         {
-            // Keep branded fallback card visible on capture error
+            _ = WarmAsync(tab, bytes, image);
         }
     }
 
-    private async Task ApplyPreviewBytesAsync(byte[] pngBytes, Image targetImage, int session)
+    // Decode before the next gesture. Keep a small working set of GPU-ready
+    // images in addition to the host's larger, compressed preview cache.
+    public async Task WarmAsync(TabNodeSnapshot tab, byte[] pngBytes, Image? target = null)
     {
+        var session = Session;
         try
         {
             using var stream = new InMemoryRandomAccessStream();
             await stream.WriteAsync(pngBytes.AsBuffer());
             stream.Seek(0);
-
-            if (session != _scrubSessionId)
-            {
-                return;
-            }
-
             var bitmap = new BitmapImage();
             await bitmap.SetSourceAsync(stream);
-
-            if (session != _scrubSessionId)
+            _decoded.Remove(tab.Id);
+            if (_decoded.Count >= 5) _decoded.Remove(_decoded.Keys.First());
+            _decoded.Add(tab.Id, (tab.Url, bitmap));
+            if (target != null && session == Session && _isActive)
             {
-                return;
+                target.Source = bitmap;
+                target.Visibility = Visibility.Visible;
             }
-
-            targetImage.Source = bitmap;
-            targetImage.Visibility = Visibility.Visible;
         }
-        catch
+        catch (Exception ex)
         {
-            // Keep branded fallback card visible on decode error
+            System.Diagnostics.Debug.WriteLine(ex);
         }
     }
 }

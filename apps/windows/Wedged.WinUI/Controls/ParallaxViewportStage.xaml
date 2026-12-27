@@ -4,13 +4,13 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     IsHitTestVisible="False"
-    Visibility="Collapsed">
+    Opacity="0">
 
     <!--
         120Hz Compositor-Driven Dual-Viewport Parallax Pan Stage.
         Completely hidden & hit-test-transparent at rest.
         Activated ONLY during Narrow Mode horizontal capsule scrubbing so current & adjacent
-        webpages slide side-by-side (14dip gap, 0.96->1.0 depth scale) in lockstep with the capsule.
+        webpages slide side-by-side (14dip gap, 0.95->1.0 depth scale) in lockstep with the capsule.
     -->
     <Grid
         x:Name="StageRootGrid"
@@ -22,8 +22,8 @@
             x:Name="PrevCardBorder"
             Background="{ThemeResource WedgedPreviewCanvasBrush}"
             BorderBrush="{ThemeResource WedgedViewportFrameStrokeBrush}"
-            BorderThickness="1"
-            CornerRadius="12"
+            BorderThickness="0"
+            CornerRadius="0"
             Visibility="Collapsed">
             <Grid>
                 <StackPanel
@@ -73,7 +73,7 @@
 
                 <Image
                     x:Name="PrevPreviewImage"
-                    Stretch="UniformToFill"
+                    Stretch="Fill"
                     Visibility="Collapsed" />
             </Grid>
         </Border>
@@ -83,8 +83,8 @@
             x:Name="CurrentCardBorder"
             Background="{ThemeResource WedgedPreviewCanvasBrush}"
             BorderBrush="{ThemeResource WedgedViewportFrameStrokeBrush}"
-            BorderThickness="1"
-            CornerRadius="12">
+            BorderThickness="0"
+            CornerRadius="0">
             <Grid>
                 <StackPanel
                     x:Name="CurrentFallbackPanel"
@@ -133,7 +133,7 @@
 
                 <Image
                     x:Name="CurrentPreviewImage"
-                    Stretch="UniformToFill"
+                    Stretch="Fill"
                     Visibility="Collapsed" />
             </Grid>
         </Border>
@@ -143,8 +143,8 @@
             x:Name="NextCardBorder"
             Background="{ThemeResource WedgedPreviewCanvasBrush}"
             BorderBrush="{ThemeResource WedgedViewportFrameStrokeBrush}"
-            BorderThickness="1"
-            CornerRadius="12"
+            BorderThickness="0"
+            CornerRadius="0"
             Visibility="Collapsed">
             <Grid>
                 <StackPanel
@@ -194,7 +194,7 @@
 
                 <Image
                     x:Name="NextPreviewImage"
-                    Stretch="UniformToFill"
+                    Stretch="Fill"
                     Visibility="Collapsed" />
             </Grid>
         </Border>
