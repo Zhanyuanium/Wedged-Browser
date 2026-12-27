@@ -1,0 +1,343 @@
+{
+  "app": "Wedged",
+  "package": "app.doubao.wedged",
+  "defaults": {
+    "desktop": "threshold-classic",
+    "mobile": "threshold-classic",
+    "system": "wedged-glyph-mono"
+  },
+  "monochromeManifest": "source/monochrome/manifest.json",
+  "variants": [
+    {
+      "id": "threshold-classic",
+      "name": {
+        "en": "Threshold Classic",
+        "zh-CN": "微启门扉·经典"
+      },
+      "sources": {
+        "mobile": "source/mobile/threshold-classic.svg",
+        "monochrome": "source/monochrome/threshold-classic-mono.svg",
+        "desktop": "source/desktop/threshold-classic.svg"
+      },
+      "windows": [
+        "dist/windows/default/AppIcon.ico",
+        "dist/windows/default/Square44x44Logo.scale-200.png",
+        "dist/windows/default/Square44x44Logo.targetsize-24_altform-unplated.png",
+        "dist/windows/default/Square44x44Logo.targetsize-48_altform-lightunplated.png",
+        "dist/windows/default/Square150x150Logo.scale-200.png",
+        "dist/windows/default/StoreLogo.png",
+        "dist/windows/default/StoreLogo.scale-200.png",
+        "dist/windows/default/LockScreenLogo.scale-200.png",
+        "dist/windows/default/AppIcon-512.png"
+      ],
+      "macos": {
+        "iconset": "dist/macos/default/AppIcon.iconset",
+        "appiconset": "dist/macos/default/AppIcon.appiconset",
+        "icns": "dist/macos/default/AppIcon.icns"
+      },
+      "ios": "dist/ios/AppIcon.appiconset",
+      "android": {
+        "launcher": [
+          "dist/android/default/mipmap-mdpi/ic_launcher.png",
+          "dist/android/default/mipmap-hdpi/ic_launcher.png",
+          "dist/android/default/mipmap-xhdpi/ic_launcher.png",
+          "dist/android/default/mipmap-xxhdpi/ic_launcher.png",
+          "dist/android/default/mipmap-xxxhdpi/ic_launcher.png"
+        ],
+        "playStore": "dist/android/default/ic_launcher-playstore.png",
+        "monochrome": [
+          "dist/android/default/monochrome/drawable-mdpi/ic_launcher_monochrome.png",
+          "dist/android/default/monochrome/drawable-hdpi/ic_launcher_monochrome.png",
+          "dist/android/default/monochrome/drawable-xhdpi/ic_launcher_monochrome.png",
+          "dist/android/default/monochrome/drawable-xxhdpi/ic_launcher_monochrome.png",
+          "dist/android/default/monochrome/drawable-xxxhdpi/ic_launcher_monochrome.png"
+        ],
+        "scale": 0.65
+      }
+    },
+    {
+      "id": "threshold-dramatic",
+      "name": {
+        "en": "Threshold Dramatic",
+        "zh-CN": "斜隙张力"
+      },
+      "sources": {
+        "mobile": "source/mobile/threshold-dramatic.svg",
+        "monochrome": "source/monochrome/threshold-dramatic-mono.svg"
+      },
+      "ios": "dist/ios/AppIcon-Dramatic.appiconset",
+      "android": {
+        "launcher": [
+          "dist/android/alt-dramatic/mipmap-mdpi/ic_launcher.png",
+          "dist/android/alt-dramatic/mipmap-hdpi/ic_launcher.png",
+          "dist/android/alt-dramatic/mipmap-xhdpi/ic_launcher.png",
+          "dist/android/alt-dramatic/mipmap-xxhdpi/ic_launcher.png",
+          "dist/android/alt-dramatic/mipmap-xxxhdpi/ic_launcher.png"
+        ],
+        "playStore": "dist/android/alt-dramatic/ic_launcher-playstore.png",
+        "monochrome": [
+          "dist/android/alt-dramatic/monochrome/drawable-mdpi/ic_launcher_monochrome.png",
+          "dist/android/alt-dramatic/monochrome/drawable-hdpi/ic_launcher_monochrome.png",
+          "dist/android/alt-dramatic/monochrome/drawable-xhdpi/ic_launcher_monochrome.png",
+          "dist/android/alt-dramatic/monochrome/drawable-xxhdpi/ic_launcher_monochrome.png",
+          "dist/android/alt-dramatic/monochrome/drawable-xxxhdpi/ic_launcher_monochrome.png"
+        ],
+        "scale": 0.64
+      }
+    },
+    {
+      "id": "threshold-glass",
+      "name": {
+        "en": "Threshold Glass",
+        "zh-CN": "液态霜玻"
+      },
+      "sources": {
+        "mobile": "source/mobile/threshold-glass.svg",
+        "monochrome": "source/monochrome/threshold-glass-mono.svg"
+      },
+      "ios": "dist/ios/AppIcon-Glass.appiconset",
+      "android": {
+        "launcher": [
+          "dist/android/alt-glass/mipmap-mdpi/ic_launcher.png",
+          "dist/android/alt-glass/mipmap-hdpi/ic_launcher.png",
+          "dist/android/alt-glass/mipmap-xhdpi/ic_launcher.png",
+          "dist/android/alt-glass/mipmap-xxhdpi/ic_launcher.png",
+          "dist/android/alt-glass/mipmap-xxxhdpi/ic_launcher.png"
+        ],
+        "playStore": "dist/android/alt-glass/ic_launcher-playstore.png",
+        "monochrome": [
+          "dist/android/alt-glass/monochrome/drawable-mdpi/ic_launcher_monochrome.png",
+          "dist/android/alt-glass/monochrome/drawable-hdpi/ic_launcher_monochrome.png",
+          "dist/android/alt-glass/monochrome/drawable-xhdpi/ic_launcher_monochrome.png",
+          "dist/android/alt-glass/monochrome/drawable-xxhdpi/ic_launcher_monochrome.png",
+          "dist/android/alt-glass/monochrome/drawable-xxxhdpi/ic_launcher_monochrome.png"
+        ],
+        "scale": 0.66
+      }
+    },
+    {
+      "id": "floating-classic",
+      "name": {
+        "en": "Floating Threshold Classic",
+        "zh-CN": "浮光双翼·经典"
+      },
+      "sources": {
+        "mobile": "source/mobile/floating-classic.svg",
+        "monochrome": "source/monochrome/floating-classic-mono.svg",
+        "desktop": "source/desktop/floating-classic.svg"
+      },
+      "windows": [
+        "dist/windows/alt-floating-classic/AppIcon.ico",
+        "dist/windows/alt-floating-classic/Square44x44Logo.scale-200.png",
+        "dist/windows/alt-floating-classic/Square44x44Logo.targetsize-24_altform-unplated.png",
+        "dist/windows/alt-floating-classic/Square44x44Logo.targetsize-48_altform-lightunplated.png",
+        "dist/windows/alt-floating-classic/Square150x150Logo.scale-200.png",
+        "dist/windows/alt-floating-classic/StoreLogo.png",
+        "dist/windows/alt-floating-classic/StoreLogo.scale-200.png",
+        "dist/windows/alt-floating-classic/LockScreenLogo.scale-200.png",
+        "dist/windows/alt-floating-classic/AppIcon-512.png"
+      ],
+      "macos": {
+        "iconset": "dist/macos/alt-floating-classic/AppIcon.iconset",
+        "appiconset": "dist/macos/alt-floating-classic/AppIcon.appiconset",
+        "icns": "dist/macos/alt-floating-classic/AppIcon.icns"
+      },
+      "ios": "dist/ios/AppIcon-FloatingClassic.appiconset",
+      "android": {
+        "launcher": [
+          "dist/android/alt-floating-classic/mipmap-mdpi/ic_launcher.png",
+          "dist/android/alt-floating-classic/mipmap-hdpi/ic_launcher.png",
+          "dist/android/alt-floating-classic/mipmap-xhdpi/ic_launcher.png",
+          "dist/android/alt-floating-classic/mipmap-xxhdpi/ic_launcher.png",
+          "dist/android/alt-floating-classic/mipmap-xxxhdpi/ic_launcher.png"
+        ],
+        "playStore": "dist/android/alt-floating-classic/ic_launcher-playstore.png",
+        "monochrome": [
+          "dist/android/alt-floating-classic/monochrome/drawable-mdpi/ic_launcher_monochrome.png",
+          "dist/android/alt-floating-classic/monochrome/drawable-hdpi/ic_launcher_monochrome.png",
+          "dist/android/alt-floating-classic/monochrome/drawable-xhdpi/ic_launcher_monochrome.png",
+          "dist/android/alt-floating-classic/monochrome/drawable-xxhdpi/ic_launcher_monochrome.png",
+          "dist/android/alt-floating-classic/monochrome/drawable-xxxhdpi/ic_launcher_monochrome.png"
+        ],
+        "scale": 0.68
+      }
+    },
+    {
+      "id": "floating-luminous",
+      "name": {
+        "en": "Floating Threshold Luminous",
+        "zh-CN": "浮光双翼·极简霜玻"
+      },
+      "sources": {
+        "mobile": "source/mobile/floating-luminous.svg",
+        "monochrome": "source/monochrome/floating-luminous-mono.svg"
+      },
+      "ios": "dist/ios/AppIcon-FloatingLuminous.appiconset",
+      "android": {
+        "launcher": [
+          "dist/android/alt-floating-luminous/mipmap-mdpi/ic_launcher.png",
+          "dist/android/alt-floating-luminous/mipmap-hdpi/ic_launcher.png",
+          "dist/android/alt-floating-luminous/mipmap-xhdpi/ic_launcher.png",
+          "dist/android/alt-floating-luminous/mipmap-xxhdpi/ic_launcher.png",
+          "dist/android/alt-floating-luminous/mipmap-xxxhdpi/ic_launcher.png"
+        ],
+        "playStore": "dist/android/alt-floating-luminous/ic_launcher-playstore.png",
+        "monochrome": [
+          "dist/android/alt-floating-luminous/monochrome/drawable-mdpi/ic_launcher_monochrome.png",
+          "dist/android/alt-floating-luminous/monochrome/drawable-hdpi/ic_launcher_monochrome.png",
+          "dist/android/alt-floating-luminous/monochrome/drawable-xhdpi/ic_launcher_monochrome.png",
+          "dist/android/alt-floating-luminous/monochrome/drawable-xxhdpi/ic_launcher_monochrome.png",
+          "dist/android/alt-floating-luminous/monochrome/drawable-xxxhdpi/ic_launcher_monochrome.png"
+        ],
+        "scale": 0.68
+      }
+    }
+  ],
+  "monochrome": [
+    {
+      "id": "threshold-classic-mono",
+      "name": {
+        "en": "Threshold Classic Monochrome",
+        "zh-CN": "微启门扉·经典单色"
+      },
+      "source": "source/monochrome/threshold-classic-mono.svg",
+      "windows": {
+        "light": [
+          "dist/windows/monochrome/threshold-classic-mono-light.ico",
+          "dist/windows/monochrome/32/threshold-classic-mono-light.png",
+          "dist/windows/monochrome/48/threshold-classic-mono-light.png",
+          "dist/windows/monochrome/256/threshold-classic-mono-light.png"
+        ],
+        "dark": [
+          "dist/windows/monochrome/threshold-classic-mono-dark.ico",
+          "dist/windows/monochrome/32/threshold-classic-mono-dark.png",
+          "dist/windows/monochrome/48/threshold-classic-mono-dark.png",
+          "dist/windows/monochrome/256/threshold-classic-mono-dark.png"
+        ]
+      },
+      "macos": "dist/macos/menubar/WedgedMenuBar-threshold-classic-mono.imageset"
+    },
+    {
+      "id": "threshold-dramatic-mono",
+      "name": {
+        "en": "Threshold Dramatic Monochrome",
+        "zh-CN": "斜隙张力·单色高对比"
+      },
+      "source": "source/monochrome/threshold-dramatic-mono.svg",
+      "windows": {
+        "light": [
+          "dist/windows/monochrome/threshold-dramatic-mono-light.ico",
+          "dist/windows/monochrome/32/threshold-dramatic-mono-light.png",
+          "dist/windows/monochrome/48/threshold-dramatic-mono-light.png",
+          "dist/windows/monochrome/256/threshold-dramatic-mono-light.png"
+        ],
+        "dark": [
+          "dist/windows/monochrome/threshold-dramatic-mono-dark.ico",
+          "dist/windows/monochrome/32/threshold-dramatic-mono-dark.png",
+          "dist/windows/monochrome/48/threshold-dramatic-mono-dark.png",
+          "dist/windows/monochrome/256/threshold-dramatic-mono-dark.png"
+        ]
+      },
+      "macos": "dist/macos/menubar/WedgedMenuBar-threshold-dramatic-mono.imageset"
+    },
+    {
+      "id": "threshold-glass-mono",
+      "name": {
+        "en": "Threshold Glass Monochrome",
+        "zh-CN": "液态霜玻·极简单色"
+      },
+      "source": "source/monochrome/threshold-glass-mono.svg",
+      "windows": {
+        "light": [
+          "dist/windows/monochrome/threshold-glass-mono-light.ico",
+          "dist/windows/monochrome/32/threshold-glass-mono-light.png",
+          "dist/windows/monochrome/48/threshold-glass-mono-light.png",
+          "dist/windows/monochrome/256/threshold-glass-mono-light.png"
+        ],
+        "dark": [
+          "dist/windows/monochrome/threshold-glass-mono-dark.ico",
+          "dist/windows/monochrome/32/threshold-glass-mono-dark.png",
+          "dist/windows/monochrome/48/threshold-glass-mono-dark.png",
+          "dist/windows/monochrome/256/threshold-glass-mono-dark.png"
+        ]
+      },
+      "macos": "dist/macos/menubar/WedgedMenuBar-threshold-glass-mono.imageset"
+    },
+    {
+      "id": "floating-classic-mono",
+      "name": {
+        "en": "Floating Threshold Classic Monochrome",
+        "zh-CN": "浮光双翼·经典单色"
+      },
+      "source": "source/monochrome/floating-classic-mono.svg",
+      "windows": {
+        "light": [
+          "dist/windows/monochrome/floating-classic-mono-light.ico",
+          "dist/windows/monochrome/32/floating-classic-mono-light.png",
+          "dist/windows/monochrome/48/floating-classic-mono-light.png",
+          "dist/windows/monochrome/256/floating-classic-mono-light.png"
+        ],
+        "dark": [
+          "dist/windows/monochrome/floating-classic-mono-dark.ico",
+          "dist/windows/monochrome/32/floating-classic-mono-dark.png",
+          "dist/windows/monochrome/48/floating-classic-mono-dark.png",
+          "dist/windows/monochrome/256/floating-classic-mono-dark.png"
+        ]
+      },
+      "macos": "dist/macos/menubar/WedgedMenuBar-floating-classic-mono.imageset"
+    },
+    {
+      "id": "floating-luminous-mono",
+      "name": {
+        "en": "Floating Threshold Luminous Monochrome",
+        "zh-CN": "浮光双翼·极简霜玻单色"
+      },
+      "source": "source/monochrome/floating-luminous-mono.svg",
+      "windows": {
+        "light": [
+          "dist/windows/monochrome/floating-luminous-mono-light.ico",
+          "dist/windows/monochrome/32/floating-luminous-mono-light.png",
+          "dist/windows/monochrome/48/floating-luminous-mono-light.png",
+          "dist/windows/monochrome/256/floating-luminous-mono-light.png"
+        ],
+        "dark": [
+          "dist/windows/monochrome/floating-luminous-mono-dark.ico",
+          "dist/windows/monochrome/32/floating-luminous-mono-dark.png",
+          "dist/windows/monochrome/48/floating-luminous-mono-dark.png",
+          "dist/windows/monochrome/256/floating-luminous-mono-dark.png"
+        ]
+      },
+      "macos": "dist/macos/menubar/WedgedMenuBar-floating-luminous-mono.imageset"
+    },
+    {
+      "id": "wedged-glyph-mono",
+      "name": {
+        "en": "Wedged Micro System Glyph",
+        "zh-CN": "微缩托盘字形（16px–24px 专用）"
+      },
+      "source": "source/monochrome/wedged-glyph-mono.svg",
+      "windows": {
+        "light": [
+          "dist/windows/monochrome/wedged-glyph-mono-light.ico",
+          "dist/windows/monochrome/32/wedged-glyph-mono-light.png",
+          "dist/windows/monochrome/48/wedged-glyph-mono-light.png",
+          "dist/windows/monochrome/256/wedged-glyph-mono-light.png"
+        ],
+        "dark": [
+          "dist/windows/monochrome/wedged-glyph-mono-dark.ico",
+          "dist/windows/monochrome/32/wedged-glyph-mono-dark.png",
+          "dist/windows/monochrome/48/wedged-glyph-mono-dark.png",
+          "dist/windows/monochrome/256/wedged-glyph-mono-dark.png"
+        ]
+      },
+      "macos": "dist/macos/menubar/WedgedMenuBar.imageset",
+      "android": [
+        "dist/android/notification/drawable-mdpi/ic_stat_wedged.png",
+        "dist/android/notification/drawable-hdpi/ic_stat_wedged.png",
+        "dist/android/notification/drawable-xhdpi/ic_stat_wedged.png",
+        "dist/android/notification/drawable-xxhdpi/ic_stat_wedged.png",
+        "dist/android/notification/drawable-xxxhdpi/ic_stat_wedged.png"
+      ]
+    }
+  ]
+}

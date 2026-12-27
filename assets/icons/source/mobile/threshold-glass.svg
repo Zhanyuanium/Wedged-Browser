@@ -1,0 +1,239 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Wedged - Full-Bleed Ajar Door Liquid Frost Glass">
+  <defs>
+    <!-- Soft glassmorphic elevation & specular bloom filters -->
+    <filter id="v3c-letter-shadow" x="-30%" y="-30%" width="160%" height="165%">
+      <feDropShadow dx="-6" dy="15" stdDeviation="14" flood-color="#030B17" flood-opacity="0.50"/>
+      <feDropShadow dx="1" dy="4" stdDeviation="4" flood-color="#0A1B30" flood-opacity="0.28"/>
+    </filter>
+    <filter id="v3c-dawn-bloom" x="-90%" y="-15%" width="280%" height="130%">
+      <feGaussianBlur stdDeviation="20"/>
+    </filter>
+    <filter id="v3c-glass-blur" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="30"/>
+    </filter>
+    <filter id="v3c-wax-shadow" x="-50%" y="-50%" width="200%" height="200%">
+      <feDropShadow dx="0" dy="4.5" stdDeviation="5" flood-color="#4A1A04" flood-opacity="0.52"/>
+    </filter>
+    <filter id="v3c-door-shadow" x="-25%" y="-10%" width="150%" height="120%">
+      <feDropShadow dx="10" dy="2" stdDeviation="11" flood-color="#030A16" flood-opacity="0.48"/>
+    </filter>
+
+    <!-- Full-bleed opaque deep winter slate glass base -->
+    <linearGradient id="v3c-canvas-base" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#193554"/>
+      <stop offset="52%" stop-color="#0E2138"/>
+      <stop offset="100%" stop-color="#081424"/>
+    </linearGradient>
+
+    <!-- Liquid frosted glass left door face (no traditional wood panels) -->
+    <linearGradient id="v3c-glass-door" x1="0.06" y1="0.04" x2="0.94" y2="0.96">
+      <stop offset="0%" stop-color="#2D527A"/>
+      <stop offset="38%" stop-color="#1C395A"/>
+      <stop offset="76%" stop-color="#112640"/>
+      <stop offset="100%" stop-color="#0B192B"/>
+    </linearGradient>
+    <linearGradient id="v3c-glass-sheen" x1="0.05" y1="0" x2="0.88" y2="0.82">
+      <stop offset="0%" stop-color="#E6F6FF" stop-opacity="0.30"/>
+      <stop offset="34%" stop-color="#A8D6F5" stop-opacity="0.11"/>
+      <stop offset="68%" stop-color="#5B8FB8" stop-opacity="0.03"/>
+      <stop offset="100%" stop-color="#0B192B" stop-opacity="0"/>
+    </linearGradient>
+    <radialGradient id="v3c-glass-refract" cx="0.84" cy="0.46" r="0.68">
+      <stop offset="0%" stop-color="#BCE4FF" stop-opacity="0.34"/>
+      <stop offset="48%" stop-color="#6FA7D4" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#0B192B" stop-opacity="0"/>
+    </radialGradient>
+    <!-- Translucent ice-glass thickness bevel along door edge -->
+    <linearGradient id="v3c-glass-thickness" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#B8E2FC"/>
+      <stop offset="36%" stop-color="#588AB5"/>
+      <stop offset="78%" stop-color="#25476B"/>
+      <stop offset="100%" stop-color="#132943"/>
+    </linearGradient>
+
+    <!-- Right frosted glass leaf (quiet, minimal dark slate) -->
+    <linearGradient id="v3c-right-glass" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#224163"/>
+      <stop offset="50%" stop-color="#132842"/>
+      <stop offset="100%" stop-color="#091525"/>
+    </linearGradient>
+    <linearGradient id="v3c-right-sheen" x1="0" y1="0.1" x2="0.8" y2="0.9">
+      <stop offset="0%" stop-color="#C8E8FF" stop-opacity="0.16"/>
+      <stop offset="42%" stop-color="#76A9D4" stop-opacity="0.04"/>
+      <stop offset="100%" stop-color="#091525" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Razor-sharp winter dawn cold light slit -->
+    <linearGradient id="v3c-dawn-slit" x1="0.55" y1="0" x2="0.45" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="32%" stop-color="#DFF3FF"/>
+      <stop offset="72%" stop-color="#90C8EC"/>
+      <stop offset="100%" stop-color="#4B7FA8"/>
+    </linearGradient>
+
+    <!-- Specular liquid-glass rim highlight & feathered amber kiss -->
+    <linearGradient id="v3c-rim-light" x1="0.1" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.98"/>
+      <stop offset="45%" stop-color="#CBEAFF" stop-opacity="0.72"/>
+      <stop offset="100%" stop-color="#6EA2CE" stop-opacity="0.28"/>
+    </linearGradient>
+    <linearGradient id="v3c-amber-rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#FFC470" stop-opacity="0"/>
+      <stop offset="45%" stop-color="#FFC470" stop-opacity="0.62"/>
+      <stop offset="70%" stop-color="#EE943A" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#EE943A" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Contemporary frosted origami paper letter -->
+    <linearGradient id="v3c-paper-main" x1="0.06" y1="0.06" x2="0.94" y2="0.94">
+      <stop offset="0%" stop-color="#FCFDFE"/>
+      <stop offset="44%" stop-color="#EEF3F9"/>
+      <stop offset="80%" stop-color="#D5E0EC"/>
+      <stop offset="100%" stop-color="#B9C9DA"/>
+    </linearGradient>
+    <linearGradient id="v3c-paper-flap" x1="0.16" y1="0" x2="0.84" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="56%" stop-color="#F2F6FB"/>
+      <stop offset="100%" stop-color="#DAE5F0"/>
+    </linearGradient>
+    <linearGradient id="v3c-paper-crease" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#6B89A8" stop-opacity="0.38"/>
+      <stop offset="100%" stop-color="#9BB4CE" stop-opacity="0.02"/>
+    </linearGradient>
+    <radialGradient id="v3c-paper-age" cx="0.82" cy="0.76" r="0.52">
+      <stop offset="0%" stop-color="#ECDFCE" stop-opacity="0.28"/>
+      <stop offset="100%" stop-color="#ECDFCE" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Jewelled warm amber wax seal -->
+    <radialGradient id="v3c-amber-aura" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0%" stop-color="#FFC56E" stop-opacity="0.60"/>
+      <stop offset="48%" stop-color="#E07D26" stop-opacity="0.20"/>
+      <stop offset="100%" stop-color="#E07D26" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="v3c-wax-fill" cx="0.34" cy="0.28" r="0.72">
+      <stop offset="0%" stop-color="#FFE2AD"/>
+      <stop offset="34%" stop-color="#EE943A"/>
+      <stop offset="74%" stop-color="#BA5319"/>
+      <stop offset="100%" stop-color="#7B2D08"/>
+    </radialGradient>
+    <linearGradient id="v3c-wax-rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFF0D4" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#8A340C" stop-opacity="0.62"/>
+    </linearGradient>
+
+    <clipPath id="v3c-fullbleed-clip">
+      <rect x="0" y="0" width="512" height="512"/>
+    </clipPath>
+    <clipPath id="v3c-left-door-clip">
+      <path d="M -10 -10 L 270 -10 L 216 522 L -10 522 Z"/>
+    </clipPath>
+    <!-- Clean modern origami envelope clip -->
+    <clipPath id="v3c-letter-clip">
+      <path d="
+        M -102 -74
+        L 122 -74
+        C 133 -74 141 -66 141 -55
+        L 141 -10
+        L 133 -4
+        L 141 2
+        L 141 55
+        C 141 66 133 74 122 74
+        L -102 74
+        C -112 74 -120 66 -120 55
+        L -120 -55
+        C -120 -66 -112 -74 -102 -74 Z
+      "/>
+    </clipPath>
+  </defs>
+
+  <!-- 100% Full-bleed opaque 512x512 canvas -->
+  <g clip-path="url(#v3c-fullbleed-clip)">
+    <rect x="0" y="0" width="512" height="512" fill="url(#v3c-canvas-base)"/>
+
+    <!-- Layer 1: Clean, razor-sharp winter dawn slit & right frosted glass plane -->
+    <path d="M 238 -20 L 356 -20 L 302 532 L 184 532 Z" fill="url(#v3c-dawn-slit)" opacity="0.42" filter="url(#v3c-dawn-bloom)"/>
+    <path d="M 270 -10 L 326 -10 L 272 522 L 216 522 Z" fill="url(#v3c-dawn-slit)"/>
+    <path d="M 292 -10 L 304 -10 L 250 522 L 240 522 Z" fill="#FFFFFF" opacity="0.94"/>
+
+    <!-- Minimalist right frosted glass plane -->
+    <path d="M 326 -10 L 522 -10 L 522 522 L 272 522 Z" fill="url(#v3c-right-glass)"/>
+    <path d="M 326 -10 L 522 -10 L 522 522 L 272 522 Z" fill="url(#v3c-right-sheen)"/>
+    <path d="M 326 -10 L 342 -10 L 288 522 L 272 522 Z" fill="#061120" fill-opacity="0.48"/>
+    <path d="M 326 -10 L 272 522" stroke="#EBF7FF" stroke-opacity="0.88" stroke-width="2.2"/>
+
+    <!-- Layer 2: Sleek, sculpted frosted origami letter wedged in the glass slit (safe zone 72..440) -->
+    <g filter="url(#v3c-letter-shadow)">
+      <g transform="translate(264, 264) rotate(-11)">
+        <g clip-path="url(#v3c-letter-clip)">
+          <rect x="-124" y="-78" width="270" height="156" fill="url(#v3c-paper-main)"/>
+          <rect x="-124" y="-78" width="270" height="156" fill="url(#v3c-paper-age)"/>
+
+          <!-- Geometric origami fold facets -->
+          <path d="M -120 74 L 22 -2 L 141 74 Z" fill="#B6C9DC" opacity="0.34"/>
+          <path d="M 141 -74 L 38 10 L 141 74 Z" fill="#C9D9E8" opacity="0.30"/>
+
+          <!-- Soft crease shadow under upper V-flap -->
+          <path d="
+            M -116 -68
+            L 14 25
+            C 20 29.5 28 29.5 34 25
+            L 136 -68 Z
+          " fill="url(#v3c-paper-crease)" transform="translate(0, 5.5)"/>
+
+          <!-- Crisp upper V-flap -->
+          <path d="
+            M -116 -76
+            L 136 -76
+            L 34 19
+            C 28 23.5 20 23.5 14 19 Z
+          " fill="url(#v3c-paper-flap)"/>
+
+          <!-- Razor-fine specular white fold highlights -->
+          <path d="M -112 -73 L 15 18.5 C 20 22.5 28 22.5 33 18.5 L 132 -73" fill="none" stroke="#FFFFFF" stroke-opacity="0.96" stroke-width="1.9"/>
+          <path d="M -102 -73 L 122 -73" stroke="#FFFFFF" stroke-opacity="0.98" stroke-width="1.6"/>
+
+          <!-- Subtle contact shadow where the letter tucks behind the frosted glass door -->
+          <path d="M -124 -78 L -32 -78 L -46 78 L -124 78 Z" fill="#071426" opacity="0.22"/>
+
+          <!-- Warm amber radiance -->
+          <circle cx="24" cy="19" r="62" fill="url(#v3c-amber-aura)"/>
+        </g>
+
+        <!-- Jewelled translucent-feel warm amber wax seal -->
+        <g filter="url(#v3c-wax-shadow)">
+          <circle cx="24" cy="19" r="27" fill="url(#v3c-wax-fill)"/>
+          <!-- Subtle glass-like upper specular arc on wax -->
+          <path d="M 9 6 C 15 -1 29 -3 38 4" fill="none" stroke="#FFF4DC" stroke-opacity="0.58" stroke-width="2.4" stroke-linecap="round"/>
+          <circle cx="24" cy="19" r="19.5" fill="none" stroke="url(#v3c-wax-rim)" stroke-width="2.1"/>
+          <!-- Clean minimalist W stamp -->
+          <path d="M 13.8 14.5 L 18.8 25.2 L 24 16.8 L 29.2 25.2 L 34.2 14.5" fill="none" stroke="#FFF1D6" stroke-opacity="0.94" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/>
+        </g>
+      </g>
+    </g>
+
+    <!-- Layer 3: Full-bleed Liquid Frost Glass left door (zero rigid panels) -->
+    <g filter="url(#v3c-door-shadow)">
+      <!-- Translucent thick ice-glass beveled edge -->
+      <path d="M 270 -10 L 288 -10 L 234 522 L 216 522 Z" fill="url(#v3c-glass-thickness)"/>
+
+      <!-- Silky frosted slate glass surface -->
+      <path d="M -10 -10 L 270 -10 L 216 522 L -10 522 Z" fill="url(#v3c-glass-door)"/>
+      <path d="M -10 -10 L 270 -10 L 216 522 L -10 522 Z" fill="url(#v3c-glass-sheen)"/>
+      <path d="M -10 -10 L 270 -10 L 216 522 L -10 522 Z" fill="url(#v3c-glass-refract)"/>
+
+      <!-- Soft internal liquid-glass luminous caustics clipped to left door -->
+      <g clip-path="url(#v3c-left-door-clip)">
+        <ellipse cx="70" cy="96" rx="145" ry="92" transform="rotate(-18 70 96)" fill="#BFE4FF" opacity="0.14" filter="url(#v3c-glass-blur)"/>
+        <ellipse cx="222" cy="316" rx="74" ry="150" transform="rotate(6 222 316)" fill="#DDF3FF" opacity="0.16" filter="url(#v3c-glass-blur)"/>
+        <ellipse cx="242" cy="272" rx="36" ry="74" fill="#FFBE66" opacity="0.18" filter="url(#v3c-glass-blur)"/>
+      </g>
+
+      <!-- Crisp liquid-glass specular edge highlight -->
+      <path d="M 270 -10 L 216 522" stroke="url(#v3c-rim-light)" stroke-width="3"/>
+      <path d="M 262 -10 L 208 522" stroke="#D8F0FF" stroke-opacity="0.22" stroke-width="1.2"/>
+      <!-- Softly feathered warm amber reflection kiss along the frost glass rim -->
+      <path d="M 248 198 L 234 342" stroke="url(#v3c-amber-rim)" stroke-width="4.2" stroke-linecap="round"/>
+    </g>
+  </g>
+</svg>

@@ -1,0 +1,290 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Wedged - Ajar Door &amp; Protruding Letter">
+  <defs>
+    <!-- Soft multi-layer elevation shadows -->
+    <filter id="v01a-body-shadow" x="-22%" y="-20%" width="144%" height="148%">
+      <feDropShadow dx="0" dy="22" stdDeviation="18" flood-color="#040B14" flood-opacity="0.46"/>
+      <feDropShadow dx="0" dy="6" stdDeviation="6" flood-color="#061221" flood-opacity="0.32"/>
+    </filter>
+    <filter id="v01a-letter-shadow" x="-28%" y="-28%" width="156%" height="160%">
+      <feDropShadow dx="-6" dy="16" stdDeviation="13" flood-color="#040B16" flood-opacity="0.48"/>
+      <feDropShadow dx="2" dy="4" stdDeviation="4" flood-color="#091829" flood-opacity="0.28"/>
+    </filter>
+    <filter id="v01a-dawn-bloom" x="-60%" y="-25%" width="220%" height="150%">
+      <feGaussianBlur stdDeviation="11"/>
+    </filter>
+    <filter id="v01a-wax-shadow" x="-50%" y="-50%" width="200%" height="200%">
+      <feDropShadow dx="0" dy="4" stdDeviation="4.5" flood-color="#4A1A04" flood-opacity="0.54"/>
+    </filter>
+
+    <!-- Door frame 3D outer casing (deep winter slate) -->
+    <linearGradient id="v01a-frame-side" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1E3958"/>
+      <stop offset="50%" stop-color="#102238"/>
+      <stop offset="100%" stop-color="#081322"/>
+    </linearGradient>
+    <linearGradient id="v01a-frame-base" x1="0" y1="0" x2="1" y2="0.8">
+      <stop offset="0%" stop-color="#0D1D30"/>
+      <stop offset="65%" stop-color="#081321"/>
+      <stop offset="100%" stop-color="#132942"/>
+    </linearGradient>
+
+    <!-- Main ajar door leaf (frosted winter slate glass with subtle 3D perspective) -->
+    <linearGradient id="v01a-door-face" x1="0.08" y1="0.02" x2="0.92" y2="0.98">
+      <stop offset="0%" stop-color="#294A6E"/>
+      <stop offset="42%" stop-color="#1A3350"/>
+      <stop offset="82%" stop-color="#10233A"/>
+      <stop offset="100%" stop-color="#0B192B"/>
+    </linearGradient>
+    <!-- Diagonal frost sheen across the door -->
+    <linearGradient id="v01a-door-sheen" x1="0" y1="0" x2="1" y2="0.9">
+      <stop offset="0%" stop-color="#D8F0FF" stop-opacity="0.22"/>
+      <stop offset="38%" stop-color="#8EC3E6" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#0B192B" stop-opacity="0"/>
+    </linearGradient>
+    <!-- 3D thickness edge of the ajar door leaf -->
+    <linearGradient id="v01a-door-thickness" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#5B8BB4"/>
+      <stop offset="35%" stop-color="#2B4E73"/>
+      <stop offset="100%" stop-color="#11253D"/>
+    </linearGradient>
+
+    <!-- Right recessed door jamb -->
+    <linearGradient id="v01a-right-jamb" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#2E5178"/>
+      <stop offset="55%" stop-color="#19324E"/>
+      <stop offset="100%" stop-color="#0D1D31"/>
+    </linearGradient>
+
+    <!-- Crisp frost rim light -->
+    <linearGradient id="v01a-rim-light" x1="0" y1="0" x2="0.3" y2="1">
+      <stop offset="0%" stop-color="#EEF8FF" stop-opacity="0.92"/>
+      <stop offset="45%" stop-color="#A8D3F0" stop-opacity="0.52"/>
+      <stop offset="100%" stop-color="#5582AB" stop-opacity="0.18"/>
+    </linearGradient>
+
+    <!-- Winter dawn light slit -->
+    <linearGradient id="v01a-dawn-slit" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#FAFDFF"/>
+      <stop offset="32%" stop-color="#D5EEFF"/>
+      <stop offset="72%" stop-color="#87BEE3"/>
+      <stop offset="100%" stop-color="#487AA3" stop-opacity="0.82"/>
+    </linearGradient>
+    <!-- Spilled morning light ray across the lower door -->
+    <linearGradient id="v01a-light-spill" x1="0.72" y1="0.18" x2="0.15" y2="0.95">
+      <stop offset="0%" stop-color="#E6F5FF" stop-opacity="0.44"/>
+      <stop offset="48%" stop-color="#9BC9E8" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#487AA3" stop-opacity="0"/>
+    </linearGradient>
+
+    <!-- Tattered frosted old letter paper -->
+    <linearGradient id="v01a-paper-main" x1="0.06" y1="0.06" x2="0.94" y2="0.94">
+      <stop offset="0%" stop-color="#FAFBFD"/>
+      <stop offset="42%" stop-color="#EBF0F6"/>
+      <stop offset="78%" stop-color="#D2DDE9"/>
+      <stop offset="100%" stop-color="#B5C5D6"/>
+    </linearGradient>
+    <linearGradient id="v01a-paper-flap" x1="0.15" y1="0" x2="0.85" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="56%" stop-color="#EFF4F9"/>
+      <stop offset="100%" stop-color="#D6E1EC"/>
+    </linearGradient>
+    <linearGradient id="v01a-paper-crease" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#6E8BA9" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#9BB4CE" stop-opacity="0.04"/>
+    </linearGradient>
+    <!-- Subtle warm parchment age tint near tattered edge -->
+    <radialGradient id="v01a-paper-age" cx="0.78" cy="0.72" r="0.55">
+      <stop offset="0%" stop-color="#EADBC8" stop-opacity="0.34"/>
+      <stop offset="100%" stop-color="#EADBC8" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Warm amber wax seal & aura -->
+    <radialGradient id="v01a-amber-aura" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0%" stop-color="#FFC168" stop-opacity="0.52"/>
+      <stop offset="48%" stop-color="#E07D26" stop-opacity="0.18"/>
+      <stop offset="100%" stop-color="#E07D26" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="v01a-wax-fill" cx="0.35" cy="0.30" r="0.70">
+      <stop offset="0%" stop-color="#FFD996"/>
+      <stop offset="36%" stop-color="#EC9138"/>
+      <stop offset="76%" stop-color="#B85017"/>
+      <stop offset="100%" stop-color="#7B2D08"/>
+    </radialGradient>
+    <linearGradient id="v01a-wax-rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFE8BD" stop-opacity="0.90"/>
+      <stop offset="100%" stop-color="#87310A" stop-opacity="0.65"/>
+    </linearGradient>
+
+    <!-- Clip for interior of the recessed threshold casing -->
+    <clipPath id="v01a-casing-clip">
+      <path d="M 110 80 L 368 88 C 386 88.6 400 103 400 121 L 392 400 C 391.4 418 377 432 359 431.4 L 106 420 C 88 419.2 74 404.5 74.6 386.5 L 82 108 C 82.6 92 94.5 79.5 110 80 Z"/>
+    </clipPath>
+  </defs>
+
+  <!-- 100% Transparent canvas: standalone sculpted 3D winter threshold -->
+  <!-- Layer 1: 3D doorway casing, glowing winter dawn slit, and right recessed jamb -->
+  <g filter="url(#v01a-body-shadow)">
+    <!-- 3D extruded dark bevel base (bottom & left architectural thickness) -->
+    <path d="
+      M 102 88
+      L 360 96
+      C 378 96.6 392 111 392 129
+      L 384 410
+      C 383.4 428 369 442 351 441.4
+      L 98 430
+      C 80 429.2 66 414.5 66.6 396.5
+      L 74 116
+      C 74.6 100 86.5 87.5 102 88 Z
+    " fill="url(#v01a-frame-base)"/>
+
+    <!-- Main sculpted winter doorway casing -->
+    <path d="
+      M 110 80
+      L 368 88
+      C 386 88.6 400 103 400 121
+      L 392 400
+      C 391.4 418 377 432 359 431.4
+      L 106 420
+      C 88 419.2 74 404.5 74.6 386.5
+      L 82 108
+      C 82.6 92 94.5 79.5 110 80 Z
+    " fill="url(#v01a-frame-side)"/>
+
+    <g clip-path="url(#v01a-casing-clip)">
+      <!-- Glowing winter dawn slit inside the ajar doorway -->
+      <path d="M 278 80 L 348 82 L 328 432 L 258 430 Z" fill="url(#v01a-dawn-slit)" opacity="0.34" filter="url(#v01a-dawn-bloom)"/>
+      <path d="M 294 82 L 342 84 L 324 432 L 274 430 Z" fill="url(#v01a-dawn-slit)"/>
+      <!-- Pure ice-white dawn core ray -->
+      <path d="M 312 86 L 323 86 L 306 428 L 297 428 Z" fill="#FFFFFF" opacity="0.78"/>
+
+      <!-- Right narrow door jamb / frame edge -->
+      <path d="M 342 84 L 402 86 L 394 434 L 324 432 Z" fill="url(#v01a-right-jamb)"/>
+      <!-- Inner shadow bevel of right jamb -->
+      <path d="M 342 84 L 355 96 L 339 422 L 324 432 Z" fill="#091627" fill-opacity="0.56"/>
+      <path d="M 342 84 L 324 432" stroke="#E8F6FF" stroke-opacity="0.78" stroke-width="2"/>
+    </g>
+  </g>
+
+  <!-- Layer 2: Tattered old letter wedged into the door slit and boldly breaking past the right & bottom silhouette -->
+  <g filter="url(#v01a-letter-shadow)">
+    <g transform="translate(322, 294) rotate(-13)">
+      <!-- Main envelope silhouette with subtle tattered notches (left end tucked cleanly behind left door; right/bottom breaks out to ~x=462, y=426) -->
+      <path d="
+        M -102 -72
+        L 124 -72
+        C 134 -72 142 -64 142 -54
+        L 142 -12
+        L 133 -6
+        L 142 1
+        L 142 58
+        C 142 68 134 76 124 76
+        L 26 76
+        L 19 69
+        L 11 76
+        L -102 76
+        C -112 76 -120 68 -120 58
+        L -120 -54
+        C -120 -64 -112 -72 -102 -72 Z
+      " fill="url(#v01a-paper-main)"/>
+
+      <!-- Subtle weathered parchment warmth near the exposed corner -->
+      <path d="
+        M -102 -72
+        L 124 -72
+        C 134 -72 142 -64 142 -54
+        L 142 58
+        C 142 68 134 76 124 76
+        L -102 76 Z
+      " fill="url(#v01a-paper-age)"/>
+
+      <!-- Paper fold planes for crisp 3D depth -->
+      <path d="M -116 72 L 6 0 L 138 72 Z" fill="#B5C9DC" opacity="0.34"/>
+      <path d="M 140 -66 L 26 10 L 140 68 Z" fill="#C7D7E7" opacity="0.32"/>
+
+      <!-- Crease drop shadow under upper V-flap -->
+      <path d="
+        M -114 -66
+        L -2 26
+        C 4 30.5 12 30.5 18 26
+        L 136 -66 Z
+      " fill="url(#v01a-paper-crease)" transform="translate(0, 6)"/>
+
+      <!-- Upper V-flap (forms subtle W valley with the angled dawn beam) -->
+      <path d="
+        M -114 -72
+        L 136 -72
+        L 18 20
+        C 12 24.5 4 24.5 -2 20 Z
+      " fill="url(#v01a-paper-flap)"/>
+
+      <!-- Crisp white paper edge highlights -->
+      <path d="M -110 -70 L -1 19 C 4 23 12 23 17 19 L 133 -70" fill="none" stroke="#FFFFFF" stroke-opacity="0.92" stroke-width="1.8"/>
+      <path d="M -102 -71 L 124 -71" stroke="#FFFFFF" stroke-opacity="0.95" stroke-width="1.5"/>
+
+      <!-- Contact pinch shadow where the letter is gripped by the ajar door -->
+      <path d="M -120 -72 L -46 -72 L -28 76 L -120 76 Z" fill="#091728" opacity="0.22"/>
+
+      <!-- Warm amber glow radiating onto cold frosted paper -->
+      <circle cx="8" cy="20" r="56" fill="url(#v01a-amber-aura)"/>
+
+      <!-- Sculpted warm amber wax seal -->
+      <g filter="url(#v01a-wax-shadow)">
+        <path d="
+          M 8 -5
+          C 22 -6 33 3 34 17
+          C 35 31 25 44 10 45
+          C -5 46 -17 36 -18 21
+          C -19 7 -7 -4 8 -5 Z
+        " fill="url(#v01a-wax-fill)"/>
+        <circle cx="8" cy="20" r="17" fill="none" stroke="url(#v01a-wax-rim)" stroke-width="2.1"/>
+        <!-- Minimalist W crest stamped in warm wax -->
+        <path d="M -1 15.5 L 3.5 25 L 8 17.5 L 12.5 25 L 17 15.5" fill="none" stroke="#FFEAC4" stroke-opacity="0.88" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+    </g>
+  </g>
+
+  <!-- Layer 3: Full seamless foreground left door leaf gripping the wedged letter -->
+  <g clip-path="url(#v01a-casing-clip)">
+    <!-- 3D thickness bevel along the ajar inner edge of the left door -->
+    <path d="M 294 84 L 307 95 L 290 421 L 276 430 Z" fill="url(#v01a-door-thickness)"/>
+
+    <!-- Complete left frosted slate door leaf (zero patch seams) -->
+    <path d="
+      M 74 80
+      L 294 84
+      L 276 430
+      L 74 422 Z
+    " fill="url(#v01a-door-face)"/>
+    <path d="
+      M 74 80
+      L 294 84
+      L 276 430
+      L 74 422 Z
+    " fill="url(#v01a-door-sheen)"/>
+
+    <!-- Subtle architectural recessed door panels -->
+    <path d="M 108 114 L 254 118 L 248 248 L 105 245 Z" fill="#0B192B" fill-opacity="0.42" stroke="#85B4DB" stroke-opacity="0.18" stroke-width="1.3"/>
+    <path d="M 105 268 L 247 271 L 241 392 L 102 387 Z" fill="#0B192B" fill-opacity="0.38" stroke="#85B4DB" stroke-opacity="0.15" stroke-width="1.3"/>
+
+    <!-- Diagonal winter morning light beam spilling across the door surface -->
+    <path d="M 294 84 L 276 430 L 154 424 Z" fill="url(#v01a-light-spill)"/>
+
+    <!-- Crisp frost rim highlight along the gripping inner door edge -->
+    <path d="M 294 84 L 276 430" stroke="url(#v01a-rim-light)" stroke-width="2.6"/>
+    <!-- Subtle warm amber bounce light reflected onto the icy door edge near the letter -->
+    <path d="M 285 248 L 280 348" stroke="#FFC06B" stroke-opacity="0.44" stroke-width="3.2" stroke-linecap="round"/>
+  </g>
+
+  <!-- Crisp outer frost rim highlight around the door frame (left/top/bottom arcs) -->
+  <path d="
+    M 392 400
+    C 391.4 418 377 432 359 431.4
+    L 106 420
+    C 88 419.2 74 404.5 74.6 386.5
+    L 82 108
+    C 82.6 92 94.5 79.5 110 80
+    L 368 88
+    C 386 88.6 400 103 400 121
+    L 398 186
+  " fill="none" stroke="url(#v01a-rim-light)" stroke-width="1.8" opacity="0.65" stroke-linecap="round"/>
+</svg>
