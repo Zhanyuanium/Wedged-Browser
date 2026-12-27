@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Wedged - Threshold Glass Monochrome">
+  <defs>
+    <!-- Contemporary smooth rounded doorway clip (strictly within 64..448 safe zone) -->
+    <clipPath id="mc03-frame-clip">
+      <rect x="76" y="76" width="332" height="360" rx="52" ry="52"/>
+    </clipPath>
+
+    <!-- Mask for minimalist right glass plane -->
+    <mask id="mc03-right-plane-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+      <rect x="0" y="0" width="512" height="512" fill="#FFFFFF"/>
+      <g transform="translate(298, 272) rotate(-11)">
+        <rect x="-112" y="-70" width="248" height="140" rx="18" ry="18" fill="#000000" stroke="#000000" stroke-width="26" stroke-linejoin="round"/>
+      </g>
+    </mask>
+
+    <!-- Mask for sleek modern origami letter -->
+    <mask id="mc03-letter-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+      <rect x="0" y="0" width="512" height="512" fill="#FFFFFF"/>
+      <!-- Clean tuck behind frosted glass left door -->
+      <path d="M 0 0 L 290 0 L 238 512 L 0 512 Z" fill="#000000"/>
+      <g transform="translate(298, 272) rotate(-11)">
+        <!-- Razor-clean geometric V-flap crease -->
+        <path d="M -108 -66 L 14 21 C 19 24.5 27 24.5 32 21 L 132 -66" fill="none" stroke="#000000" stroke-width="10.5" stroke-linecap="round" stroke-linejoin="round"/>
+        <!-- Clean geometric circular wax seal halo -->
+        <circle cx="23" cy="20" r="37" fill="#000000"/>
+        <circle cx="23" cy="20" r="26" fill="#FFFFFF"/>
+        <!-- Crisp modern W monogram -->
+        <path d="M 10 13 L 16.5 27.5 L 23 16.5 L 29.5 27.5 L 36 13" fill="none" stroke="#000000" stroke-width="6.5" stroke-linecap="round" stroke-linejoin="round"/>
+      </g>
+    </mask>
+  </defs>
+
+  <!-- Layer 1: Clean minimalist right glass leaf -->
+  <g clip-path="url(#mc03-frame-clip)" mask="url(#mc03-right-plane-mask)">
+    <path d="M 326 68 L 416 68 L 416 444 L 274 444 Z" fill="#FFFFFF"/>
+  </g>
+
+  <!-- Layer 2: Sleek contemporary origami letter (zero ragged notches, pure geometry) -->
+  <g mask="url(#mc03-letter-mask)">
+    <g transform="translate(298, 272) rotate(-11)">
+      <rect x="-112" y="-70" width="248" height="140" rx="18" ry="18" fill="#FFFFFF"/>
+    </g>
+  </g>
+
+  <!-- Layer 3: Pure solid minimalist left glass door (zero wood panels) -->
+  <g clip-path="url(#mc03-frame-clip)">
+    <path d="M 68 68 L 276 68 L 224 444 L 68 444 Z" fill="#FFFFFF"/>
+  </g>
+</svg>

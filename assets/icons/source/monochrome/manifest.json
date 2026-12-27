@@ -1,0 +1,80 @@
+[
+  {
+    "id": "threshold-classic-mono",
+    "file": "threshold-classic-mono.svg",
+    "forVariant": "01A-classic",
+    "title": "微启门扉·经典单色",
+    "enTitle": "Threshold Classic Monochrome",
+    "usage": [
+      "Android Themed Icon (Monochrome Adaptive Layer)",
+      "Windows High-Contrast Theme Icon",
+      "Documentation & Brand Watermark"
+    ],
+    "rationale": "忠实承袭 01A 经典微启门扉构图，以纯白实形搭配负空间镂空嵌板、斜向晨光缝、做旧缺口信笺与 W 蜡封印记，在无色阶条件下完整保留立体纵深与文学质感。"
+  },
+  {
+    "id": "threshold-dramatic-mono",
+    "file": "threshold-dramatic-mono.svg",
+    "forVariant": "01A-dramatic",
+    "title": "斜隙张力·单色高对比",
+    "enTitle": "Threshold Dramatic Monochrome",
+    "usage": [
+      "Android Themed Icon (High-Impact Variant)",
+      "Dark / High-Contrast Launcher Silhouette",
+      "Splash & Editorial Mark"
+    ],
+    "rationale": "对应 01A 斜隙张力版，放大斜向负空间光缝切面与舒展的卷角旧信笺，配以更粗壮醒目的 W 火漆负空间印记，强化单色环境下的几何张力与远距离辨识度。"
+  },
+  {
+    "id": "threshold-glass-mono",
+    "file": "threshold-glass-mono.svg",
+    "forVariant": "01A-glass",
+    "title": "液态霜玻·极简单色",
+    "enTitle": "Threshold Glass Monochrome",
+    "usage": [
+      "iOS / macOS Tinted & Monochrome App Icon",
+      "Android Themed Icon (Minimalist Variant)",
+      "Modern System UI Badge"
+    ],
+    "rationale": "提炼 01A 当代液态霜玻版的纯粹现代造型，移除木门嵌线与做旧缺口，以大块圆润实色门面、锐利斜光缝与利落折纸信笺呈现克制高级的极简单色形态。"
+  },
+  {
+    "id": "floating-classic-mono",
+    "file": "floating-classic-mono.svg",
+    "forVariant": "01B-classic",
+    "title": "浮光双翼·经典单色",
+    "enTitle": "Floating Threshold Classic Monochrome",
+    "usage": [
+      "Android Themed Icon (01B Classic Variant)",
+      "Windows High-Contrast Theme Icon",
+      "Cross-Platform Vector Emblem"
+    ],
+    "rationale": "精准保留 01B 错落悬浮双翼、内部细框镂空切面与左后右前穿插的斜向旧信笺结构，通过均匀负空间隔离缝清晰交待前后叠压层次。"
+  },
+  {
+    "id": "floating-luminous-mono",
+    "file": "floating-luminous-mono.svg",
+    "forVariant": "01B-luminous",
+    "title": "浮光双翼·极简霜玻单色",
+    "enTitle": "Floating Threshold Luminous Monochrome",
+    "usage": [
+      "iOS / macOS Tinted & Monochrome App Icon",
+      "Android Themed Icon (01B Luminous Variant)",
+      "High-Contrast Modern Emblem"
+    ],
+    "rationale": "对应 01B 极简霜玻版，去除双翼内框线，加厚双翼实色体量与斜光刃对比，搭配更饱满的穿插信笺与放大 W 蜡封，塑造极具雕塑感的当代单色图标。"
+  },
+  {
+    "id": "wedged-glyph-mono",
+    "file": "wedged-glyph-mono.svg",
+    "forVariant": "system-glyph",
+    "title": "微缩托盘字形（16px–24px 专用）",
+    "enTitle": "Wedged Micro System Glyph",
+    "usage": [
+      "Windows System Tray Icon (16px / 24px / 32px)",
+      "macOS Menu Bar Template Icon (18pt / 22pt)",
+      "Android Notification Small Icon (ic_stat_wedged)"
+    ],
+    "rationale": "专为 16px–24px 超小尺寸系统界面重构的极简字形：剥离一切碎屑与细小蜡封，采用超宽负空间光缝与 30px 粗 V 形折盖切口，在低像素密度下依然锐利通透、一眼可辨。"
+  }
+]

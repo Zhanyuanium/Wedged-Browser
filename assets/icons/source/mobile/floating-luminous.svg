@@ -1,0 +1,274 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512" role="img" aria-label="Wedged - Full-Bleed Floating Threshold Luminous">
+  <defs>
+    <clipPath id="v3bb-canvas-clip">
+      <rect x="0" y="0" width="512" height="512"/>
+    </clipPath>
+
+    <clipPath id="v3bb-left-wing-clip">
+      <path d="M -32 -32 L 274 -32 L 178 544 L -32 544 Z"/>
+    </clipPath>
+
+    <clipPath id="v3bb-right-wing-clip">
+      <path d="M 306 -32 L 544 -32 L 544 544 L 210 544 Z"/>
+    </clipPath>
+
+    <!-- Filters -->
+    <filter id="v3bb-beam-glow" x="-70%" y="-15%" width="240%" height="130%">
+      <feGaussianBlur stdDeviation="20"/>
+    </filter>
+    <filter id="v3bb-beam-core-glow" x="-60%" y="-15%" width="220%" height="130%">
+      <feGaussianBlur stdDeviation="7"/>
+    </filter>
+    <filter id="v3bb-letter-shadow" x="-24%" y="-24%" width="148%" height="154%">
+      <feDropShadow dx="2" dy="16" stdDeviation="13" flood-color="#030B16" flood-opacity="0.58"/>
+      <feDropShadow dx="0" dy="4" stdDeviation="4" flood-color="#08182C" flood-opacity="0.34"/>
+    </filter>
+    <filter id="v3bb-left-wing-shadow" x="-15%" y="-15%" width="140%" height="130%">
+      <feDropShadow dx="14" dy="8" stdDeviation="14" flood-color="#030C18" flood-opacity="0.60"/>
+      <feDropShadow dx="4" dy="2" stdDeviation="3.5" flood-color="#071628" flood-opacity="0.36"/>
+    </filter>
+    <filter id="v3bb-frost-blur" x="-25%" y="-25%" width="150%" height="150%">
+      <feGaussianBlur stdDeviation="8.5"/>
+    </filter>
+    <filter id="v3bb-wax-shadow" x="-50%" y="-50%" width="200%" height="200%">
+      <feDropShadow dx="0" dy="5" stdDeviation="5" flood-color="#4A1A03" flood-opacity="0.60"/>
+    </filter>
+    <filter id="v3bb-amber-edge-glow" x="-100%" y="-30%" width="300%" height="160%">
+      <feGaussianBlur stdDeviation="5.5"/>
+    </filter>
+
+    <!-- Full-bleed opaque deep winter night base -->
+    <linearGradient id="v3bb-base-bg" x1="0.18" y1="0" x2="0.82" y2="1">
+      <stop offset="0%" stop-color="#193E62"/>
+      <stop offset="48%" stop-color="#0D233B"/>
+      <stop offset="100%" stop-color="#061221"/>
+    </linearGradient>
+
+    <!-- Luminous central dawn light cavity -->
+    <linearGradient id="v3bb-slit-cavity" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="28%" stop-color="#D4F0FF"/>
+      <stop offset="68%" stop-color="#6CB8E6"/>
+      <stop offset="100%" stop-color="#1C4A75"/>
+    </linearGradient>
+
+    <!-- Sharp luminous dawn blade -->
+    <linearGradient id="v3bb-dawn-blade" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="34%" stop-color="#E4F6FF"/>
+      <stop offset="74%" stop-color="#92D1F5" stop-opacity="0.94"/>
+      <stop offset="100%" stop-color="#4A8BBD" stop-opacity="0.52"/>
+    </linearGradient>
+
+    <!-- Right Liquid Glass wing (clean minimal frosted glass without inner frame lines) -->
+    <linearGradient id="v3bb-right-wing" x1="0" y1="0.04" x2="1" y2="0.96">
+      <stop offset="0%" stop-color="#538BBC"/>
+      <stop offset="34%" stop-color="#285580"/>
+      <stop offset="76%" stop-color="#132D4B"/>
+      <stop offset="100%" stop-color="#0A1A2E"/>
+    </linearGradient>
+    <radialGradient id="v3bb-right-refract" cx="0.16" cy="0.22" r="0.72">
+      <stop offset="0%" stop-color="#E6F7FF" stop-opacity="0.34"/>
+      <stop offset="42%" stop-color="#87C7EE" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#0A1A2E" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="v3bb-right-bloom" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0%" stop-color="#D8F1FF" stop-opacity="0.22"/>
+      <stop offset="55%" stop-color="#8BCBF0" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#8BCBF0" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="v3bb-right-caustic" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.20"/>
+      <stop offset="45%" stop-color="#BBE6FF" stop-opacity="0.05"/>
+      <stop offset="100%" stop-color="#0A1A2E" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="v3bb-right-rim" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.98"/>
+      <stop offset="50%" stop-color="#C8EBFF" stop-opacity="0.80"/>
+      <stop offset="100%" stop-color="#6097C4" stop-opacity="0.42"/>
+    </linearGradient>
+
+    <!-- Left Liquid Glass wing (translucent frosted glass with rich luminous sheen) -->
+    <linearGradient id="v3bb-left-wing" x1="0.06" y1="0" x2="0.94" y2="1">
+      <stop offset="0%" stop-color="#4880B0" stop-opacity="0.84"/>
+      <stop offset="34%" stop-color="#234B72" stop-opacity="0.87"/>
+      <stop offset="76%" stop-color="#122A45" stop-opacity="0.90"/>
+      <stop offset="100%" stop-color="#0A1A2E" stop-opacity="0.94"/>
+    </linearGradient>
+    <radialGradient id="v3bb-left-refract" cx="0.82" cy="0.24" r="0.74">
+      <stop offset="0%" stop-color="#E6F7FF" stop-opacity="0.32"/>
+      <stop offset="46%" stop-color="#89C9F0" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#0A1A2E" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="v3bb-left-bloom" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0%" stop-color="#E0F4FF" stop-opacity="0.24"/>
+      <stop offset="55%" stop-color="#8BCBF0" stop-opacity="0.08"/>
+      <stop offset="100%" stop-color="#8BCBF0" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="v3bb-left-caustic" x1="0.1" y1="0" x2="0.9" y2="0.85">
+      <stop offset="0%" stop-color="#F2FAFF" stop-opacity="0.24"/>
+      <stop offset="40%" stop-color="#A8DCF7" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#0E243C" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="v3bb-left-rim" x1="0.5" y1="0" x2="0.5" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.98"/>
+      <stop offset="52%" stop-color="#C4E9FF" stop-opacity="0.76"/>
+      <stop offset="100%" stop-color="#588EBC" stop-opacity="0.36"/>
+    </linearGradient>
+
+    <!-- Slightly larger, crisp origami frosted letter -->
+    <linearGradient id="v3bb-paper-body" x1="0.06" y1="0.08" x2="0.94" y2="0.92">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="44%" stop-color="#EFF5FB"/>
+      <stop offset="80%" stop-color="#D2E0ED"/>
+      <stop offset="100%" stop-color="#B5C9DD"/>
+    </linearGradient>
+    <linearGradient id="v3bb-paper-flap" x1="0.2" y1="0" x2="0.8" y2="1">
+      <stop offset="0%" stop-color="#FFFFFF"/>
+      <stop offset="62%" stop-color="#F4F8FD"/>
+      <stop offset="100%" stop-color="#D6E5F2"/>
+    </linearGradient>
+    <linearGradient id="v3bb-paper-crease" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#6484A6" stop-opacity="0.42"/>
+      <stop offset="100%" stop-color="#A6C0D9" stop-opacity="0.05"/>
+    </linearGradient>
+
+    <!-- Richer warm amber wax seal & radiant glow -->
+    <radialGradient id="v3bb-amber-aura" cx="0.5" cy="0.5" r="0.5">
+      <stop offset="0%" stop-color="#FFCA78" stop-opacity="0.68"/>
+      <stop offset="50%" stop-color="#E6852B" stop-opacity="0.24"/>
+      <stop offset="100%" stop-color="#E6852B" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="v3bb-wax-fill" cx="0.33" cy="0.28" r="0.72">
+      <stop offset="0%" stop-color="#FFE3AE"/>
+      <stop offset="36%" stop-color="#F19A3E"/>
+      <stop offset="74%" stop-color="#BC551A"/>
+      <stop offset="100%" stop-color="#7B2D07"/>
+    </radialGradient>
+    <linearGradient id="v3bb-wax-rim" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#FFF0CE" stop-opacity="0.95"/>
+      <stop offset="100%" stop-color="#8A340B" stop-opacity="0.68"/>
+    </linearGradient>
+  </defs>
+
+  <g clip-path="url(#v3bb-canvas-clip)">
+    <!-- Layer 0: 100% Opaque full-bleed winter night base -->
+    <rect x="0" y="0" width="512" height="512" fill="url(#v3bb-base-bg)"/>
+
+    <!-- Radiant central dawn light bloom -->
+    <path d="M 244 -24 L 340 -24 L 244 536 L 148 536 Z" fill="url(#v3bb-slit-cavity)" opacity="0.84"/>
+    <path d="M 264 -24 L 324 -24 L 228 536 L 168 536 Z" fill="url(#v3bb-dawn-blade)" opacity="0.76" filter="url(#v3bb-beam-glow)"/>
+
+    <!-- Layer 1: Right full-bleed minimal Liquid Glass wing (no inner frame lines, pure frosted refraction) -->
+    <g>
+      <path d="M 298 -32 L 544 -32 L 544 544 L 202 544 Z" fill="#071526" opacity="0.76"/>
+      <path d="M 306 -32 L 544 -32 L 544 544 L 210 544 Z" fill="url(#v3bb-right-wing)"/>
+    </g>
+    <g clip-path="url(#v3bb-right-wing-clip)">
+      <!-- Pure Liquid Glass refraction glow & diagonal frost sheen -->
+      <rect x="200" y="0" width="320" height="512" fill="url(#v3bb-right-refract)"/>
+      <path d="M 284 -24 L 468 -24 L 320 536 L 176 536 Z" fill="url(#v3bb-right-caustic)"/>
+      <ellipse cx="424" cy="112" rx="185" ry="135" transform="rotate(-18 424 112)" fill="url(#v3bb-right-bloom)"/>
+    </g>
+
+    <!-- Razor-sharp inner dawn edge on right wing -->
+    <path d="M 306 -24 L 210 536" stroke="url(#v3bb-right-rim)" stroke-width="3.6" stroke-linecap="round"/>
+    <path d="M 308 -24 L 212 536" stroke="#FFFFFF" stroke-opacity="0.88" stroke-width="1.5"/>
+
+    <!-- Sharp luminous central dawn blade -->
+    <path d="M 274 -24 L 306 -24 L 210 536 L 178 536 Z" fill="url(#v3bb-dawn-blade)" opacity="0.94"/>
+    <path d="M 284 -24 L 300 -24 L 204 536 L 188 536 Z" fill="#FFFFFF" opacity="0.78" filter="url(#v3bb-beam-core-glow)"/>
+    <path d="M 287 -24 L 297 -24 L 201 536 L 191 536 Z" fill="#FFFFFF" opacity="0.96"/>
+
+    <!-- Layer 2: Enlarged crisp origami old letter weaving through the threshold (strictly inside 72..440 safe zone) -->
+    <g filter="url(#v3bb-letter-shadow)">
+      <g transform="translate(258, 266) rotate(-16.5)">
+        <!-- Bold clean folded letter silhouette -->
+        <path d="
+          M -157 -60
+          L 158 -60
+          C 165 -60 170 -54 170 -46
+          L 170 -8
+          L 163 -1
+          L 170 6
+          L 170 46
+          C 170 54 165 60 158 60
+          L 58 60
+          L 51 53
+          L 44 60
+          L -156 60
+          C -163 60 -168 54 -168 46
+          L -168 -48
+          C -168 -55 -163 -60 -157 -60 Z
+        " fill="url(#v3bb-paper-body)"/>
+
+        <!-- Crisp origami geometric folds -->
+        <path d="M -165 57 L 18 -4 L 167 57 Z" fill="#B5CBE0" opacity="0.34"/>
+        <path d="M -165 -55 L -24 18 L -165 53 Z" fill="#D6E5F3" opacity="0.40"/>
+        <path d="M 167 -55 L 54 18 L 167 53 Z" fill="#C4D7E8" opacity="0.34"/>
+
+        <!-- Crease shadow under the central V-flap -->
+        <path d="
+          M -157 -56
+          L 16 25
+          C 22 28 29 28 35 25
+          L 162 -56 Z
+        " fill="url(#v3bb-paper-crease)" transform="translate(0, 5)"/>
+
+        <!-- Central origami V-flap -->
+        <path d="
+          M -157 -60
+          L 162 -60
+          L 35 21
+          C 29 24 22 24 16 21 Z
+        " fill="url(#v3bb-paper-flap)"/>
+
+        <!-- Silver-white paper crease highlights -->
+        <path d="M -154 -58 L 17 20 C 22 22.5 29 22.5 34 20 L 159 -58" fill="none" stroke="#FFFFFF" stroke-opacity="0.96" stroke-width="1.9"/>
+        <path d="M -153 -59 L 157 -59" stroke="#FFFFFF" stroke-opacity="0.98" stroke-width="1.5"/>
+
+        <!-- Radiant warm amber halo -->
+        <circle cx="25" cy="19" r="66" fill="url(#v3bb-amber-aura)"/>
+
+        <!-- Enlarged jewel-like amber wax seal for superior small-size legibility -->
+        <g filter="url(#v3bb-wax-shadow)">
+          <path d="
+            M 25 -12
+            C 42 -13 55 -1 56 15.5
+            C 57 32.5 45.5 48 27.5 49.5
+            C 9.5 51 -5 39 -6 21
+            C -7 4 7 -11 25 -12 Z
+          " fill="url(#v3bb-wax-fill)"/>
+          <circle cx="25" cy="19" r="21.5" fill="none" stroke="url(#v3bb-wax-rim)" stroke-width="2.4"/>
+          <path d="M 13.5 13.5 L 19.2 25.5 L 25 15.5 L 30.8 25.5 L 36.5 13.5" fill="none" stroke="#FFF0D6" stroke-opacity="0.96" stroke-width="3.0" stroke-linecap="round" stroke-linejoin="round"/>
+        </g>
+      </g>
+    </g>
+
+    <!-- Layer 3: Left full-bleed minimal frosted Liquid Glass wing (overlapping left half of letter) -->
+    <g filter="url(#v3bb-left-wing-shadow)">
+      <path d="M -32 -32 L 278 -32 L 182 544 L -32 544 Z" fill="#1A4066" opacity="0.50"/>
+      <path d="M -32 -32 L 274 -32 L 178 544 L -32 544 Z" fill="url(#v3bb-left-wing)"/>
+    </g>
+
+    <!-- Pure Liquid Glass frost refraction & veiled letter glow inside left wing (no inner frame lines) -->
+    <g clip-path="url(#v3bb-left-wing-clip)">
+      <rect x="0" y="0" width="286" height="512" fill="url(#v3bb-left-refract)"/>
+      <path d="M -24 -24 L 244 -24 L 116 536 L -24 536 Z" fill="url(#v3bb-left-caustic)"/>
+      <ellipse cx="96" cy="122" rx="185" ry="135" transform="rotate(-14 96 122)" fill="url(#v3bb-left-bloom)"/>
+
+      <!-- Frosted translucency bloom of the letter behind left glass wing -->
+      <g transform="translate(258, 266) rotate(-16.5)" filter="url(#v3bb-frost-blur)" opacity="0.25">
+        <path d="M -160 -60 L 22 -60 L 22 60 L -160 60 Z" fill="#ECF8FF"/>
+      </g>
+    </g>
+
+    <!-- Crisp luminous inner rim of left glass wing -->
+    <path d="M 274 -24 L 178 536" stroke="url(#v3bb-left-rim)" stroke-width="3.6" stroke-linecap="round"/>
+    <path d="M 272 -24 L 176 536" stroke="#FFFFFF" stroke-opacity="0.90" stroke-width="1.5"/>
+
+    <!-- Warm amber reflection glowing along left wing's frosted inner edge -->
+    <path d="M 237 204 L 218 318" stroke="#FFC470" stroke-opacity="0.62" stroke-width="6.5" stroke-linecap="round" filter="url(#v3bb-amber-edge-glow)"/>
+    <path d="M 235 216 L 220 304" stroke="#FFE0AA" stroke-opacity="0.82" stroke-width="2.6" stroke-linecap="round"/>
+  </g>
+</svg>
