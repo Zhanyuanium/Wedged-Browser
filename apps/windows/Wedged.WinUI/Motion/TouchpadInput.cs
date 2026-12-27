@@ -79,7 +79,12 @@ internal sealed partial class TouchpadInput : IInteractionTrackerOwner, IDisposa
         Finish(_axis == DragAxis.Horizontal ? -velocity.X : velocity.Y);
     }
 
-    public void IdleStateEntered(InteractionTracker sender, InteractionTrackerIdleStateEnteredArgs args) => Finish(0);
+    public void IdleStateEntered(InteractionTracker sender, InteractionTrackerIdleStateEnteredArgs args)
+    {
+        Finish(0);
+        if (!_disposed && (Math.Abs(_position.X) > 40000 || Math.Abs(_position.Y) > 40000))
+            _tracker.TryUpdatePosition(Vector3.Zero);
+    }
 
     private void Finish(float velocity)
     {
@@ -88,11 +93,9 @@ internal sealed partial class TouchpadInput : IInteractionTrackerOwner, IDisposa
         if (_axis != DragAxis.None) _release(velocity);
     }
 
-    public void Cancel()
-    {
-        Interacting = false;
-        if (!_disposed) _tracker.TryUpdatePosition(Vector3.Zero);
-    }
+    // Keep sampling residual inertia as the next contact's baseline. Writing
+    // Position during the inertia transition can swallow a rapid re-touch.
+    public void Cancel() => Interacting = false;
 
     public void CustomAnimationStateEntered(InteractionTracker sender, InteractionTrackerCustomAnimationStateEnteredArgs args) { }
     public void RequestIgnored(InteractionTracker sender, InteractionTrackerRequestIgnoredArgs args) { }

@@ -36,7 +36,7 @@ public sealed partial class MainPage : Page
     private bool _isDevToolsDockedBottom;
     private double _devToolsPaneSize = 360.0;
     private bool _platformInitialized;
-    private int _previewVersion;
+    private int _handoffVersion;
     private TabNodeSnapshot? _scrubPrev;
     private TabNodeSnapshot? _scrubNext;
     private string? _scrubSourceId;
@@ -84,7 +84,7 @@ public sealed partial class MainPage : Page
 
         Loaded += OnPageLoaded;
         Unloaded += OnPageUnloaded;
-        ViewportHostSlot.SizeChanged += (_, _) => SchedulePreview();
+        ParallaxStage.AttachViewport(ViewportHostSlot);
         KeyDown += OnPageKeyDown;
     }
 
@@ -134,7 +134,8 @@ public sealed partial class MainPage : Page
 
     private void OnPageUnloaded(object sender, RoutedEventArgs e)
     {
-        _previewVersion++;
+        _handoffVersion++;
+        ParallaxStage.CancelImmediate();
         CoreService.StateChanged -= OnCoreStateChanged;
         if (XamlRoot is not null)
         {
@@ -144,7 +145,10 @@ public sealed partial class MainPage : Page
         if (PlatformServices is not null)
         {
             if (PlatformServices.WebViewHost is Services.WebView2HostService host)
+            {
                 host.AddressFocusRequested -= FocusAddressBar;
+                host.PreviewUpdated -= OnPreviewUpdated;
+            }
             PlatformServices.WebViewHost.ActiveViewportScrollChanged -= OnActiveViewportScrollChanged;
             PlatformServices.WebViewHost.LocalResourcePermissionSuggested -= OnLocalResourcePermissionSuggested;
             PlatformServices.WebViewHost.NewTabRequested -= OnWebViewNewTabRequested;
@@ -166,7 +170,10 @@ public sealed partial class MainPage : Page
         var webViewHost = PlatformServices.WebViewHost;
 
         if (webViewHost is Services.WebView2HostService host)
+        {
             host.AddressFocusRequested += FocusAddressBar;
+            host.PreviewUpdated += OnPreviewUpdated;
+        }
         webViewHost.ActiveViewportScrollChanged += OnActiveViewportScrollChanged;
         webViewHost.LocalResourcePermissionSuggested += OnLocalResourcePermissionSuggested;
         webViewHost.NewTabRequested += OnWebViewNewTabRequested;
@@ -177,20 +184,9 @@ public sealed partial class MainPage : Page
         {
             await webViewHost.InitializeAsync(_hostWindow);
 
-            // Mount PersistentViewportHost ONCE underneath ParallaxStage (zero teardown across breakpoints)
             var persistentHost = webViewHost.PersistentViewportHost;
             if (!ViewportHostSlot.Children.Contains(persistentHost))
-            {
-                var parallaxIdx = ViewportHostSlot.Children.IndexOf(ParallaxStage);
-                if (parallaxIdx >= 0)
-                {
-                    ViewportHostSlot.Children.Insert(parallaxIdx, persistentHost);
-                }
-                else
-                {
-                    ViewportHostSlot.Children.Add(persistentHost);
-                }
-            }
+                ViewportHostSlot.Children.Add(persistentHost);
             PreviewCanvasScroll.Visibility = Visibility.Collapsed;
             webViewHost.SetViewportCornerRadius(0f);
 
@@ -205,7 +201,6 @@ public sealed partial class MainPage : Page
             if (activeTab is not null)
             {
                 await webViewHost.ActivateTabAsync(activeTab.Id, activeTab.Url);
-                SchedulePreview();
             }
         }
         catch
@@ -264,6 +259,11 @@ public sealed partial class MainPage : Page
 
     private void OnPageSizeChanged(object sender, SizeChangedEventArgs e)
     {
+        // A horizontal edge drag already resizes the viewport and address
+        // bar via XAML. Reconfigure the shell only on an actual mode change.
+        if (e.PreviousSize.Width > 0 && e.PreviousSize.Height == e.NewSize.Height &&
+            (e.NewSize.Width < ResponsiveBreakpointDip) == _isNarrowMode)
+            return;
         ApplyResponsiveLayout(e.NewSize.Width, e.NewSize.Height);
     }
 
@@ -618,34 +618,13 @@ public sealed partial class MainPage : Page
         PreviewUrlText.Text = activeTab?.Url ?? "about:blank";
         PreviewDevToolsTargetText.Text = $"Target: {activeTab?.Url ?? "about:blank"}";
 
-        SchedulePreview();
         ScheduleNonClientRegionUpdate();
     }
 
-    private void SchedulePreview()
+    private void OnPreviewUpdated(string id, byte[] bytes)
     {
-        var version = ++_previewVersion;
-        if (_platformInitialized && _currentViewModel.ActiveTabId != null)
-            _ = WarmActivePreviewAsync(version);
-    }
-
-    private async Task WarmActivePreviewAsync(int version)
-    {
-        try
-        {
-            // Let the newly attached WebView present and coalesce navigation,
-            // resize and scroll notifications into one capture.
-            await Task.Delay(180);
-            if (version != _previewVersion || !IsLoaded || PlatformServices == null ||
-                FindActiveTab(_currentViewModel) is not { IsLoading: false } tab) return;
-            var bytes = await PlatformServices.WebViewHost.CaptureTabPreviewPngAsync(tab.Id);
-            if (bytes is { Length: > 0 } && version == _previewVersion)
-                await ParallaxStage.WarmAsync(tab, bytes);
-        }
-        catch (Exception ex)
-        {
-            System.Diagnostics.Debug.WriteLine(ex);
-        }
+        if (PlatformServices != null)
+            _ = ParallaxStage.WarmAsync(id, bytes, PlatformServices.WebViewHost);
     }
 
     private static TabNodeSnapshot? FindActiveTab(BrowserViewModel vm)
@@ -687,7 +666,7 @@ public sealed partial class MainPage : Page
         if (activeTab is not null && PlatformServices is not null)
         {
             await PlatformServices.WebViewHost.ActivateTabAsync(activeTab.Id, activeTab.Url);
-            SchedulePreview();
+
             if (_isDevToolsOpen)
             {
                 await PlatformServices.DevTools.OpenForTabAsync(activeTab.Id);
@@ -701,7 +680,6 @@ public sealed partial class MainPage : Page
         if (PlatformServices is not null)
         {
             await PlatformServices.WebViewHost.ActivateTabAsync(created.Id, created.Url);
-            SchedulePreview();
         }
     }
 
@@ -719,7 +697,6 @@ public sealed partial class MainPage : Page
         if (PlatformServices is not null)
         {
             await PlatformServices.WebViewHost.NavigateActiveAsync(url);
-            SchedulePreview();
         }
         else
         {
@@ -776,22 +753,32 @@ public sealed partial class MainPage : Page
         _scrubNext = nextTab;
         _scrubSourceId = currentTab?.Id;
         AddressBar.PreparePaging(prevTab, nextTab, tabs.Count, _currentViewModel.Adblock);
-        ParallaxStage.BeginScrub(prevTab, currentTab, nextTab, accent, PlatformServices?.WebViewHost);
+        ParallaxStage.BeginScrub(prevTab, nextTab, accent, PlatformServices?.WebViewHost);
     }
 
-    private async void OnTabScrubSettled(int delta)
+    private bool OnTabScrubSettled(int delta)
     {
-        var session = ParallaxStage.Session;
+        var target = delta > 0 ? _scrubNext : _scrubPrev;
+        if (delta == 0 || target == null || _currentViewModel.ActiveTabId != _scrubSourceId ||
+            !GetOrderedTabsInActiveSpace(_currentViewModel).Any(tab => tab.Id == target.Id)) return false;
+
+        // Publish the logical center now. The incoming neighbor remains behind
+        // the live surface only while WebView2 attaches the new controller.
+        var vm = CoreService.ActivateTab(target.Id);
+        if (vm.ActiveTabId != target.Id) return false;
+        IncomingPreview.Source = ParallaxStage.IncomingImage(delta);
+        _ = PresentIncomingTabAsync(vm, ++_handoffVersion);
+        return true;
+    }
+
+    private async Task PresentIncomingTabAsync(BrowserViewModel vm, int version)
+    {
+        if (PlatformServices == null) return;
+        var live = PlatformServices.WebViewHost.PersistentViewportHost;
+        live.Opacity = 0;
         try
         {
-            var target = delta > 0 ? _scrubNext : _scrubPrev;
-            if (delta == 0 || target == null || _currentViewModel.ActiveTabId != _scrubSourceId ||
-                !GetOrderedTabsInActiveSpace(_currentViewModel).Any(tab => tab.Id == target.Id)) return;
-            var vm = CoreService.ActivateTab(target.Id);
             await SyncActiveTabToWebViewAsync(vm);
-            // Keep the opaque snapshot until WebView2 presents. Animating the
-            // opacity of the layered cards also fades their dark backplates.
-            await Task.Delay(120);
         }
         catch (Exception ex)
         {
@@ -799,9 +786,11 @@ public sealed partial class MainPage : Page
         }
         finally
         {
-            if (session == ParallaxStage.Session && IsLoaded)
-                ParallaxStage.CancelImmediate();
+            if (version == _handoffVersion) live.Opacity = 1;
         }
+        // Retain the underlay through the first presentation of the new surface.
+        await Task.Delay(120);
+        if (version == _handoffVersion) IncomingPreview.Source = null;
     }
 
     private async void OnSpaceSwipeCommitted(int delta)
@@ -850,7 +839,6 @@ public sealed partial class MainPage : Page
         if (DispatcherQueue.HasThreadAccess)
         {
             _motion.OnViewportScrolled(deltaY, scrollTopY);
-            SchedulePreview();
         }
         else
         {

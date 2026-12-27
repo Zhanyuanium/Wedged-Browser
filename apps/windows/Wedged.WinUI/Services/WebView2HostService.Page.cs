@@ -48,6 +48,7 @@ internal sealed partial class WebView2HostService
                 return;
             }
             tab.NavigationVersion++;
+            RemovePreview(tab.Id);
             tab.Manifest = null;
             if (_active == tab) PwaManifestDetected?.Invoke(tab.Id, null);
             tab.Loading = true;
@@ -69,7 +70,7 @@ internal sealed partial class WebView2HostService
             tab.Loading = false;
             Publish();
             if (!args.IsSuccess || tab.Closed || _disposed || !IsWebPage(page.Source)) return;
-            _ = SchedulePreviewAsync(tab);
+            SchedulePreview(tab, 300);
             try
             {
                 if (tab.Restore is { } restore)
@@ -153,6 +154,7 @@ internal sealed partial class WebView2HostService
             var top = Math.Clamp(y, 0, max);
             var delta = top - tab.Scroll;
             tab.Scroll = top;
+            if (delta != 0) SchedulePreview(tab, 200);
             // Preserve the (delta, offset) contract. Zero travel resets the follower
             // on short documents, even if resize alone changed the scroll range.
             if (_active == tab && (delta != 0 || top == 0 || max < 160))
