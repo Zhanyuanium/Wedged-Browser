@@ -3,8 +3,946 @@
     x:Class="Wedged.WinUI.MainPage"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-    xmlns:local="using:Wedged.WinUI">
-    <Grid>
-        <TextBlock Text="Wedged" HorizontalAlignment="Center" VerticalAlignment="Center" Style="{StaticResource TitleTextBlockStyle}" />
+    xmlns:controls="using:Wedged.WinUI.Controls"
+    xmlns:local="using:Wedged.WinUI"
+    Background="Transparent"
+    SizeChanged="OnPageSizeChanged">
+
+    <Page.KeyboardAccelerators>
+        <KeyboardAccelerator Key="L" Modifiers="Control" Invoked="OnFocusOmniBarAccelerator" />
+        <KeyboardAccelerator Key="T" Modifiers="Control" Invoked="OnNewTabAccelerator" />
+        <KeyboardAccelerator Key="W" Modifiers="Control" Invoked="OnCloseTabAccelerator" />
+        <KeyboardAccelerator Key="S" Modifiers="Control" Invoked="OnToggleSidebarAccelerator" />
+        <KeyboardAccelerator Key="F12" Invoked="OnToggleDevToolsAccelerator" />
+        <KeyboardAccelerator Key="R" Modifiers="Control" Invoked="OnReloadAccelerator" />
+        <KeyboardAccelerator Key="Left" Modifiers="Menu" Invoked="OnGoBackAccelerator" />
+        <KeyboardAccelerator Key="Right" Modifiers="Menu" Invoked="OnGoForwardAccelerator" />
+        <KeyboardAccelerator Key="Escape" Invoked="OnEscapeAccelerator" />
+    </Page.KeyboardAccelerators>
+
+    <Grid x:Name="ShellRootGrid" Background="Transparent">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition x:Name="SidebarColumn" Width="264" />
+            <ColumnDefinition Width="*" />
+        </Grid.ColumnDefinitions>
+
+        <!-- ================================================================== -->
+        <!-- WIDE MODE (>= 760dip): Zen / Arc Pure Left Sidebar                  -->
+        <!-- ================================================================== -->
+        <Grid
+            x:Name="WideSidebarHost"
+            Grid.Column="0"
+            Padding="10,4,10,10"
+            Background="Transparent"
+            RowSpacing="8">
+            <Grid.RowDefinitions>
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="Auto" />
+                <RowDefinition Height="*" />
+                <RowDefinition Height="Auto" />
+            </Grid.RowDefinitions>
+
+            <!-- Micro Navigation Controls + Sidebar Collapse Toggle -->
+            <Grid Grid.Row="0" ColumnSpacing="2">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+
+                <Button
+                    x:Name="BackButton"
+                    Grid.Column="0"
+                    AutomationProperties.AutomationId="BackButton"
+                    AutomationProperties.Name="Back"
+                    Click="OnBackClick"
+                    Style="{StaticResource WedgedMicroIconButtonStyle}"
+                    ToolTipService.ToolTip="Back (Alt+Left)">
+                    <FontIcon FontSize="11" Glyph="&#xE72B;" />
+                </Button>
+
+                <Button
+                    x:Name="ForwardButton"
+                    Grid.Column="1"
+                    AutomationProperties.AutomationId="ForwardButton"
+                    AutomationProperties.Name="Forward"
+                    Click="OnForwardClick"
+                    Style="{StaticResource WedgedMicroIconButtonStyle}"
+                    ToolTipService.ToolTip="Forward (Alt+Right)">
+                    <FontIcon FontSize="11" Glyph="&#xE72A;" />
+                </Button>
+
+                <Button
+                    x:Name="ReloadButton"
+                    Grid.Column="2"
+                    AutomationProperties.AutomationId="ReloadButton"
+                    AutomationProperties.Name="Reload"
+                    Click="OnReloadClick"
+                    Style="{StaticResource WedgedMicroIconButtonStyle}"
+                    ToolTipService.ToolTip="Reload (Ctrl+R)">
+                    <FontIcon x:Name="ReloadButtonIcon" FontSize="11" Glyph="&#xE72C;" />
+                </Button>
+
+                <Button
+                    x:Name="WideSidebarCollapseButton"
+                    Grid.Column="4"
+                    AutomationProperties.AutomationId="SidebarToggleButton"
+                    AutomationProperties.Name="Toggle Sidebar"
+                    Click="OnToggleSidebarClick"
+                    Style="{StaticResource WedgedMicroIconButtonStyle}"
+                    ToolTipService.ToolTip="Collapse Sidebar (Ctrl+S)">
+                    <FontIcon FontSize="12" Glyph="&#xE8A0;" />
+                </Button>
+            </Grid>
+
+            <!-- Clean Omni-Bar Trigger + Adblock Shield Badge -->
+            <Border
+                Grid.Row="1"
+                Background="{ThemeResource WedgedCardFillBrush}"
+                BorderBrush="{ThemeResource WedgedHairlineBrush}"
+                BorderThickness="1"
+                CornerRadius="10">
+                <Grid MinHeight="34" Padding="4,2" ColumnSpacing="2">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <Button
+                        x:Name="WideOmniBarButton"
+                        Grid.Column="0"
+                        Padding="6,4"
+                        HorizontalAlignment="Stretch"
+                        HorizontalContentAlignment="Stretch"
+                        AutomationProperties.AutomationId="OmniBarTrigger"
+                        AutomationProperties.Name="Address and Command Bar"
+                        Background="Transparent"
+                        BorderThickness="0"
+                        Click="OnOpenOmniBarClick"
+                        CornerRadius="7"
+                        ToolTipService.ToolTip="Search or enter address (Ctrl+L)">
+                        <Grid ColumnSpacing="6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                            </Grid.ColumnDefinitions>
+
+                            <FontIcon
+                                x:Name="WideSecurityIcon"
+                                Grid.Column="0"
+                                VerticalAlignment="Center"
+                                FontSize="11"
+                                Foreground="{ThemeResource WedgedSecondaryTextBrush}"
+                                Glyph="&#xE72E;" />
+
+                            <TextBlock
+                                x:Name="WideOmniBarText"
+                                Grid.Column="1"
+                                VerticalAlignment="Center"
+                                FontSize="12"
+                                Foreground="{ThemeResource WedgedPrimaryTextBrush}"
+                                Text="example.com"
+                                TextTrimming="CharacterEllipsis" />
+                        </Grid>
+                    </Button>
+
+                    <!-- Live Adblock Shield Badge -->
+                    <Button
+                        x:Name="WideAdblockShieldButton"
+                        Grid.Column="1"
+                        Height="26"
+                        Padding="6,0"
+                        AutomationProperties.AutomationId="AdblockShieldButton"
+                        AutomationProperties.Name="Adblock Shield"
+                        Background="Transparent"
+                        BorderThickness="0"
+                        Click="OnAdblockShieldClick"
+                        CornerRadius="7"
+                        ToolTipService.ToolTip="Wedged Shield (Ad &amp; Tracker Blocker)">
+                        <StackPanel Orientation="Horizontal" Spacing="4">
+                            <FontIcon
+                                x:Name="WideShieldIcon"
+                                FontSize="11"
+                                Foreground="{ThemeResource WedgedShieldActiveBrush}"
+                                Glyph="&#xEA18;" />
+                            <TextBlock
+                                x:Name="WideShieldCountText"
+                                VerticalAlignment="Center"
+                                FontSize="11"
+                                FontWeight="SemiBold"
+                                Foreground="{ThemeResource WedgedSecondaryTextBrush}"
+                                Text="0" />
+                        </StackPanel>
+                    </Button>
+                </Grid>
+            </Border>
+
+            <!-- Isomorphic Workspace View (Pinned Grid + Vertical Tab Tree + Spaces Strip) -->
+            <controls:WorkspaceTabTreeView x:Name="WideWorkspaceView" Grid.Row="2" />
+
+            <!-- Minimal Utility Footer Strip -->
+            <Border
+                Grid.Row="3"
+                Padding="4,3"
+                Background="{ThemeResource WedgedCardFillBrush}"
+                BorderBrush="{ThemeResource WedgedHairlineBrush}"
+                BorderThickness="1"
+                CornerRadius="10">
+                <Grid>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="*" />
+                    </Grid.ColumnDefinitions>
+
+                    <Button
+                        x:Name="ExtensionsButton"
+                        Grid.Column="0"
+                        HorizontalAlignment="Center"
+                        AutomationProperties.AutomationId="ExtensionsButton"
+                        AutomationProperties.Name="Extensions"
+                        Click="OnExtensionsClick"
+                        Style="{StaticResource WedgedIconButtonStyle}"
+                        ToolTipService.ToolTip="Extensions">
+                        <FontIcon FontSize="13" Glyph="&#xEA86;" />
+                    </Button>
+
+                    <Button
+                        x:Name="DevToolsToggleButton"
+                        Grid.Column="1"
+                        HorizontalAlignment="Center"
+                        AutomationProperties.AutomationId="DevToolsToggleButton"
+                        AutomationProperties.Name="Toggle Split DevTools"
+                        Click="OnToggleDevToolsClick"
+                        Style="{StaticResource WedgedIconButtonStyle}"
+                        ToolTipService.ToolTip="Split DevTools (F12)">
+                        <FontIcon FontSize="13" Glyph="&#xEC7A;" />
+                    </Button>
+
+                    <Button
+                        x:Name="LocalFolderButton"
+                        Grid.Column="2"
+                        HorizontalAlignment="Center"
+                        AutomationProperties.AutomationId="LocalFolderButton"
+                        AutomationProperties.Name="Open Local Folder"
+                        Click="OnOpenLocalFolderClick"
+                        Style="{StaticResource WedgedIconButtonStyle}"
+                        ToolTipService.ToolTip="Open Local Web Project Folder">
+                        <FontIcon FontSize="13" Glyph="&#xE8B7;" />
+                    </Button>
+
+                    <Button
+                        x:Name="PwaInstallButton"
+                        Grid.Column="3"
+                        HorizontalAlignment="Center"
+                        AutomationProperties.AutomationId="PwaInstallButton"
+                        AutomationProperties.Name="Install Web App"
+                        Click="OnInstallPwaClick"
+                        Style="{StaticResource WedgedIconButtonStyle}"
+                        ToolTipService.ToolTip="Install Current Site as PWA">
+                        <Grid>
+                            <FontIcon FontSize="13" Glyph="&#xE896;" />
+                            <Ellipse
+                                x:Name="PwaAvailableDot"
+                                Width="6"
+                                Height="6"
+                                Margin="0,2,2,0"
+                                HorizontalAlignment="Right"
+                                VerticalAlignment="Top"
+                                Fill="{ThemeResource WedgedShieldActiveBrush}"
+                                Visibility="Collapsed" />
+                        </Grid>
+                    </Button>
+
+                    <Button
+                        x:Name="SettingsButton"
+                        Grid.Column="4"
+                        HorizontalAlignment="Center"
+                        AutomationProperties.AutomationId="SettingsButton"
+                        AutomationProperties.Name="Settings"
+                        Click="OnOpenSettingsClick"
+                        Style="{StaticResource WedgedIconButtonStyle}"
+                        ToolTipService.ToolTip="Settings (Ctrl+,)">
+                        <FontIcon FontSize="13" Glyph="&#xE713;" />
+                    </Button>
+                </Grid>
+            </Border>
+        </Grid>
+
+        <!-- ================================================================== -->
+        <!-- MAIN STAGE (Zero-Teardown Persistent WebView Host + Split DevTools) -->
+        <!-- ================================================================== -->
+        <Grid x:Name="MainStageGrid" Grid.Column="1" Background="Transparent">
+
+            <!-- Viewport + Optional Resizable Split DevTools -->
+            <Grid x:Name="ViewportAndDevToolsGrid">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition x:Name="DevToolsRightSplitterCol" Width="0" />
+                    <ColumnDefinition x:Name="DevToolsRightPaneCol" Width="0" />
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*" />
+                    <RowDefinition x:Name="DevToolsBottomSplitterRow" Height="0" />
+                    <RowDefinition x:Name="DevToolsBottomPaneRow" Height="0" />
+                </Grid.RowDefinitions>
+
+                <!-- Persistent Viewport Frame: NEVER torn down across breakpoints -->
+                <Border
+                    x:Name="ViewportFrameBorder"
+                    Grid.Row="0"
+                    Grid.Column="0"
+                    Margin="0,4,10,10"
+                    Background="{ThemeResource WedgedPreviewCanvasBrush}"
+                    BorderBrush="{ThemeResource WedgedViewportFrameStrokeBrush}"
+                    BorderThickness="1"
+                    CornerRadius="10">
+                    <Grid x:Name="ViewportHostSlot">
+
+                        <!-- Interactive Preview Canvas (Visible ONLY when PlatformServices == null) -->
+                        <ScrollViewer
+                            x:Name="PreviewCanvasScroll"
+                            HorizontalScrollBarVisibility="Disabled"
+                            VerticalScrollBarVisibility="Auto"
+                            ViewChanged="OnPreviewCanvasViewChanged">
+                            <StackPanel
+                                MaxWidth="760"
+                                Margin="32,48,32,120"
+                                HorizontalAlignment="Stretch"
+                                Spacing="18">
+                                <StackPanel Spacing="6">
+                                    <StackPanel Orientation="Horizontal" Spacing="8">
+                                        <Border
+                                            x:Name="PreviewSpaceBadge"
+                                            Padding="8,3"
+                                            Background="{ThemeResource WedgedCardFillBrush}"
+                                            BorderBrush="{ThemeResource WedgedHairlineBrush}"
+                                            BorderThickness="1"
+                                            CornerRadius="6">
+                                            <TextBlock
+                                                x:Name="PreviewSpaceText"
+                                                FontSize="11"
+                                                FontWeight="SemiBold"
+                                                Foreground="{ThemeResource WedgedSecondaryTextBrush}"
+                                                Text="Personal" />
+                                        </Border>
+                                        <Border
+                                            Padding="8,3"
+                                            Background="{ThemeResource WedgedCardFillBrush}"
+                                            BorderBrush="{ThemeResource WedgedHairlineBrush}"
+                                            BorderThickness="1"
+                                            CornerRadius="6">
+                                            <TextBlock
+                                                x:Name="PreviewModeBadgeText"
+                                                FontSize="11"
+                                                Foreground="{ThemeResource WedgedTertiaryTextBrush}"
+                                                Text="Preview Canvas" />
+                                        </Border>
+                                    </StackPanel>
+
+                                    <TextBlock
+                                        x:Name="PreviewTitleText"
+                                        FontSize="28"
+                                        FontWeight="SemiBold"
+                                        Foreground="{ThemeResource WedgedPrimaryTextBrush}"
+                                        Text="Example Domain"
+                                        TextWrapping="Wrap" />
+
+                                    <TextBlock
+                                        x:Name="PreviewUrlText"
+                                        FontFamily="Cascadia Mono, Consolas"
+                                        FontSize="13"
+                                        Foreground="{ThemeResource WedgedSecondaryTextBrush}"
+                                        IsTextSelectionEnabled="True"
+                                        Text="https://example.com"
+                                        TextWrapping="Wrap" />
+                                </StackPanel>
+
+                                <Border
+                                    Padding="18,16"
+                                    Background="{ThemeResource WedgedPreviewCardBrush}"
+                                    BorderBrush="{ThemeResource WedgedHairlineBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="12">
+                                    <StackPanel Spacing="10">
+                                        <TextBlock
+                                            FontSize="14"
+                                            FontWeight="SemiBold"
+                                            Foreground="{ThemeResource WedgedPrimaryTextBrush}"
+                                            Text="Wedged Responsive Shell · Live Preview Viewport" />
+                                        <TextBlock
+                                            FontSize="13"
+                                            Foreground="{ThemeResource WedgedSecondaryTextBrush}"
+                                            Text="Resize this window below 760dip to morph seamlessly into the floating bottom glass capsule without tearing down the viewport host. Scroll this canvas in narrow mode to feel 120Hz GPU scroll-coupled capsule shrinking."
+                                            TextWrapping="Wrap" />
+                                        <StackPanel Orientation="Horizontal" Spacing="8">
+                                            <Button
+                                                Click="OnOpenOmniBarClick"
+                                                Content="Open Omni-Bar (Ctrl+L)"
+                                                CornerRadius="8" />
+                                            <Button
+                                                Click="OnToggleDevToolsClick"
+                                                Content="Toggle Split DevTools (F12)"
+                                                CornerRadius="8" />
+                                        </StackPanel>
+                                    </StackPanel>
+                                </Border>
+
+                                <!-- Scrollable Document Cards to exercise continuous scroll coupling in Preview Mode -->
+                                <Border
+                                    Padding="18,16"
+                                    Background="{ThemeResource WedgedPreviewCardBrush}"
+                                    BorderBrush="{ThemeResource WedgedHairlineBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="12">
+                                    <StackPanel Spacing="6">
+                                        <TextBlock FontSize="13" FontWeight="SemiBold" Text="01 · Zero-Teardown WebView Persistence" />
+                                        <TextBlock
+                                            FontSize="12"
+                                            Foreground="{ThemeResource WedgedSecondaryTextBrush}"
+                                            Text="Across wide and narrow breakpoints, PersistentViewportHost remains anchored in its exact composition container. Video playback, IME composition, WebRTC streams, and active DevTools sessions never reset."
+                                            TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </Border>
+
+                                <Border
+                                    Padding="18,16"
+                                    Background="{ThemeResource WedgedPreviewCardBrush}"
+                                    BorderBrush="{ThemeResource WedgedHairlineBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="12">
+                                    <StackPanel Spacing="6">
+                                        <TextBlock FontSize="13" FontWeight="SemiBold" Text="02 · 120Hz Interactive Spring Physics" />
+                                        <TextBlock
+                                            FontSize="12"
+                                            Foreground="{ThemeResource WedgedSecondaryTextBrush}"
+                                            Text="Horizontal tab scrubbing, vertical drawer pull-up, and horizontal Space paging all track 1:1 with true initial velocity projection and mid-flight spring interruptibility. Zero FFI calls run inside frame loops."
+                                            TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </Border>
+
+                                <Border
+                                    Padding="18,16"
+                                    Background="{ThemeResource WedgedPreviewCardBrush}"
+                                    BorderBrush="{ThemeResource WedgedHairlineBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="12">
+                                    <StackPanel Spacing="6">
+                                        <TextBlock FontSize="13" FontWeight="SemiBold" Text="03 · Orthogonal Hit-Test Zones &amp; Hardware Clips" />
+                                        <TextBlock
+                                            FontSize="12"
+                                            Foreground="{ThemeResource WedgedSecondaryTextBrush}"
+                                            Text="The floating capsule sits above the bottom safe area and confines tab/drawer gestures strictly to its physical pill bounds, leaving left/right 24dip edges and the central webpage 100% unintercepted."
+                                            TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </Border>
+
+                                <Border
+                                    Height="280"
+                                    Padding="18,16"
+                                    Background="{ThemeResource WedgedPreviewCardBrush}"
+                                    BorderBrush="{ThemeResource WedgedHairlineBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="12">
+                                    <StackPanel VerticalAlignment="Center" Spacing="6">
+                                        <TextBlock
+                                            HorizontalAlignment="Center"
+                                            FontSize="13"
+                                            FontWeight="SemiBold"
+                                            Text="Scroll Continuity Region" />
+                                        <TextBlock
+                                            HorizontalAlignment="Center"
+                                            FontSize="12"
+                                            Foreground="{ThemeResource WedgedTertiaryTextBrush}"
+                                            Text="Keep scrolling down and back up in narrow mode to inspect GPU capsule scale &amp; opacity response."
+                                            TextAlignment="Center"
+                                            TextWrapping="Wrap" />
+                                    </StackPanel>
+                                </Border>
+                            </StackPanel>
+                        </ScrollViewer>
+                    </Grid>
+                </Border>
+
+                <!-- Resizable Split DevTools Divider -->
+                <Border
+                    x:Name="DevToolsSplitter"
+                    Grid.Row="0"
+                    Grid.Column="1"
+                    Background="Transparent"
+                    ManipulationDelta="OnDevToolsSplitterDelta"
+                    ManipulationMode="TranslateX,TranslateY"
+                    Visibility="Collapsed">
+                    <Border
+                        x:Name="DevToolsSplitterGrip"
+                        Width="3"
+                        Height="40"
+                        HorizontalAlignment="Center"
+                        VerticalAlignment="Center"
+                        Background="{ThemeResource WedgedHairlineBrush}"
+                        CornerRadius="1.5" />
+                </Border>
+
+                <!-- Split-Pane Embedded DevTools Container (Docked Right or Bottom) -->
+                <Border
+                    x:Name="DevToolsPaneBorder"
+                    Grid.Row="0"
+                    Grid.Column="2"
+                    Margin="0,4,10,10"
+                    Background="{ThemeResource WedgedDevToolsSurfaceBrush}"
+                    BorderBrush="{ThemeResource WedgedViewportFrameStrokeBrush}"
+                    BorderThickness="1"
+                    CornerRadius="10"
+                    Visibility="Collapsed">
+                    <Grid>
+                        <Grid.RowDefinitions>
+                            <RowDefinition Height="Auto" />
+                            <RowDefinition Height="*" />
+                        </Grid.RowDefinitions>
+
+                        <!-- Compact DevTools Header Bar -->
+                        <Grid
+                            Grid.Row="0"
+                            Padding="10,6"
+                            BorderBrush="{ThemeResource WedgedHairlineBrush}"
+                            BorderThickness="0,0,0,1"
+                            ColumnSpacing="6">
+                            <Grid.ColumnDefinitions>
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="*" />
+                                <ColumnDefinition Width="Auto" />
+                                <ColumnDefinition Width="Auto" />
+                            </Grid.ColumnDefinitions>
+
+                            <FontIcon Grid.Column="0" FontSize="12" Foreground="{ThemeResource WedgedSecondaryTextBrush}" Glyph="&#xEC7A;" />
+                            <TextBlock
+                                Grid.Column="1"
+                                VerticalAlignment="Center"
+                                FontSize="12"
+                                FontWeight="SemiBold"
+                                Text="Split DevTools (Loopback CDP)" />
+
+                            <Button
+                                x:Name="DevToolsDockToggleButton"
+                                Grid.Column="2"
+                                Click="OnToggleDevToolsDockClick"
+                                Style="{StaticResource WedgedMicroIconButtonStyle}"
+                                ToolTipService.ToolTip="Switch Dock Right / Bottom">
+                                <FontIcon x:Name="DevToolsDockIcon" FontSize="11" Glyph="&#xE90D;" />
+                            </Button>
+
+                            <Button
+                                Grid.Column="3"
+                                Click="OnCloseDevToolsClick"
+                                Style="{StaticResource WedgedMicroIconButtonStyle}"
+                                ToolTipService.ToolTip="Close DevTools">
+                                <FontIcon FontSize="11" Glyph="&#xE711;" />
+                            </Button>
+                        </Grid>
+
+                        <!-- DevTools Host Slot -->
+                        <Grid x:Name="DevToolsHostSlot" Grid.Row="1">
+                            <StackPanel
+                                x:Name="PreviewDevToolsPanel"
+                                Padding="16"
+                                Spacing="10">
+                                <TextBlock
+                                    FontSize="12"
+                                    FontWeight="SemiBold"
+                                    Foreground="{ThemeResource WedgedSecondaryTextBrush}"
+                                    Text="EMBEDDED INSPECTOR PREVIEW" />
+                                <TextBlock
+                                    x:Name="PreviewDevToolsTargetText"
+                                    FontFamily="Cascadia Mono, Consolas"
+                                    FontSize="12"
+                                    Foreground="{ThemeResource WedgedPrimaryTextBrush}"
+                                    Text="Target: https://example.com"
+                                    TextWrapping="Wrap" />
+                                <TextBlock
+                                    FontSize="12"
+                                    Foreground="{ThemeResource WedgedTertiaryTextBrush}"
+                                    Text="When WebView2 platform services are attached, the dedicated loopback CDP DevTools frontend renders inside this split host without spawning external windows."
+                                    TextWrapping="Wrap" />
+                            </StackPanel>
+                        </Grid>
+                    </Grid>
+                </Border>
+            </Grid>
+
+            <!-- Floating Collapsed Sidebar Re-Open Pill (Visible ONLY in Wide Mode when Sidebar is collapsed) -->
+            <Border
+                x:Name="CollapsedSidebarFloatingBar"
+                Margin="12,12,0,0"
+                Padding="4"
+                HorizontalAlignment="Left"
+                VerticalAlignment="Top"
+                Background="{ThemeResource WedgedCapsuleAcrylicBrush}"
+                BorderBrush="{ThemeResource WedgedCapsuleStrokeBrush}"
+                BorderThickness="1"
+                CornerRadius="10"
+                Visibility="Collapsed">
+                <StackPanel Orientation="Horizontal" Spacing="2">
+                    <Button
+                        x:Name="FloatingSidebarExpandButton"
+                        AutomationProperties.Name="Expand Sidebar"
+                        Click="OnToggleSidebarClick"
+                        Style="{StaticResource WedgedMicroIconButtonStyle}"
+                        ToolTipService.ToolTip="Expand Sidebar (Ctrl+S)">
+                        <FontIcon FontSize="12" Glyph="&#xE8A0;" />
+                    </Button>
+                    <Button
+                        x:Name="CollapsedOmniBarButton"
+                        AutomationProperties.Name="Open Omni-Bar"
+                        Click="OnOpenOmniBarClick"
+                        Style="{StaticResource WedgedMicroIconButtonStyle}"
+                        ToolTipService.ToolTip="Address &amp; Command Bar (Ctrl+L)">
+                        <FontIcon FontSize="11" Glyph="&#xE721;" />
+                    </Button>
+                </StackPanel>
+            </Border>
+
+            <!-- ============================================================== -->
+            <!-- NON-MODAL INFO BANNERS (Local Folder Permission & PWA Hint)     -->
+            <!-- ============================================================== -->
+            <StackPanel
+                MaxWidth="560"
+                Margin="20,12,20,0"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Top"
+                Spacing="8">
+
+                <!-- Local Resource Permission Suggestion Banner -->
+                <Border
+                    x:Name="LocalResourceBanner"
+                    Padding="12,9"
+                    Background="{ThemeResource WedgedBannerFillBrush}"
+                    BorderBrush="{ThemeResource WedgedCapsuleStrokeBrush}"
+                    BorderThickness="1"
+                    CornerRadius="12"
+                    Visibility="Collapsed">
+                    <Grid ColumnSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <FontIcon
+                            Grid.Column="0"
+                            VerticalAlignment="Center"
+                            FontSize="15"
+                            Foreground="{ThemeResource WedgedSuspendedDotBrush}"
+                            Glyph="&#xE8B7;" />
+
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                            <TextBlock
+                                FontSize="12"
+                                FontWeight="SemiBold"
+                                Text="Local file missing sub-resources — Authorize Parent Folder"
+                                TextWrapping="Wrap" />
+                            <TextBlock
+                                x:Name="LocalResourceBannerDetail"
+                                FontSize="11"
+                                Foreground="{ThemeResource WedgedSecondaryTextBrush}"
+                                TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+
+                        <Button
+                            x:Name="AuthorizeFolderBannerButton"
+                            Grid.Column="2"
+                            Padding="10,5"
+                            VerticalAlignment="Center"
+                            AutomationProperties.AutomationId="AuthorizeFolderBannerButton"
+                            AutomationProperties.Name="Authorize Parent Folder"
+                            Click="OnAuthorizeParentFolderClick"
+                            Content="Authorize Folder"
+                            CornerRadius="7"
+                            Style="{StaticResource AccentButtonStyle}" />
+
+                        <Button
+                            Grid.Column="3"
+                            VerticalAlignment="Center"
+                            Click="OnDismissLocalBannerClick"
+                            Style="{StaticResource WedgedMicroIconButtonStyle}">
+                            <FontIcon FontSize="10" Glyph="&#xE711;" />
+                        </Button>
+                    </Grid>
+                </Border>
+
+                <!-- PWA Install Availability Hint Banner -->
+                <Border
+                    x:Name="PwaHintBanner"
+                    Padding="12,9"
+                    Background="{ThemeResource WedgedBannerFillBrush}"
+                    BorderBrush="{ThemeResource WedgedCapsuleStrokeBrush}"
+                    BorderThickness="1"
+                    CornerRadius="12"
+                    Visibility="Collapsed">
+                    <Grid ColumnSpacing="10">
+                        <Grid.ColumnDefinitions>
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
+                            <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="Auto" />
+                        </Grid.ColumnDefinitions>
+
+                        <FontIcon
+                            Grid.Column="0"
+                            VerticalAlignment="Center"
+                            FontSize="15"
+                            Foreground="{ThemeResource WedgedShieldActiveBrush}"
+                            Glyph="&#xE896;" />
+
+                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
+                            <TextBlock
+                                x:Name="PwaBannerTitleText"
+                                FontSize="12"
+                                FontWeight="SemiBold"
+                                Text="Install as Standalone App" />
+                            <TextBlock
+                                x:Name="PwaBannerSubtitleText"
+                                FontSize="11"
+                                Foreground="{ThemeResource WedgedSecondaryTextBrush}"
+                                Text="Create a dedicated Windows app shortcut with its own window."
+                                TextTrimming="CharacterEllipsis" />
+                        </StackPanel>
+
+                        <Button
+                            x:Name="PwaBannerInstallButton"
+                            Grid.Column="2"
+                            Padding="10,5"
+                            VerticalAlignment="Center"
+                            AutomationProperties.AutomationId="PwaBannerInstallButton"
+                            AutomationProperties.Name="Install Web App Now"
+                            Click="OnInstallPwaClick"
+                            Content="Install"
+                            CornerRadius="7"
+                            Style="{StaticResource AccentButtonStyle}" />
+
+                        <Button
+                            Grid.Column="3"
+                            VerticalAlignment="Center"
+                            Click="OnDismissPwaBannerClick"
+                            Style="{StaticResource WedgedMicroIconButtonStyle}">
+                            <FontIcon FontSize="10" Glyph="&#xE711;" />
+                        </Button>
+                    </Grid>
+                </Border>
+            </StackPanel>
+
+            <!-- ============================================================== -->
+            <!-- NARROW MODE (< 760dip): Floating Bottom Glass Capsule + Drawer  -->
+            <!-- Orthogonal Hit-Test Redline: Strictly inside physical pill!     -->
+            <!-- ============================================================== -->
+
+            <!-- Scrub Feedback Pill (Compositor-driven ExpressionAnimation during horizontal scrub) -->
+            <Border
+                x:Name="ScrubFeedbackPill"
+                Margin="24,0,24,78"
+                Padding="12,6"
+                HorizontalAlignment="Center"
+                VerticalAlignment="Bottom"
+                Background="{ThemeResource WedgedCapsuleAcrylicBrush}"
+                BorderBrush="{ThemeResource WedgedCapsuleStrokeBrush}"
+                BorderThickness="1"
+                CornerRadius="14"
+                IsHitTestVisible="False"
+                Opacity="0"
+                Visibility="Collapsed">
+                <TextBlock
+                    x:Name="ScrubFeedbackText"
+                    FontSize="12"
+                    FontWeight="SemiBold"
+                    Foreground="{ThemeResource WedgedPrimaryTextBrush}"
+                    Text="Switch Tab" />
+            </Border>
+
+            <!-- Floating Bottom Glass Capsule (Margins preserve 24dip side edges & 14dip bottom safe clearance) -->
+            <Border
+                x:Name="FloatingCapsule"
+                Height="52"
+                MaxWidth="520"
+                Margin="24,0,24,14"
+                HorizontalAlignment="Stretch"
+                VerticalAlignment="Bottom"
+                AutomationProperties.AutomationId="FloatingCapsule"
+                AutomationProperties.Name="Floating Navigation Capsule"
+                Background="{ThemeResource WedgedCapsuleAcrylicBrush}"
+                BorderBrush="{ThemeResource WedgedCapsuleStrokeBrush}"
+                BorderThickness="1"
+                CornerRadius="26"
+                Visibility="Collapsed">
+                <Grid Padding="8,0" ColumnSpacing="4">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+
+                    <!-- Capsule Adblock Shield Button -->
+                    <Button
+                        x:Name="CapsuleAdblockShieldButton"
+                        Grid.Column="0"
+                        AutomationProperties.Name="Adblock Shield"
+                        Click="OnAdblockShieldClick"
+                        Style="{StaticResource WedgedCapsuleIconButtonStyle}"
+                        ToolTipService.ToolTip="Wedged Shield">
+                        <FontIcon
+                            x:Name="CapsuleShieldIcon"
+                            FontSize="13"
+                            Foreground="{ThemeResource WedgedShieldActiveBrush}"
+                            Glyph="&#xEA18;" />
+                    </Button>
+
+                    <!-- Domain / Title Tap Trigger (Opens Omni-Bar; horizontal drag scrubs tabs; pull up opens drawer) -->
+                    <Button
+                        x:Name="CapsuleOmniBarButton"
+                        Grid.Column="1"
+                        Padding="6,0"
+                        HorizontalAlignment="Stretch"
+                        HorizontalContentAlignment="Center"
+                        AutomationProperties.Name="Address and Command Bar"
+                        Background="Transparent"
+                        BorderThickness="0"
+                        Click="OnOpenOmniBarClick"
+                        CornerRadius="18"
+                        ManipulationMode="TranslateX,TranslateY,TranslateInertia">
+                        <StackPanel HorizontalAlignment="Center" VerticalAlignment="Center" Spacing="1">
+                            <StackPanel HorizontalAlignment="Center" Orientation="Horizontal" Spacing="5">
+                                <FontIcon
+                                    x:Name="CapsuleSecurityIcon"
+                                    VerticalAlignment="Center"
+                                    FontSize="10"
+                                    Foreground="{ThemeResource WedgedSecondaryTextBrush}"
+                                    Glyph="&#xE72E;" />
+                                <TextBlock
+                                    x:Name="CapsuleDomainText"
+                                    FontSize="13"
+                                    FontWeight="Medium"
+                                    Foreground="{ThemeResource WedgedPrimaryTextBrush}"
+                                    Text="example.com"
+                                    TextTrimming="CharacterEllipsis" />
+                            </StackPanel>
+                            <Border
+                                Width="28"
+                                Height="2.5"
+                                HorizontalAlignment="Center"
+                                Background="{ThemeResource WedgedTertiaryTextBrush}"
+                                CornerRadius="1.25"
+                                Opacity="0.45" />
+                        </StackPanel>
+                    </Button>
+
+                    <!-- Tab Count Badge (Opens Isomorphic Tab Drawer with Spring Physics) -->
+                    <Button
+                        x:Name="CapsuleTabCountButton"
+                        Grid.Column="2"
+                        AutomationProperties.AutomationId="CapsuleTabCountButton"
+                        AutomationProperties.Name="Open Tabs Drawer"
+                        Click="OnCapsuleTabCountClick"
+                        Style="{StaticResource WedgedCapsuleIconButtonStyle}"
+                        ToolTipService.ToolTip="Tabs Drawer (Pull Up)">
+                        <Border
+                            MinWidth="22"
+                            Height="22"
+                            Padding="5,0"
+                            BorderBrush="{ThemeResource WedgedPrimaryTextBrush}"
+                            BorderThickness="1.4"
+                            CornerRadius="6">
+                            <TextBlock
+                                x:Name="CapsuleTabCountText"
+                                HorizontalAlignment="Center"
+                                VerticalAlignment="Center"
+                                FontSize="11"
+                                FontWeight="SemiBold"
+                                Text="1" />
+                        </Border>
+                    </Button>
+
+                    <!-- Quick New Tab Button -->
+                    <Button
+                        x:Name="CapsuleNewTabButton"
+                        Grid.Column="3"
+                        AutomationProperties.Name="New Tab"
+                        Click="OnNewTabClick"
+                        Style="{StaticResource WedgedCapsuleIconButtonStyle}"
+                        ToolTipService.ToolTip="New Tab (Ctrl+T)">
+                        <FontIcon FontSize="13" Glyph="&#xE710;" />
+                    </Button>
+
+                    <!-- Compact Overflow Utility Menu -->
+                    <Button
+                        x:Name="CapsuleMenuButton"
+                        Grid.Column="4"
+                        AutomationProperties.AutomationId="CapsuleMenuButton"
+                        AutomationProperties.Name="Browser Tools Menu"
+                        Style="{StaticResource WedgedCapsuleIconButtonStyle}"
+                        ToolTipService.ToolTip="Tools">
+                        <Button.Flyout>
+                            <MenuFlyout Placement="TopEdgeAlignedRight">
+                                <MenuFlyoutItem Click="OnBackClick" Text="Back">
+                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE72B;" /></MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                                <MenuFlyoutItem Click="OnForwardClick" Text="Forward">
+                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE72A;" /></MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                                <MenuFlyoutItem Click="OnReloadClick" Text="Reload">
+                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE72C;" /></MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                                <MenuFlyoutSeparator />
+                                <MenuFlyoutItem Click="OnExtensionsFromMenuClick" Text="Extensions">
+                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xEA86;" /></MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                                <MenuFlyoutItem Click="OnToggleDevToolsClick" Text="Split DevTools (F12)">
+                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xEC7A;" /></MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                                <MenuFlyoutItem Click="OnOpenLocalFolderClick" Text="Open Local Folder">
+                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8B7;" /></MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                                <MenuFlyoutItem Click="OnInstallPwaClick" Text="Install Web App (PWA)">
+                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE896;" /></MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                                <MenuFlyoutSeparator />
+                                <MenuFlyoutItem Click="OnOpenSettingsClick" Text="Settings (Ctrl+,)">
+                                    <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE713;" /></MenuFlyoutItem.Icon>
+                                </MenuFlyoutItem>
+                            </MenuFlyout>
+                        </Button.Flyout>
+                        <FontIcon FontSize="13" Glyph="&#xE712;" />
+                    </Button>
+                </Grid>
+            </Border>
+
+            <!-- Drawer Backdrop Scrim (Opacity driven directly on compositor thread) -->
+            <Border
+                x:Name="DrawerScrim"
+                Background="{ThemeResource WedgedScrimBrush}"
+                IsHitTestVisible="False"
+                Opacity="0"
+                PointerPressed="OnDrawerScrimPointerPressed" />
+
+            <!-- Narrow Mode Pull-Up Isomorphic Vertical Tab Drawer -->
+            <controls:IsomorphicTabDrawer
+                x:Name="NarrowTabDrawer"
+                Height="520"
+                MaxWidth="560"
+                HorizontalAlignment="Stretch"
+                VerticalAlignment="Bottom"
+                Visibility="Collapsed" />
+        </Grid>
+
+        <!-- ================================================================== -->
+        <!-- FLOATING OMNI-BAR COMMAND & SUGGESTION PALETTE (Spans Full Shell)   -->
+        <!-- ================================================================== -->
+        <controls:OmniBarOverlay
+            x:Name="OmniBarOverlayControl"
+            Grid.ColumnSpan="2" />
     </Grid>
 </Page>

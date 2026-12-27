@@ -1,0 +1,186 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<UserControl
+    x:Class="Wedged.WinUI.Controls.ExtensionsFlyout"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:controls="using:Wedged.WinUI.Controls"
+    AutomationProperties.AutomationId="ExtensionsFlyoutRoot"
+    AutomationProperties.Name="Extensions Manager">
+
+    <Grid Width="340" RowSpacing="10">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto" />
+            <RowDefinition Height="*" />
+            <RowDefinition Height="Auto" />
+        </Grid.RowDefinitions>
+
+        <!-- Header -->
+        <Grid Grid.Row="0" ColumnSpacing="8">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+            </Grid.ColumnDefinitions>
+
+            <StackPanel VerticalAlignment="Center" Spacing="1">
+                <TextBlock FontSize="14" FontWeight="SemiBold" Text="Extensions" />
+                <TextBlock
+                    x:Name="ExtensionCountText"
+                    FontSize="11"
+                    Foreground="{ThemeResource WedgedTertiaryTextBrush}"
+                    Text="0 installed" />
+            </StackPanel>
+
+            <Button
+                x:Name="InstallExtensionButton"
+                Grid.Column="1"
+                Padding="10,6"
+                AutomationProperties.AutomationId="InstallExtensionButton"
+                AutomationProperties.Name="Install CRX or Unpacked Folder"
+                Click="OnInstallClick"
+                CornerRadius="8">
+                <StackPanel Orientation="Horizontal" Spacing="6">
+                    <FontIcon FontSize="11" Glyph="&#xE710;" />
+                    <TextBlock FontSize="12" Text="Install .crx / Folder" />
+                </StackPanel>
+            </Button>
+        </Grid>
+
+        <!-- Extension List -->
+        <ScrollViewer Grid.Row="1" MaxHeight="340" VerticalScrollBarVisibility="Auto">
+            <Grid>
+                <Border
+                    x:Name="EmptyStateCard"
+                    Padding="14,18"
+                    Background="{ThemeResource WedgedCardFillBrush}"
+                    BorderBrush="{ThemeResource WedgedHairlineBrush}"
+                    BorderThickness="1"
+                    CornerRadius="10">
+                    <StackPanel HorizontalAlignment="Center" Spacing="6">
+                        <FontIcon
+                            HorizontalAlignment="Center"
+                            FontSize="20"
+                            Foreground="{ThemeResource WedgedTertiaryTextBrush}"
+                            Glyph="&#xEA86;" />
+                        <TextBlock
+                            HorizontalAlignment="Center"
+                            FontSize="12"
+                            Foreground="{ThemeResource WedgedSecondaryTextBrush}"
+                            Text="No extensions installed yet." />
+                        <TextBlock
+                            HorizontalAlignment="Center"
+                            FontSize="11"
+                            Foreground="{ThemeResource WedgedTertiaryTextBrush}"
+                            Text="Load a CRX3 package or unpacked MV3 directory."
+                            TextAlignment="Center"
+                            TextWrapping="Wrap" />
+                    </StackPanel>
+                </Border>
+
+                <ItemsRepeater x:Name="ExtensionsRepeater">
+                    <ItemsRepeater.Layout>
+                        <StackLayout Orientation="Vertical" Spacing="6" />
+                    </ItemsRepeater.Layout>
+                    <ItemsRepeater.ItemTemplate>
+                        <DataTemplate x:DataType="controls:ExtensionDisplayItem">
+                            <Border
+                                Padding="10,8"
+                                Background="{ThemeResource WedgedCardFillBrush}"
+                                BorderBrush="{ThemeResource WedgedHairlineBrush}"
+                                BorderThickness="1"
+                                CornerRadius="10">
+                                <Grid ColumnSpacing="8">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="*" />
+                                        <ColumnDefinition Width="Auto" />
+                                        <ColumnDefinition Width="Auto" />
+                                    </Grid.ColumnDefinitions>
+
+                                    <!-- Clickable Extension Icon / Popup Trigger -->
+                                    <Button
+                                        Grid.Column="0"
+                                        Width="32"
+                                        Height="32"
+                                        Padding="0"
+                                        Background="{ThemeResource WedgedActiveTabFillBrush}"
+                                        BorderThickness="0"
+                                        Click="OnOpenPopupClick"
+                                        CornerRadius="8"
+                                        Tag="{x:Bind ExtensionId}"
+                                        ToolTipService.ToolTip="Open Extension Popup">
+                                        <TextBlock
+                                            FontSize="13"
+                                            FontWeight="SemiBold"
+                                            Text="{x:Bind Monogram}" />
+                                    </Button>
+
+                                    <!-- Name & Description (Click to open popup) -->
+                                    <Button
+                                        Grid.Column="1"
+                                        Padding="2,0"
+                                        HorizontalAlignment="Stretch"
+                                        HorizontalContentAlignment="Left"
+                                        Background="Transparent"
+                                        BorderThickness="0"
+                                        Click="OnOpenPopupClick"
+                                        Tag="{x:Bind ExtensionId}">
+                                        <StackPanel Spacing="1">
+                                            <StackPanel Orientation="Horizontal" Spacing="6">
+                                                <TextBlock
+                                                    FontSize="13"
+                                                    FontWeight="Medium"
+                                                    Text="{x:Bind Name}"
+                                                    TextTrimming="CharacterEllipsis" />
+                                                <TextBlock
+                                                    VerticalAlignment="Center"
+                                                    FontSize="10"
+                                                    Foreground="{ThemeResource WedgedTertiaryTextBrush}"
+                                                    Text="{x:Bind Version}" />
+                                            </StackPanel>
+                                            <TextBlock
+                                                FontSize="11"
+                                                Foreground="{ThemeResource WedgedSecondaryTextBrush}"
+                                                Text="{x:Bind Description}"
+                                                TextTrimming="CharacterEllipsis" />
+                                        </StackPanel>
+                                    </Button>
+
+                                    <!-- Enable / Disable Toggle -->
+                                    <ToggleSwitch
+                                        Grid.Column="2"
+                                        MinWidth="0"
+                                        VerticalAlignment="Center"
+                                        IsOn="{x:Bind Enabled}"
+                                        OffContent=""
+                                        OnContent=""
+                                        Tag="{x:Bind ExtensionId}"
+                                        Toggled="OnExtensionToggled" />
+
+                                    <!-- Remove Button -->
+                                    <Button
+                                        Grid.Column="3"
+                                        VerticalAlignment="Center"
+                                        Click="OnRemoveClick"
+                                        Style="{StaticResource WedgedMicroIconButtonStyle}"
+                                        Tag="{x:Bind ExtensionId}"
+                                        ToolTipService.ToolTip="Remove Extension">
+                                        <FontIcon FontSize="11" Glyph="&#xE74D;" />
+                                    </Button>
+                                </Grid>
+                            </Border>
+                        </DataTemplate>
+                    </ItemsRepeater.ItemTemplate>
+                </ItemsRepeater>
+            </Grid>
+        </ScrollViewer>
+
+        <!-- Status Hint -->
+        <TextBlock
+            x:Name="StatusMessageText"
+            Grid.Row="2"
+            FontSize="11"
+            Foreground="{ThemeResource WedgedSecondaryTextBrush}"
+            TextWrapping="Wrap"
+            Visibility="Collapsed" />
+    </Grid>
+</UserControl>
