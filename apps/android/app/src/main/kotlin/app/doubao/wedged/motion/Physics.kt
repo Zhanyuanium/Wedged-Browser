@@ -6,6 +6,11 @@ import kotlin.math.exp
 import kotlin.math.sign
 import kotlin.math.sqrt
 
+// Batched input can leave VelocityTracker with too few samples during a fast re-grab.
+// Use the measured average only for short, completed flicks, never a hold or cancellation.
+internal fun releaseVelocity(tracked: Float, distance: Float, elapsedMs: Long, released: Boolean): Float =
+    if (tracked == 0f && released && elapsedMs in 1..150) distance * 1000f / elapsedMs else tracked
+
 internal data class TrackGeometry(val viewportWidth: Float, val gap: Float) {
     val stride = viewportWidth + gap
     fun center(index: Int, progress: Float) = viewportWidth / 2 + (index - progress) * stride

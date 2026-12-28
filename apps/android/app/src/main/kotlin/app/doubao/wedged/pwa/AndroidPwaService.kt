@@ -13,6 +13,8 @@ import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.OkHttpClient
+import okhttp3.Request
 
 internal fun shortcutId(id: String): String {
     require(id.matches(Regex("[a-zA-Z0-9_-]{1,128}")))
@@ -41,6 +43,18 @@ class AndroidPwaService(context: Context, private val core: CoreService, interna
     private val app = context.applicationContext
     private val icons = File(app.filesDir, "pwa-icons")
     private val requests = app.getSharedPreferences("pin-requests", Context.MODE_PRIVATE)
+    private val client by lazy { OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).build() }
+
+    override suspend fun discover(pageUrl: String, manifestUrl: String) = withContext(Dispatchers.IO) {
+        val page = pageUrl.toHttpUrlOrNull() ?: return@withContext null
+        if (!withinScope(pageUrl, "/", manifestUrl) || page.host.endsWith(".local.androidplatform.net") ||
+            page.host.endsWith(".wedged.local")) return@withContext null
+        val json = client.newCall(Request.Builder().url(manifestUrl).build()).execute().use {
+            if (!it.isSuccessful || it.body.source().request(512 * 1024L + 1)) return@withContext null
+            it.body.string()
+        }
+        core.parsePwaManifest(json, pageUrl).takeIf { withinScope(pageUrl, "/", it.startUrl) }
+    }
 
     override suspend fun install(candidate: PwaManifestCandidate): PwaAppInfo {
         require(withinScope(candidate.startUrl, candidate.scope, candidate.startUrl))

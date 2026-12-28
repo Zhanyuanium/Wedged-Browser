@@ -10,6 +10,8 @@ import android.util.Log
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.FrameLayout
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -44,6 +46,10 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.Json
+import kotlin.coroutines.resume
 import kotlinx.coroutines.withContext
 
 /** Install once in the application graph. Resolve each profile to its own long-lived CoreService. */
@@ -69,7 +75,7 @@ class AndroidWebViewHost private constructor(
     override val missingFeatures = missing.asStateFlow()
     private val current = MutableStateFlow<List<WebViewLease>>(emptyList())
     /** Observe invalidation (including renderer loss) and acquire a new lease on demand. */
-    val leases = current.asStateFlow()
+    override val leases = current.asStateFlow()
 
     private val checkpoints by lazy {
         WebView.setWebContentsDebuggingEnabled(false)
@@ -209,6 +215,26 @@ class AndroidWebViewHost private constructor(
         surface(lease)?.load(url)
     }
 
+    override fun restoreTab(lease: WebViewLease) {
+        surface(lease)?.restoreTab()
+    }
+
+    override suspend fun manifestLink(lease: WebViewLease, pageUrl: String): String? =
+        withContext(Dispatchers.Main.immediate) {
+            val view = surface(lease)?.view ?: return@withContext null
+            if (view.url != pageUrl) return@withContext null
+            withTimeoutOrNull(1500) {
+                suspendCancellableCoroutine<String?> { result ->
+                    view.evaluateJavascript("document.querySelector('link[rel~=manifest i]')?.href") { raw ->
+                        val link = if (isCurrent(lease) && view.url == pageUrl && raw != null) {
+                            runCatching { Json.decodeFromString<String?>(raw) }.getOrNull()
+                        } else null
+                        result.resume(link)
+                    }
+                }
+            }
+        }
+
     override fun navigate(lease: WebViewLease, action: Navigation) {
         surface(lease)?.navigate(action)
     }
@@ -221,6 +247,12 @@ class AndroidWebViewHost private constructor(
     override fun registerGet(lease: WebViewLease, origin: Uri, handler: GetHandler): AutoCloseable {
         val page = checkNotNull(surface(lease))
         return page.bindings.track(page.requests.register(origin, handler))
+    }
+
+    override fun registerNavigation(lease: WebViewLease, override: (String) -> Boolean): AutoCloseable {
+        val page = checkNotNull(surface(lease))
+        page.overrideNavigation = override
+        return page.bindings.track { if (page.overrideNavigation === override) page.overrideNavigation = null }
     }
 
     override fun registerScript(lease: WebViewLease, script: DocumentScript): AutoCloseable =
@@ -250,8 +282,19 @@ class AndroidWebViewHost private constructor(
                 }
             }
         }
+        Box(modifier.nestedScroll(connection)) {
+            MountedView(lease)
+            // A newly allocated WebView can be white for several frames after restoreState.
+            if (surface(lease)?.restoring == true) {
+                preview(lease.owner)?.let { WebViewPreview(it, Modifier.matchParentSize()) }
+            }
+        }
+    }
+
+    @Composable
+    private fun MountedView(lease: WebViewLease) {
         AndroidView(
-            modifier = modifier.nestedScroll(connection),
+            modifier = Modifier.fillMaxSize(),
             factory = { FrameLayout(it).apply {
                 isNestedScrollingEnabled = true
                 isSaveFromParentEnabled = false

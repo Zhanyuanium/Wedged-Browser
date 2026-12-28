@@ -26,8 +26,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 /**
- * Install directly under setContent. An injected BrowserMotionController uses MainActivity's
- * existing Back dispatcher. Standalone callers can leave services.motion null.
+ * Install directly under setContent. Bind Back to the same controller as the browser chrome.
  * The caller supplies the actual pool profile and optional document/manifest metadata.
  */
 @Composable
@@ -100,7 +99,7 @@ private fun BrowserSession.Window(parentEntry: String?, candidate: PwaManifestCa
             motion.updateChrome(false, false, false)
         }
     }
-    if (services.motion == null) PredictiveBack(motion)
+    PredictiveBack(motion)
 
     BoxWithConstraints(Modifier.fillMaxSize().focusRequester(requester).onPreviewKeyEvent {
         if (it.type == KeyEventType.KeyDown && it.isCtrlPressed && it.key == Key.L) {
@@ -137,7 +136,7 @@ private fun BrowserSession.Window(parentEntry: String?, candidate: PwaManifestCa
                 !area.wide && motion.drawerProgress < .99f && onPill ->
                     DragSite(MotionTrack.Tabs, area.tabs.stride, area.pullDistance)
                 ((area.wide && !collapsed) || (!area.wide && motion.drawerProgress >= .99f)) &&
-                    (zones.inSpace(point) || (!area.wide && onPill)) ->
+                    (area.inSpaceStrip(point) || zones.inSpace(point) || (!area.wide && onPill)) ->
                     DragSite(MotionTrack.Spaces, area.spaces.stride,
                         if (onPill && !area.wide) area.pullDistance else 0f)
                 else -> null

@@ -4,3 +4,5 @@ build/
 local.properties
 *.jks
 *.keystore
+/app/src/main/jniLibs/*/libwedged_ffi.so
+/app/src/main/java/app/doubao/wedged/ffi/wedged_ffi.kt

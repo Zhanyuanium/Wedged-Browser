@@ -11,7 +11,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
-/** Native state stays in process. Only validated history and thumbnails go to storage. */
+/** The native blob and portable history are independent, device-local checkpoints. */
 internal class Checkpoints(
     private val scope: CoroutineScope,
     val previews: Previews,
@@ -43,11 +43,19 @@ internal class Checkpoints(
         val previous = states.get(owner)?.takeIf { it.history.currentUrl == snapshot.currentUrl }
         states.put(owner, SavedPage(snapshot, native ?: previous?.native))
         if (owner.role != SurfaceRole.Tab) return jobs
+        if (core.viewModel.value.tab(owner.id) == null) return jobs
+        val version = nativeVersion()
         writes.remove(owner)?.cancel()
         // A captured checkpoint is an immutable value. No worker retains the view.
         val write = scope.launch(Dispatchers.Main) {
             try {
-                withContext(Dispatchers.IO) { core.saveTabHistorySnapshot(owner.id, snapshot) }
+                withContext(Dispatchers.IO) {
+                    val bytes = runCatching {
+                        native?.encodeState(version, checkNotNull(snapshot.currentUrl))
+                    }.getOrNull()
+                    core.saveTabHistorySnapshot(owner.id, snapshot)
+                    if (bytes != null) core.saveTabNativeState(owner.id, NATIVE_KIND, bytes)
+                }
             } finally {
                 writes.remove(owner, coroutineContext[Job])
             }
