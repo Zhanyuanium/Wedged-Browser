@@ -1,4 +1,4 @@
-//! Local project mapping and Windows PWA installation metadata.
+//! Local project mapping and platform PWA installation metadata.
 mod icon;
 mod manifest;
 pub use icon::synthesize_ico;
@@ -128,17 +128,45 @@ pub fn prepare_pwa_install(
     candidate: &PwaManifestCandidate,
     icons_root_dir: impl AsRef<Path>,
 ) -> Result<PwaAppInfo> {
+    prepare_pwa_install_for_platform(candidate, icons_root_dir, Platform::Windows)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Platform {
+    Windows,
+    Android,
+    MacOs,
+    Ios,
+}
+
+pub fn prepare_pwa_install_for_platform(
+    candidate: &PwaManifestCandidate,
+    icons_root_dir: impl AsRef<Path>,
+    platform: Platform,
+) -> Result<PwaAppInfo> {
     let start = web_url(&candidate.start_url)?;
     let id = pwa_id(start.as_str())?;
     let scope = manifest::scope_for(&start, &start, Some(&candidate.scope))?;
-    let bytes = synthesize_ico(
-        candidate.icon_png_bytes.as_deref(),
-        &candidate.name,
-        candidate.theme_color.as_deref(),
-    )?;
+    let input = candidate.icon_png_bytes.as_deref();
+    let theme = candidate.theme_color.as_deref();
+    let (suffix, bytes) = match platform {
+        Platform::Windows => ("ico", synthesize_ico(input, &candidate.name, theme)?),
+        Platform::MacOs => {
+            let source = icon::source_image(input, &candidate.name, theme)?;
+            ("icns", icon::icns(&source)?)
+        }
+        Platform::Android | Platform::Ios => {
+            let source = icon::source_image(input, &candidate.name, theme)?;
+            if platform == Platform::Android {
+                ("android.png", icon::png(&source, 512)?)
+            } else {
+                ("ios.png", icon::png(&source, 1024)?)
+            }
+        }
+    };
     let root = icons_root_dir.as_ref();
     fs::create_dir_all(root)?;
-    let path = root.join(format!("{id}.ico"));
+    let path = root.join(format!("{id}.{suffix}"));
     fs::write(&path, bytes)?;
     Ok(PwaAppInfo {
         aumid: aumid(&id),

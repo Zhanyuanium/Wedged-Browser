@@ -1,6 +1,7 @@
 use crate::{Error, Result, TargetProfile, package::relative};
 use serde_json::{Value, json};
 use std::{fs, io::Write, path::Path};
+mod android;
 
 pub const BG: &str = "_wedged_wv2_shim_bg.js";
 pub const UI: &str = "_wedged_wv2_shim_ui.js";
@@ -179,6 +180,31 @@ fn extension_csp(original: Option<&str>) -> String {
 }
 
 fn apple(dir: &Path, m: &mut Value) -> Result<()> {
+    // A previously transformed WebView2 directory cannot be safely
+    // converted back: its worker and popup may already reference shims.
+    for file in [BG, UI, PROBE] {
+        if dir.join(file).try_exists()? {
+            return Err(Error::Manifest("WebView2 artifacts in Apple package"));
+        }
+    }
+    for key in ["permissions", "optional_permissions"] {
+        if let Some(items) = m.get_mut(key).and_then(Value::as_array_mut) {
+            items.retain(|p| {
+                !matches!(
+                    p.as_str(),
+                    Some(
+                        "debugger"
+                            | "socket"
+                            | "sockets"
+                            | "sockets.tcp"
+                            | "sockets.tcpServer"
+                            | "sockets.udp"
+                    )
+                )
+            });
+        }
+    }
+    m.as_object_mut().unwrap().remove("sockets");
     strip_internal(m);
     if let Some(scripts) = m["content_scripts"].as_array_mut() {
         scripts.retain(|s| s["matches"].as_array().is_some_and(|a| !a.is_empty()));
@@ -242,10 +268,13 @@ pub fn apply(
         TargetProfile::WinWebView2 => windows(dir, m, popup),
         TargetProfile::AppleWKExt => apple(dir, m),
         TargetProfile::AndroidIsolated => {
+            let background_module = android::background_module(dir, m, id)?;
+            let userscripts = android::userscripts(dir, m)?;
             let summary = json!({
                 "extension_id":id, "origin":format!("https://{id}.ext.wedged.local/"),
                 "manifest_version":m["manifest_version"],"name":m["name"],"version":m["version"],
                 "description":m["description"], "background":m["background"],
+                "background_module":background_module, "userscripts":userscripts,
                 "content_scripts":m.get("content_scripts").cloned().unwrap_or(json!([])),
                 "permissions":m.get("permissions").cloned().unwrap_or(json!([])),
                 "host_permissions":m.get("host_permissions").cloned().unwrap_or(json!([])),

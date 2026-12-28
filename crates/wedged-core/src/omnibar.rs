@@ -17,6 +17,9 @@ fn navigation(input: &str) -> Option<String> {
         Url::parse(&format!("https://{input}"))
     }
     .ok()?;
+    if crate::sync::is_project_url(&url) {
+        return Some(url.into());
+    }
     if !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
         || url.password().is_some()

@@ -3,6 +3,56 @@ const PAGE: &str = "https://news.example/article";
 const AD: &str = "https://ad.doubleclick.net/ddm/trackimp/";
 
 #[test]
+fn safari_batches_repeat_exceptions_and_preserve_exact_hosts() {
+    let mut engine = AdblockEngine::new();
+    engine.import_custom_filter_list(
+        "local",
+        "||ads.example^$script,image\n@@||ads.example/allowed.js\nexample.org##+js(noop)",
+    );
+    engine.toggle_site_allowlist("NEWS.example.");
+    let export = engine.export_safari_content_blocker_batches(7).unwrap();
+    assert!(export.batches.len() > 1);
+    assert!(export.diagnostics.unsupported_rules >= 1);
+    assert_eq!(export.allowlist, ["news.example"]);
+    assert_eq!(export.diagnostics.exceptions_per_batch, 3);
+    let json = serde_json::to_value(&export).unwrap();
+    for batch in json["batches"].as_array().unwrap() {
+        let batch = batch.as_array().unwrap();
+        assert!(batch.len() <= 7);
+        let (head, tail) = batch.split_at(batch.len() - 3);
+        assert!(!head.is_empty());
+        assert!(
+            head.iter()
+                .all(|r| r["action"]["type"] != "ignore-previous-rules")
+        );
+        assert!(
+            tail.iter()
+                .all(|r| r["action"]["type"] == "ignore-previous-rules")
+        );
+        assert!(
+            tail[0]["trigger"]["url-filter"]
+                .as_str()
+                .unwrap()
+                .contains("allowed")
+        );
+        assert_eq!(
+            tail[2]["trigger"]["if-domain"],
+            serde_json::json!(["news.example"])
+        );
+    }
+    assert_eq!(
+        serde_json::to_vec(&export).unwrap(),
+        serde_json::to_vec(&engine.export_safari_content_blocker_batches(7).unwrap()).unwrap()
+    );
+    assert!(engine.export_safari_content_blocker_batches(3).is_err());
+    assert!(engine.export_safari_content_blocker_batches(0).is_err());
+    engine.set_enabled(false);
+    let off = engine.export_safari_content_blocker_batches(7).unwrap();
+    assert!(!off.enabled && off.batches.is_empty());
+    assert_ne!(off.revision, export.revision);
+}
+
+#[test]
 fn trusted_scriptlet_survives_recompile_and_snapshot() {
     use adblock::resources::{MimeType, Resource, ResourceType};
     let mut engine = AdblockEngine::new();

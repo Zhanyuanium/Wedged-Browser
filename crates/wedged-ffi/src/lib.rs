@@ -3,7 +3,12 @@ mod profile;
 
 use profile::Profile;
 use serde::Serialize;
-use std::sync::{Arc, mpsc};
+use std::sync::{
+    Arc, Condvar, Mutex,
+    atomic::{AtomicBool, Ordering},
+    mpsc,
+};
+use std::time::{Duration, Instant};
 use wedged_core::{BrowserViewModel, Navigation, TabMemoryTier, new_id};
 
 uniffi::setup_scaffolding!();
@@ -46,14 +51,20 @@ fn json(value: impl Serialize) -> Result<Vec<u8>> {
 #[derive(uniffi::Object)]
 pub struct WedgedEngine {
     jobs: mpsc::Sender<Option<Job>>,
-    worker: Option<std::thread::JoinHandle<()>>,
+    shutdown: Arc<Shutdown>,
+}
+
+#[derive(Default)]
+struct Shutdown {
+    requested: AtomicBool,
+    finished: Mutex<bool>,
+    wake: Condvar,
 }
 
 impl Drop for WedgedEngine {
     fn drop(&mut self) {
-        let _ = self.jobs.send(None);
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+        if !self.shutdown.requested.load(Ordering::Acquire) {
+            self.close_with_timeout_ms(500);
         }
     }
 }
@@ -63,6 +74,9 @@ impl WedgedEngine {
         &self,
         f: impl FnOnce(&mut Profile) -> Result<T> + Send + 'static,
     ) -> Result<T> {
+        if self.shutdown.requested.load(Ordering::Acquire) {
+            return Err(WedgedFfiError::Stopped);
+        }
         let (tx, rx) = mpsc::sync_channel(1);
         self.jobs
             .send(Some(Box::new(move |profile| {
@@ -91,7 +105,9 @@ impl WedgedEngine {
     pub fn open(db_path: String, device_node_id: Option<String>) -> Result<Arc<Self>> {
         let (jobs, rx) = mpsc::channel::<Option<Job>>();
         let (ready, init) = mpsc::sync_channel(1);
-        let worker = std::thread::Builder::new()
+        let shutdown = Arc::new(Shutdown::default());
+        let worker = shutdown.clone();
+        std::thread::Builder::new()
             .name("wedged-profile".into())
             .spawn(move || {
                 let mut profile = match Profile::open(db_path, device_node_id) {
@@ -103,14 +119,37 @@ impl WedgedEngine {
                 };
                 let _ = ready.send(Ok(()));
                 while let Ok(Some(job)) = rx.recv() {
+                    if worker.requested.load(Ordering::Acquire) {
+                        break;
+                    }
                     job(&mut profile);
                 }
+                // Signal only after SQLite and thread-affine resources are
+                // released. Never join a stalled thread from a host finalizer.
+                drop(profile);
+                drop(rx);
+                *worker.finished.lock().unwrap() = true;
+                worker.wake.notify_all();
             })?;
         init.recv().map_err(|_| WedgedFfiError::Stopped)??;
-        Ok(Arc::new(Self {
-            jobs,
-            worker: Some(worker),
-        }))
+        Ok(Arc::new(Self { jobs, shutdown }))
+    }
+
+    /// Stops accepting calls immediately. False means an in-flight operation
+    /// may still own the database. A later close may wait again.
+    pub fn close_with_timeout_ms(&self, timeout_ms: u64) -> bool {
+        let start = Instant::now();
+        let state = &self.shutdown;
+        if !state.requested.swap(true, Ordering::AcqRel) {
+            let _ = self.jobs.send(None);
+        }
+        let done = state.finished.lock().unwrap();
+        let budget = Duration::from_millis(timeout_ms).saturating_sub(start.elapsed());
+        let (done, _) = state
+            .wake
+            .wait_timeout_while(done, budget, |done| !*done)
+            .unwrap();
+        *done
     }
 
     pub fn get_view_model(&self) -> Result<Vec<u8>> {
@@ -226,6 +265,23 @@ impl WedgedEngine {
         self.call(move |p| json(p.core.get_tab_history_snapshot(&tab_id)?))
     }
 
+    pub fn save_tab_native_state(
+        &self,
+        tab_id: String,
+        kind: String,
+        payload: Vec<u8>,
+    ) -> Result<()> {
+        self.call(move |p| Ok(p.core.save_tab_native_state(&tab_id, &kind, &payload)?))
+    }
+
+    pub fn get_tab_native_state(&self, tab_id: String, kind: String) -> Result<Option<Vec<u8>>> {
+        self.call(move |p| Ok(p.core.get_tab_native_state(&tab_id, &kind)?))
+    }
+
+    pub fn delete_tab_native_state(&self, tab_id: String, kind: String) -> Result<()> {
+        self.call(move |p| Ok(p.core.delete_tab_native_state(&tab_id, &kind)?))
+    }
+
     pub fn evaluate_memory_policy_tick(&self, now_unix_ms: i64) -> Result<Vec<u8>> {
         self.call(move |p| json(p.core.evaluate_memory_policy_tick(now_unix_ms)?))
     }
@@ -286,16 +342,53 @@ impl WedgedEngine {
         self.update_setting("adblock.enabled".into(), enabled.to_string())
     }
 
+    pub fn export_safari_content_blocker_batches(
+        &self,
+        max_rules_per_batch: u32,
+    ) -> Result<Vec<u8>> {
+        self.call(move |p| {
+            json(
+                p.filter
+                    .export_safari_content_blocker_batches(max_rules_per_batch)
+                    .map_err(|e| WedgedFfiError::Invalid(e.into()))?,
+            )
+        })
+    }
+
+    pub fn import_custom_filter_list(&self, name: String, raw_rules: String) -> Result<Vec<u8>> {
+        self.view(move |p| p.import_custom_filter_list(&name, &raw_rules))
+    }
+
     pub fn install_extension_package(
         &self,
         source_path: String,
         extensions_root_dir: String,
     ) -> Result<Vec<u8>> {
+        self.install_extension_package_for_target(
+            source_path,
+            extensions_root_dir,
+            "win_webview2".into(),
+        )
+    }
+
+    pub fn install_extension_package_for_target(
+        &self,
+        source_path: String,
+        extensions_root_dir: String,
+        target_profile: String,
+    ) -> Result<Vec<u8>> {
+        use wedged_extensions::TargetProfile;
+        let target = match target_profile.as_str() {
+            "win_webview2" => TargetProfile::WinWebView2,
+            "apple_wkext" => TargetProfile::AppleWKExt,
+            "android_isolated" => TargetProfile::AndroidIsolated,
+            _ => return Err(WedgedFfiError::Invalid("unknown extension target".into())),
+        };
         self.call(move |p| {
             let extension = wedged_extensions::install_extension_package(
                 source_path,
                 extensions_root_dir,
-                wedged_extensions::TargetProfile::WinWebView2,
+                target,
             )?;
             let bytes = json(extension)?;
             p.core.register_extension(serde_json::from_slice(&bytes)?)?;
@@ -329,15 +422,54 @@ impl WedgedEngine {
         })
     }
 
+    pub fn register_local_project_with_identity(
+        &self,
+        folder_identity: String,
+        display_name: String,
+        entry_relative_path: String,
+        host_kind: String,
+    ) -> Result<Vec<u8>> {
+        self.call(move |p| {
+            json(p.core.register_local_project_with_identity(
+                &folder_identity,
+                &display_name,
+                &entry_relative_path,
+                &host_kind,
+            )?)
+        })
+    }
+
+    pub fn parse_pwa_manifest(&self, manifest_json: String, page_url: String) -> Result<Vec<u8>> {
+        self.call(move |_| json(wedged_pwa::parse_manifest(&page_url, &manifest_json)?))
+    }
+
     pub fn prepare_pwa_install(
         &self,
         candidate: Vec<u8>,
         icons_root_dir: String,
     ) -> Result<Vec<u8>> {
+        self.prepare_pwa_install_for_platform(candidate, icons_root_dir, "windows".into())
+    }
+
+    pub fn prepare_pwa_install_for_platform(
+        &self,
+        candidate_json: Vec<u8>,
+        icons_root_dir: String,
+        platform: String,
+    ) -> Result<Vec<u8>> {
+        use wedged_pwa::Platform;
+        let platform = match platform.as_str() {
+            "windows" => Platform::Windows,
+            "android" => Platform::Android,
+            "macos" => Platform::MacOs,
+            "ios" => Platform::Ios,
+            _ => return Err(WedgedFfiError::Invalid("unknown PWA platform".into())),
+        };
         self.call(move |p| {
-            let app = wedged_pwa::prepare_pwa_install(
-                &serde_json::from_slice(&candidate)?,
+            let app = wedged_pwa::prepare_pwa_install_for_platform(
+                &serde_json::from_slice(&candidate_json)?,
                 icons_root_dir,
+                platform,
             )?;
             // Windows artifact names use the start URL hash. The OpLog requires
             // a UUIDv7 record key, stable across installs of the same app.
@@ -346,18 +478,23 @@ impl WedgedEngine {
                 .list_pwa_apps()?
                 .into_iter()
                 .find(|old| old.start_url == app.start_url);
+            let id = existing
+                .as_ref()
+                .map(|old| old.id.clone())
+                .unwrap_or_else(new_id);
             let record = wedged_core::PwaAppInfo {
-                id: existing
-                    .as_ref()
-                    .map(|old| old.id.clone())
-                    .unwrap_or_else(new_id),
+                aumid: if platform == Platform::Windows {
+                    app.aumid
+                } else {
+                    wedged_pwa::aumid(&id)
+                },
+                id,
                 shortcut_path: existing.and_then(|old| old.shortcut_path),
                 name: app.name,
                 start_url: app.start_url,
                 scope: app.scope,
                 theme_color: app.theme_color,
                 icon_path: app.icon_path,
-                aumid: app.aumid,
             };
             let bytes = json(&record)?;
             p.core.register_pwa(record)?;
@@ -379,5 +516,49 @@ impl WedgedEngine {
 
     pub fn get_sync_status_json(&self) -> Result<String> {
         self.call(|p| Ok(p.core.get_sync_status_json()?))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timeout_detaches_stalled_worker_and_eventually_releases_wal() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("profile.db");
+        let engine = WedgedEngine::open(path.to_string_lossy().into(), None).unwrap();
+        let (entered, started) = mpsc::channel();
+        let (release, stall) = mpsc::channel();
+        engine
+            .jobs
+            .send(Some(Box::new(move |_| {
+                entered.send(()).unwrap();
+                let _ = stall.recv_timeout(Duration::from_secs(5));
+            })))
+            .unwrap();
+        started.recv().unwrap();
+        let db = rusqlite::Connection::open(path).unwrap();
+        db.busy_timeout(Duration::ZERO).unwrap();
+        let switch_journal = || {
+            db.query_row("PRAGMA journal_mode=DELETE", [], |row| {
+                row.get::<_, String>(0)
+            })
+        };
+        assert!(switch_journal().is_err());
+        let before = Instant::now();
+        assert!(!engine.close_with_timeout_ms(15));
+        assert!(matches!(
+            engine.get_view_model(),
+            Err(WedgedFfiError::Stopped)
+        ));
+        drop(engine);
+        assert!(before.elapsed() < Duration::from_millis(400));
+        release.send(()).unwrap();
+        let start = Instant::now();
+        while switch_journal().as_deref() != Ok("delete") {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }

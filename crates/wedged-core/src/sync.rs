@@ -100,9 +100,14 @@ impl Entity {
                 p.id == id
                     && !p.folder_hash.is_empty()
                     && p.folder_hash.bytes().all(|c| c.is_ascii_hexdigit())
-                    && p.virtual_host == format!("{}.local.wedged.invalid", p.folder_hash)
-                    && p.entry_url
-                        .starts_with(&format!("https://{}/", p.virtual_host))
+                    && if p.virtual_host == format!("{}.local.wedged.invalid", p.folder_hash) {
+                        p.entry_url
+                            .starts_with(&format!("https://{}/", p.virtual_host))
+                    } else {
+                        p.folder_path.is_empty()
+                            && valid_folder_hash(&p.folder_hash)
+                            && valid_project_entry(p)
+                    }
             }
             Self::Setting { key, value } => crate::schema::valid_setting(key, value),
             Self::Navigation(s) => {
@@ -122,6 +127,40 @@ impl Entity {
             Self::Extension(_) => true,
         }
     }
+}
+
+pub(crate) fn valid_folder_hash(hash: &str) -> bool {
+    hash.len() == 32 && hash.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+pub(crate) fn is_project_url(url: &url::Url) -> bool {
+    url.scheme() == "wedged-project"
+        && url.host_str().is_some_and(valid_id)
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+
+fn valid_project_entry(project: &LocalProjectInfo) -> bool {
+    let prefix = if project.virtual_host.is_empty() {
+        format!("wedged-project://{}/", project.id)
+    } else if project.virtual_host == format!("{}.local.androidplatform.net", project.folder_hash) {
+        format!("https://{}/", project.virtual_host)
+    } else {
+        return false;
+    };
+    let Some(path) = project.entry_url.strip_prefix(&prefix) else {
+        return false;
+    };
+    // A host decodes each segment once. A separator in that decoded name
+    // could turn an apparently safe imported entry into a traversal.
+    let lower = path.to_ascii_lowercase();
+    !path.contains(['?', '#', '\\', ':'])
+        && !["%2f", "%5c", "%00"]
+            .iter()
+            .any(|encoded| lower.contains(encoded))
+        && path.split('/').all(|s| !matches!(s, "" | "." | ".."))
+        && url::Url::parse(&project.entry_url).is_ok_and(|url| url.as_str() == project.entry_url)
 }
 
 fn is_file(input: &str) -> bool {
