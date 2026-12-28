@@ -33,6 +33,7 @@ xcuserdata/
 *.dSYM.zip
 *.dSYM
 *.xcarchive
+/apps/apple/Config/LocalSigning.xcconfig
 
 # Android (Kotlin / Gradle)
 .gradle/
