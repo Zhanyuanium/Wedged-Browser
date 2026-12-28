@@ -1,4 +1,5 @@
 import AppKit
+import WedgedCoreBridge
 import UserNotifications
 
 #if (DIRECT_DIST && STORE_COMPLIANT) || (!DIRECT_DIST && !STORE_COMPLIANT)
@@ -10,6 +11,9 @@ final class WedgedMacApp: NSObject, NSApplicationDelegate, UNUserNotificationCen
   private var browsers: [Browser] = []
   private var active: Browser? { (NSApp.keyWindow as? BrowserWindow)?.browser ?? browsers.first }
   private var quitting = false
+  private var terminationPending = false
+  private var readyToExit = false
+  private var closing: [ObjectIdentifier: Task<Bool, Never>] = [:]
   private var launched = false
   private var pending: [URL] = []
 
@@ -29,7 +33,10 @@ final class WedgedMacApp: NSObject, NSApplicationDelegate, UNUserNotificationCen
     buildMenu()
     UNUserNotificationCenter.current().delegate = self
     #if DEBUG
-      if CommandLine.arguments.contains("--wedged-smoke"), let browser = browsers.first {
+      let seed = CommandLine.arguments.contains("--wedged-persistence-seed")
+      if (seed || CommandLine.arguments.contains("--wedged-persistence-verify")), let browser = browsers.first {
+        Task { await MacSmoke.persistence(browser, seed: seed) }
+      } else if CommandLine.arguments.contains("--wedged-smoke"), let browser = browsers.first {
         Task { await MacSmoke.run(browser) }
       }
     #endif
@@ -41,11 +48,17 @@ final class WedgedMacApp: NSObject, NSApplicationDelegate, UNUserNotificationCen
 
   @discardableResult
   func open(start: URL? = nil, profile: Profile = .primary, standalone: Bool = false) -> Browser {
-    let browser = Browser(start: start, profile: profile, standalone: standalone)
+    // Standalone windows share website data but must never replace the browser's active tab.
+    let shared = browsers.first { !$0.standalone && $0.profile == profile }
+    let store = standalone ? BrowserStore(configuration: .init(dbPath: ":memory:"))
+      : shared?.store ?? BrowserStore(configuration: .init(dbPath: profile.database?.path ?? ":memory:"))
+    let browser = Browser(store: store, start: start, profile: profile, standalone: standalone)
     browsers.append(browser)
     browser.onClose = { [weak self] closed in
-      self?.browsers.removeAll { $0 === closed }
-      if self?.browsers.isEmpty == true { NSApp.terminate(nil) }
+      guard let self else { return }
+      browsers.removeAll { $0 === closed }
+      if !browsers.contains(where: { $0.store === closed.store }) { drain(closed.store) }
+      if browsers.isEmpty { NSApp.terminate(nil) }
     }
     return browser
   }
@@ -73,10 +86,38 @@ final class WedgedMacApp: NSObject, NSApplicationDelegate, UNUserNotificationCen
   func willClose(_ browser: Browser) {
     if browsers.count == 1 && browsers.first === browser { armDeadline() }
   }
+  private func drain(_ store: BrowserStore) {
+    let id = ObjectIdentifier(store)
+    guard closing[id] == nil else { return }
+    closing[id] = Task {
+      let done = await store.closeWithTimeoutMs(500)
+      closing[id] = nil
+      return done
+    }
+  }
+
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+    if readyToExit { return .terminateNow }
+    guard !terminationPending else { return .terminateCancel }
+    terminationPending = true
     armDeadline()
-    for browser in browsers { browser.shutdown() }
-    return .terminateNow
+    for browser in browsers {
+      drain(browser.store)
+      browser.shutdown()
+    }
+    let tasks = Array(closing.values)
+    Task {
+      var drained = true
+      for task in tasks where !(await task.value) { drained = false }
+      #if DEBUG
+        print("PROFILE_DRAINED", drained)
+        fflush(nil)
+      #endif
+      readyToExit = true
+      sender.terminate(nil)
+    }
+    // Return to the normal run loop so MainActor can resume after the worker drains.
+    return .terminateCancel
   }
 
   private func buildMenu() {

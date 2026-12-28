@@ -1,6 +1,6 @@
 #if DIRECT_DIST
   import WebKit
-  import CryptoKit
+  import WedgedCoreBridge
 
   // [STORE-GATE: MAC-SANDBOX]
   enum Launcher {
@@ -10,29 +10,22 @@
         let path = UserDefaults.standard.url(forKey: "launcher." + id),
         let bundle = Bundle(url: path), bundle.bundleIdentifier == "app.doubao.wedged.pwa." + id,
         let start = URL.web(bundle.object(forInfoDictionaryKey: "WedgedStart") as? String),
-        identity(start) == id
+        UUID(uuidString: id) != nil
       else { return nil }
       return start
     }
 
-    // Stable device-local launcher identity until the Apple registration endpoint exists.
-    static func identity(_ start: URL) -> String {
-      SHA256.hash(data: Data(start.absoluteString.utf8)).prefix(16).map {
-        String(format: "%02x", $0)
-      }.joined()
-    }
-
-    static func install(name: String, start: URL, hostID: String, icon: URL?, output: URL? = nil)
-      throws -> URL
-    {
+    static func install(app: PwaAppInfo, hostID: String, output: URL? = nil) throws -> URL {
       let manager = FileManager.default
-      let id = identity(start)
+      let id = app.id
+      guard UUID(uuidString: id) != nil, let start = URL.web(app.startUrl)
+      else { throw CocoaError(.fileReadCorruptFile) }
       let root =
         output
         ?? manager.homeDirectoryForCurrentUser.appending(
           path: "Applications", directoryHint: .isDirectory)
       try manager.createDirectory(at: root, withIntermediateDirectories: true)
-      let clean = name.components(
+      let clean = app.name.components(
         separatedBy: CharacterSet(charactersIn: "/:").union(.controlCharacters)
       )
       .joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -60,12 +53,11 @@
         "CFBundleExecutable": "WedgedLauncher", "CFBundlePackageType": "APPL",
         "CFBundleVersion": "1", "WedgedStart": start.absoluteString,
       ]
-      if let icon {
-        let resources = contents.appending(path: "Resources")
-        try manager.createDirectory(at: resources, withIntermediateDirectories: true)
-        try manager.copyItem(at: icon, to: resources.appending(path: "AppIcon.icns"))
-        info["CFBundleIconFile"] = "AppIcon.icns"
-      }
+      let icon = URL(filePath: app.iconPath)
+      let resources = contents.appending(path: "Resources")
+      try manager.createDirectory(at: resources, withIntermediateDirectories: true)
+      try manager.copyItem(at: icon, to: resources.appending(path: "AppIcon.icns"))
+      info["CFBundleIconFile"] = "AppIcon.icns"
       try PropertyListEncoder().encode(info).write(to: contents.appending(path: "Info.plist"))
       let signing = Process()
       signing.executableURL = URL(filePath: "/usr/bin/codesign")
@@ -97,29 +89,28 @@
       if let web = pool.current?.web, !NativeInspector.show(web, detached: true) { inspect() }
     }
     @objc func install() {
-      guard let window, let web = pool.current?.web, let start = URL.web(web.url?.absoluteString),
-        let host = Bundle.main.bundleIdentifier, !profile.isPrivate, project == nil
-      else { return }
-      let alert = NSAlert()
-      alert.messageText = "Install Web App in ~/Applications?"
-      alert.informativeText = start.absoluteString
-      let field = NSTextField(string: String((web.title ?? label).prefix(48)))
-      field.frame = NSRect(x: 0, y: 0, width: 320, height: 26)
-      alert.accessoryView = field
-      alert.addButton(withTitle: "Install")
-      alert.addButton(withTitle: "Cancel")
-      alert.beginSheetModal(for: window) { [weak self] result in
-        guard result == .alertFirstButtonReturn else { return }
-        let name = field.stringValue
-        let icon = Bundle.main.url(forResource: "AppIcon", withExtension: "icns")
-        Task {
-          do {
-            let path = try await Task.detached {
-              try Launcher.install(name: name, start: start, hostID: host, icon: icon)
-            }.value
-            NSWorkspace.shared.activateFileViewerSelecting([path])
-          } catch { self?.report(error) }
-        }
+      guard let window, let host = Bundle.main.bundleIdentifier else { return }
+      Task {
+        do {
+          var candidate = try await manifest()
+          let alert = NSAlert()
+          alert.messageText = "Install Web App in ~/Applications?"
+          alert.informativeText = candidate.startUrl
+          let field = NSTextField(string: String(candidate.name.prefix(48)))
+          field.frame = NSRect(x: 0, y: 0, width: 320, height: 26)
+          alert.accessoryView = field
+          alert.addButton(withTitle: "Install")
+          alert.addButton(withTitle: "Cancel")
+          guard await alert.beginSheetModal(for: window) == .alertFirstButtonReturn, !closed else { return }
+          candidate.name = field.stringValue
+          let app = try await register(candidate)
+          let path = try await Task.detached {
+            try Launcher.install(app: app, hostID: host)
+          }.value
+          try await store.send(.updatePwaShortcutPath(id: app.id, path: path.path))
+          refresh()
+          NSWorkspace.shared.activateFileViewerSelecting([path])
+        } catch { report(error) }
       }
     }
   }

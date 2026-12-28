@@ -54,6 +54,62 @@ public final class MemoryEngineClient: WedgedEngineClient {
         try update(id: id, navigation: navigation)
     }
 
+    private var native: [String: [TabNativeStateKind: Data]] = [:]
+    public var manifest: WebAppManifest?
+    public var safariExport: SafariExport?
+    public private(set) var filterLists: [String: String] = [:]
+
+    public func installExtensionPackageForTarget(
+        sourcePath: String, extensionsRootDir: String
+    ) throws -> InstalledExtensionInfo {
+        guard let fixture = model.extensions.first(where: { $0.targetProfile == "AppleWKExt" })
+        else { throw Failure.unsupported }
+        return fixture
+    }
+
+    public func registerLocalProjectWithIdentity(
+        folderIdentity: String, displayName: String, entryRelativePath: String
+    ) throws -> LocalProjectInfo {
+        guard let fixture = model.localProjects.first(where: { $0.displayName == displayName })
+        else { throw Failure.unsupported }
+        return fixture
+    }
+
+    public func parsePwaManifest(manifestJson: String, pageUrl: String) throws -> WebAppManifest {
+        guard let manifest else { throw Failure.unsupported }
+        return manifest
+    }
+
+    public func preparePwaInstallForPlatform(
+        candidate: WebAppManifest, iconsRootDir: String, platform: ApplePlatform
+    ) throws -> PwaAppInfo {
+        guard let fixture = model.pwaApps.first(where: { $0.startUrl == candidate.startUrl })
+        else { throw Failure.unsupported }
+        return fixture
+    }
+
+    public func exportSafariContentBlockerBatches(maxRulesPerBatch: UInt32) throws -> SafariExport {
+        guard let safariExport else { throw Failure.unsupported }
+        return safariExport
+    }
+
+    public func importCustomFilterList(name: String, rawRules: String) -> BrowserViewModel {
+        filterLists[name] = rawRules
+        return model
+    }
+
+    public func saveTabNativeState(tabId: String, kind: TabNativeStateKind, payload: Data) {
+        native[tabId, default: [:]][kind] = payload
+    }
+
+    public func getTabNativeState(tabId: String, kind: TabNativeStateKind) -> Data? { native[tabId]?[kind] }
+
+    public func deleteTabNativeState(tabId: String, kind: TabNativeStateKind) { native[tabId]?[kind] = nil }
+
+    public func evaluateMemoryPolicyTick(nowUnixMs: Int64) -> [MemoryRecommendation] { [] }
+
+    public func closeWithTimeoutMs(_ timeout: UInt64) -> Bool { true }
+
     private func update(id: String, navigation: Navigation?) throws -> BrowserViewModel {
         var found: String?
         func edit(_ tab: TabNodeSnapshot) -> TabNodeSnapshot {
