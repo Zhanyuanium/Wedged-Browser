@@ -1,0 +1,52 @@
+package app.doubao.wedged.ffi
+
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.async
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.*
+import org.junit.Test
+
+class EngineCoreServiceTest {
+    @Test fun failedInitialDecodeClosesProfileOffCallerThread() = runBlocking {
+        val caller = Thread.currentThread()
+        var closed = false
+        val factory = WedgedEngineClient.Factory { _, _ ->
+            assertNotSame(caller, Thread.currentThread())
+            object : WedgedEngineClient by StubEngineClient() {
+                override fun getViewModel() = byteArrayOf()
+                override fun close() {
+                    assertNotSame(caller, Thread.currentThread())
+                    closed = true
+                }
+            }
+        }
+        val result = runCatching { EngineCoreService.open(factory, "test.db") }
+        assertTrue(result.isFailure)
+        assertTrue(closed)
+    }
+
+    @Test fun onlyLatestOmniBarQueryReturns() = runBlocking {
+        val started = CountDownLatch(1)
+        val resume = CountDownLatch(1)
+        val client = object : WedgedEngineClient by StubEngineClient() {
+            override fun queryOmniBar(query: String, limit: Int): ByteArray {
+                if (query == "old") {
+                    started.countDown()
+                    check(resume.await(5, TimeUnit.SECONDS))
+                }
+                return "[]".encodeToByteArray()
+            }
+        }
+        val core = EngineCoreService(client, StubEngineClient.emptyView)
+        val first = async(start = CoroutineStart.UNDISPATCHED) { core.queryOmniBar("old", 5) }
+        assertTrue(started.await(5, TimeUnit.SECONDS))
+        val second = async(start = CoroutineStart.UNDISPATCHED) { core.queryOmniBar("new", 5) }
+        resume.countDown()
+        first.join()
+        assertTrue(first.isCancelled)
+        assertTrue(second.await().isEmpty())
+        core.close()
+    }
+}
