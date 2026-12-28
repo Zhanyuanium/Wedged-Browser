@@ -5,34 +5,21 @@
     import WedgedCoreBridge
 
     // [STORE-GATE: IOS-EXT] Only a Rust-validated Apple package may reach WebKit.
-    @MainActor
-    final class DirectServices {
-        var install: (@Sendable (Data) async throws -> InstalledExtensionInfo)?
-        let delivery = ProfileDelivery()
-    }
-
     extension BrowserController {
+        var extensionDirectory: URL? {
+            guard project == nil else { return nil }
+            return pool.profile.database?.deletingLastPathComponent().appending(path: "Extensions")
+        }
+
         func addInstallActions(to sheet: UIAlertController) {
             sheet.item("Import CRX or ZIP") { [weak self] in
-                guard let self, self.hasInstaller else { return }
-                self.pick(.package)
+                self?.pick(.package)
             }
             sheet.item("Install from HTTPS or Chrome Web Store") { [weak self] in
-                guard let self, self.hasInstaller else { return }
-                prompt("Install Extension", hint: "HTTPS URL or Chrome Web Store ID") { [weak self] value in
+                self?.prompt("Install Extension", hint: "HTTPS URL or Chrome Web Store ID") { [weak self] value in
                     Task { await self?.download(value) }
                 }
             }
-        }
-
-        private var hasInstaller: Bool {
-            guard direct.install != nil else {
-                notice(
-                    "Installation unavailable",
-                    "This build lacks the Apple extension sanitizer. No files were downloaded.")
-                return false
-            }
-            return true
         }
 
         private func download(_ value: String) async {
@@ -60,8 +47,14 @@
         }
 
         func importPackage(_ data: Data) async throws {
-            guard let install = direct.install else { throw URLError(.unsupportedURL) }
-            let record = try await install(data)
+            guard let root = extensionDirectory else {
+                throw CocoaError(.fileWriteNoPermission)
+            }
+            let source = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: source) }
+            try await Task.detached { try data.write(to: source, options: .withoutOverwriting) }.value
+            let record = try await store.installExtensionPackageForTarget(
+                sourcePath: source.path, extensionsRootDir: root.path)
             guard record.targetProfile == "AppleWKExt" else { throw CocoaError(.fileReadCorruptFile) }
             await send(.refresh)
         }
@@ -75,7 +68,7 @@
                         "The profile contains this page’s address. Safari downloads it from this device. Review and install it yourself in Settings.",
                     preferredStyle: .alert)
                 confirm.item("Download") { [weak self] in
-                    do { try self?.direct.delivery.start(page) } catch { self?.report(error) }
+                    do { try self?.delivery.start(page) } catch { self?.report(error) }
                 }
                 confirm.addAction(UIAlertAction(title: "Cancel", style: .cancel))
                 self?.present(confirm, animated: true)
