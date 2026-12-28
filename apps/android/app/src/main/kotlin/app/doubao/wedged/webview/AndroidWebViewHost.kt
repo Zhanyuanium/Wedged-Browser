@@ -1,0 +1,282 @@
+package app.doubao.wedged.webview
+
+import android.content.Context
+import android.content.MutableContextWrapper
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Looper
+import android.os.SystemClock
+import android.util.Log
+import android.view.ViewGroup
+import android.webkit.WebView
+import android.widget.FrameLayout
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.webkit.ProfileStore
+import androidx.webkit.WebSettingsCompat
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import app.doubao.wedged.core.CoreService
+import app.doubao.wedged.core.DocumentScript
+import app.doubao.wedged.core.GetHandler
+import app.doubao.wedged.core.Navigation
+import app.doubao.wedged.core.ScriptMessage
+import app.doubao.wedged.core.ScrollDelta
+import app.doubao.wedged.core.SurfaceOwner
+import app.doubao.wedged.core.SurfaceRole
+import app.doubao.wedged.core.TabMemoryTier
+import app.doubao.wedged.core.WebViewHost
+import app.doubao.wedged.core.WebViewLease
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+/** Install once in the application graph. Resolve each profile to its own long-lived CoreService. */
+class AndroidWebViewHost private constructor(
+    private val context: Context,
+    private val coreForProfile: (String) -> CoreService,
+) : WebViewHost {
+    companion object {
+        private var instance: AndroidWebViewHost? = null
+
+        @Synchronized
+        fun getInstance(context: Context, coreForProfile: (String) -> CoreService): AndroidWebViewHost =
+            instance ?: AndroidWebViewHost(context.applicationContext, coreForProfile).also { instance = it }
+    }
+
+    private val pool = SurfacePool<BrowserSurface>()
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate +
+        CoroutineExceptionHandler { _, error ->
+            // Never include request data, URLs or credentials in diagnostics.
+            Log.e("Wedged", "WebView operation failed (${error.javaClass.simpleName})")
+        })
+    private val missing = MutableStateFlow<Set<String>>(emptySet())
+    override val missingFeatures = missing.asStateFlow()
+    private val current = MutableStateFlow<List<WebViewLease>>(emptyList())
+    /** Observe invalidation (including renderer loss) and acquire a new lease on demand. */
+    val leases = current.asStateFlow()
+
+    private val checkpoints by lazy {
+        WebView.setWebContentsDebuggingEnabled(false)
+        missing.value = setOf(
+            WebViewFeature.MULTI_PROFILE, WebViewFeature.SAVE_STATE, WebViewFeature.MUTE_AUDIO,
+            WebViewFeature.JS_INJECTION_IN_FRAME_AND_WORLD, WebViewFeature.COOKIE_INTERCEPT,
+        ).filterNot(WebViewFeature::isFeatureSupported).toSet()
+        scope.launch {
+            while (isActive) {
+                delay(15_000)
+                runCatching { evaluateMemoryPolicy() }.onFailure {
+                    Log.w("Wedged", "Memory policy unavailable (${it.javaClass.simpleName})")
+                }
+            }
+        }
+        Checkpoints(scope, Previews(context, scope), missing.value)
+    }
+
+    override fun currentLease(slot: Int) = pool.current(slot)
+
+    override suspend fun acquire(owner: SurfaceOwner): WebViewLease? = withContext(Dispatchers.Main.immediate) {
+        require(owner.profile.isNotBlank() && owner.id.isNotBlank())
+        val storage = checkpoints
+        check(WebViewFeature.MULTI_PROFILE !in missing.value) { "Update Android System WebView for profiles" }
+        val core = coreForProfile(owner.profile)
+        var previous: BrowserSurface? = null
+        try {
+            val lease = pool.acquire(owner, BrowserSurface::protected, ::destroy) { token, old ->
+                previous = old
+                old?.unbind()
+                val view = old?.view ?: createView(owner)
+                BrowserSurface(
+                    token, view, core, scope, missing.value,
+                    valid = { pool.isCurrent(token) },
+                    gone = { renderProcessGone(token) },
+                    save = { pool.get(token)?.let { storage.capture(it) } },
+                )
+            } ?: return@withContext null
+            try {
+                checkNotNull(pool.get(lease)).bind(previous, storage.acquired(owner))
+            } catch (failure: Throwable) {
+                pool.remove(lease, ::destroy)
+                throw failure
+            }
+            lease
+        } finally {
+            current.value = pool.live().map { it.lease }
+        }
+    }
+
+    private fun createView(owner: SurfaceOwner): NestedScrollWebView {
+        ProfileStore.getInstance().getOrCreateProfile(owner.profile)
+        val view = NestedScrollWebView(MutableContextWrapper(context))
+        try {
+            WebViewCompat.setProfile(view, owner.profile)
+            view.settings.apply {
+                allowFileAccess = false
+                allowContentAccess = false
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                if (WebViewFeature.COOKIE_INTERCEPT !in missing.value) {
+                    WebSettingsCompat.setCookiesIncludedInShouldInterceptRequest(this, true)
+                }
+            }
+            return view
+        } catch (failure: Throwable) {
+            view.destroy()
+            throw failure
+        }
+    }
+
+    override suspend fun release(lease: WebViewLease) {
+        val budget = CleanupBudget(Long.MAX_VALUE, SystemClock::uptimeMillis)
+        withContext(Dispatchers.Main.immediate) {
+            pool.remove(lease) { destroy(it, budget) }
+            current.value = pool.live().map { it.lease }
+        }
+    }
+
+    private fun destroy(surface: BrowserSurface, budget: CleanupBudget? = null, dead: Boolean = false) {
+        val jobs = if (dead) emptyList() else checkpoints.capture(surface, budget)
+        surface.unbind(dead)
+        val view = surface.view
+        (view.parent as? ViewGroup)?.removeView(view)
+        view.destroy()
+        checkpoints.disposed(surface, jobs)
+    }
+
+    private fun renderProcessGone(lease: WebViewLease) {
+        // Chromium reports every affected WebView separately, even for a shared renderer.
+        pool.remove(lease) { destroy(it, dead = true) }
+        current.value = pool.live().map { it.lease }
+    }
+
+    private suspend fun evaluateMemoryPolicy() {
+        val tabs = pool.live().filter { it.owner.role == SurfaceRole.Tab }
+        for ((core, group) in tabs.groupBy { it.core }) {
+            val changes = withContext(Dispatchers.IO) { core.evaluateMemoryPolicyTick(System.currentTimeMillis()) }
+            for (change in changes) {
+                val surface = group.find { it.owner.id == change.tabId } ?: continue
+                if (!isCurrent(surface.lease) || surface.protected()) continue
+                when (change.tier) {
+                    TabMemoryTier.Active -> surface.resume()
+                    TabMemoryTier.Suspended -> surface.suspendPage()
+                    TabMemoryTier.Disposed -> release(surface.lease)
+                }
+            }
+        }
+    }
+
+    override suspend fun checkpoint(deadlineUptimeMs: Long) = cleanup(deadlineUptimeMs, destroyAll = false)
+
+    /** Final application teardown only. Activity recreation must retain the process pool. */
+    suspend fun shutdown(deadlineUptimeMs: Long) = cleanup(deadlineUptimeMs, destroyAll = true)
+
+    private suspend fun cleanup(deadlineUptimeMs: Long, destroyAll: Boolean) {
+        val budget = CleanupBudget(deadlineUptimeMs, SystemClock::uptimeMillis)
+        if (!destroyAll && budget.remaining() == 0L) return
+        // Independent workers may finish later. Never join blocking IO or wait per slot.
+        val work = scope.launch(Dispatchers.Main) {
+            for (page in pool.live()) {
+                if (destroyAll) pool.remove(page.lease) { destroy(it, budget) }
+                else if (budget.remaining() > 0L) checkpoints.capture(page, budget)
+            }
+            if (destroyAll) current.value = pool.live().map { it.lease }
+            budget.await(checkpoints.pending())
+        }
+        budget.await(listOf(work))
+    }
+
+    private fun surface(lease: WebViewLease): BrowserSurface? {
+        check(Looper.getMainLooper().isCurrentThread)
+        return pool.get(lease)
+    }
+
+    override fun load(lease: WebViewLease, url: String) {
+        surface(lease)?.load(url)
+    }
+
+    override fun navigate(lease: WebViewLease, action: Navigation) {
+        surface(lease)?.navigate(action)
+    }
+
+    override fun preview(owner: SurfaceOwner): Bitmap? {
+        check(Looper.getMainLooper().isCurrentThread)
+        return checkpoints.previews.get(owner)
+    }
+
+    override fun registerGet(lease: WebViewLease, origin: Uri, handler: GetHandler): AutoCloseable {
+        val page = checkNotNull(surface(lease))
+        return page.bindings.track(page.requests.register(origin, handler))
+    }
+
+    override fun registerScript(lease: WebViewLease, script: DocumentScript): AutoCloseable =
+        checkNotNull(surface(lease)).bindings.script(script)
+
+    override fun registerBridge(
+        lease: WebViewLease,
+        world: String,
+        name: String,
+        originRules: Set<String>,
+        receive: (ScriptMessage, reply: (String) -> Unit) -> Unit,
+    ): AutoCloseable = checkNotNull(surface(lease)).bindings.bridge(world, name, originRules, receive = receive)
+
+    @Composable
+    override fun Viewport(lease: WebViewLease, modifier: Modifier, onScroll: (ScrollDelta) -> Unit) {
+        val listener by rememberUpdatedState(onScroll)
+        val connection = remember(lease) {
+            object : NestedScrollConnection {
+                override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
+                    val view = surface(lease)?.view ?: return Offset.Zero
+                    // Compose represents upward content travel as a negative Y offset.
+                    if (consumed.y != 0f) {
+                        val max = view.maxY
+                        listener(ScrollDelta(-consumed.y, view.scrollY.coerceIn(0, max), max))
+                    }
+                    return Offset.Zero
+                }
+            }
+        }
+        AndroidView(
+            modifier = modifier.nestedScroll(connection),
+            factory = { FrameLayout(it).apply {
+                isNestedScrollingEnabled = true
+                isSaveFromParentEnabled = false
+            } },
+            onRelease = { unmount(it) },
+            update = { frame ->
+                val page = surface(lease)
+                if (frame.getChildAt(0) !== page?.view) {
+                    unmount(frame)
+                    if (page != null) {
+                        val view = page.view
+                        (view.parent as? FrameLayout)?.let(::unmount)
+                        (view.context as MutableContextWrapper).baseContext = frame.context
+                        frame.addView(view, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                        page.resume()
+                        pool.touch(lease)
+                    }
+                }
+            },
+        )
+    }
+
+    private fun unmount(frame: FrameLayout) {
+        val view = frame.getChildAt(0) as? NestedScrollWebView ?: return
+        frame.removeView(view)
+        (view.context as MutableContextWrapper).baseContext = context
+    }
+}
