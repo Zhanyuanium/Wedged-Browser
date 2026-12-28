@@ -1,0 +1,356 @@
+{
+  "adblock": {
+    "blocked": true,
+    "matchedRule": "||example.org^",
+    "redirectAsset": null
+  },
+  "cosmetic": {
+    "hideSelectors": [
+      ".ad"
+    ],
+    "injectedScript": "void 0"
+  },
+  "history": {
+    "currentIndex": 0,
+    "entries": [
+      {
+        "title": "示例",
+        "url": "https://example.net/"
+      }
+    ],
+    "scrollX": 1.25,
+    "scrollY": 234.5
+  },
+  "menu": [
+    {
+      "accelerator": "Ctrl+Shift+P",
+      "actionId": "tab.pin",
+      "children": [],
+      "iconGlyph": null,
+      "isChecked": false,
+      "isEnabled": true,
+      "isSeparator": false,
+      "label": "Pin Tab"
+    },
+    {
+      "accelerator": null,
+      "actionId": "tab.duplicate",
+      "children": [],
+      "iconGlyph": null,
+      "isChecked": false,
+      "isEnabled": true,
+      "isSeparator": false,
+      "label": "Duplicate Tab"
+    },
+    {
+      "accelerator": null,
+      "actionId": "tab.suspend",
+      "children": [],
+      "iconGlyph": null,
+      "isChecked": false,
+      "isEnabled": false,
+      "isSeparator": false,
+      "label": "Suspend Tab Now"
+    },
+    {
+      "accelerator": null,
+      "actionId": "tab.move",
+      "children": [
+        {
+          "accelerator": null,
+          "actionId": "tab.move:01a2be5f-7e46-7531-b09f-848194b3e927",
+          "children": [],
+          "iconGlyph": null,
+          "isChecked": false,
+          "isEnabled": true,
+          "isSeparator": false,
+          "label": "Personal"
+        }
+      ],
+      "iconGlyph": null,
+      "isChecked": false,
+      "isEnabled": true,
+      "isSeparator": false,
+      "label": "Move to Space"
+    },
+    {
+      "accelerator": null,
+      "actionId": "sep1",
+      "children": [],
+      "iconGlyph": null,
+      "isChecked": false,
+      "isEnabled": false,
+      "isSeparator": true,
+      "label": ""
+    },
+    {
+      "accelerator": "F12",
+      "actionId": "tab.devtools",
+      "children": [],
+      "iconGlyph": null,
+      "isChecked": false,
+      "isEnabled": true,
+      "isSeparator": false,
+      "label": "Inspect in Split DevTools"
+    },
+    {
+      "accelerator": "Ctrl+W",
+      "actionId": "tab.close",
+      "children": [],
+      "iconGlyph": null,
+      "isChecked": false,
+      "isEnabled": true,
+      "isSeparator": false,
+      "label": "Close Tab"
+    }
+  ],
+  "missing": null,
+  "settings": [
+    {
+      "boolValue": true,
+      "choices": [],
+      "description": "Filter requests before loading.",
+      "key": "adblock.enabled",
+      "kind": 1,
+      "section": "Privacy & Shield",
+      "stringValue": "true",
+      "title": "Block ads and trackers"
+    },
+    {
+      "boolValue": false,
+      "choices": [
+        "60",
+        "300",
+        "900",
+        "1800"
+      ],
+      "description": "Pause idle background tabs.",
+      "key": "memory.suspendAfterSeconds",
+      "kind": 2,
+      "section": "Memory Squeeze",
+      "stringValue": "300",
+      "title": "Suspend after (seconds)"
+    },
+    {
+      "boolValue": false,
+      "choices": [
+        "900",
+        "1800",
+        "3600",
+        "7200"
+      ],
+      "description": "Save navigation history and release suspended tabs.",
+      "key": "memory.disposeAfterSeconds",
+      "kind": 2,
+      "section": "Memory Squeeze",
+      "stringValue": "1800",
+      "title": "Dispose after (seconds)"
+    },
+    {
+      "boolValue": true,
+      "choices": [],
+      "description": "Allow the sidebar to collapse.",
+      "key": "ux.sidebarCollapsible",
+      "kind": 1,
+      "section": "Interface",
+      "stringValue": "true",
+      "title": "Collapsible sidebar"
+    },
+    {
+      "boolValue": false,
+      "choices": [],
+      "description": "Use {query} for the encoded search terms.",
+      "key": "ux.searchEngine",
+      "kind": 3,
+      "section": "Search",
+      "stringValue": "https://www.bing.com/search?q={query}",
+      "title": "Search URL"
+    },
+    {
+      "boolValue": false,
+      "choices": [],
+      "description": "Allow synchronization when a relay is configured.",
+      "key": "sync.enabled",
+      "kind": 1,
+      "section": "Sync",
+      "stringValue": "false",
+      "title": "Enable sync"
+    }
+  ],
+  "suggestions": [
+    {
+      "id": "tabs_fts:01a2be5f-7e5a-740c-99be-04f22cf562a9",
+      "kind": 2,
+      "score": 90,
+      "subtitle": "https://example.net/",
+      "tabId": "01a2be5f-7e5a-740c-99be-04f22cf562a9",
+      "title": "https://example.net/",
+      "urlOrAction": "https://example.net/"
+    },
+    {
+      "id": "tabs_fts:01a2be5f-7e4f-72ac-b14f-280536ff1619",
+      "kind": 2,
+      "score": 90,
+      "subtitle": "https://example.org/",
+      "tabId": "01a2be5f-7e4f-72ac-b14f-280536ff1619",
+      "title": "https://example.org/",
+      "urlOrAction": "https://example.org/"
+    },
+    {
+      "id": "search",
+      "kind": 1,
+      "score": 50,
+      "subtitle": "https://www.bing.com/search?q=example",
+      "tabId": null,
+      "title": "Search \"example\"",
+      "urlOrAction": "https://www.bing.com/search?q=example"
+    }
+  ],
+  "sync": "{\"deviceNodeId\":\"01a2be5f-7e45-742b-a0fa-71d855810a80\",\"hlc\":\"800001a2be5f7e5a:00000001:01a2be5f-7e45-742b-a0fa-71d855810a80\",\"pendingOps\":7}",
+  "tab": {
+    "blockedCount": 0,
+    "canGoBack": false,
+    "canGoForward": false,
+    "depth": 0,
+    "faviconUrl": null,
+    "id": "01a2be5f-7e5a-740c-99be-04f22cf562a9",
+    "isActive": true,
+    "isAudible": false,
+    "isLoading": false,
+    "isLocalProject": false,
+    "isMuted": false,
+    "isPinned": false,
+    "lastActiveUnixMs": 1798490259034,
+    "localOrigin": null,
+    "memoryTier": 0,
+    "orderKey": "V",
+    "parentTabId": null,
+    "spaceId": "01a2be5f-7e4e-7193-b5e2-083f4c9e9351",
+    "title": "https://example.net/",
+    "url": "https://example.net/"
+  },
+  "tiers": [
+    [
+      "01a2be5f-7e4f-72ac-b14f-280536ff1619",
+      1
+    ],
+    [
+      "01a2be5f-7e5a-740c-99be-04f22cf562a9",
+      2
+    ]
+  ],
+  "view": {
+    "activeSpaceId": "01a2be5f-7e4e-7193-b5e2-083f4c9e9351",
+    "activeTabId": "01a2be5f-7e5a-740c-99be-04f22cf562a9",
+    "adblock": {
+      "currentSiteAllowlisted": false,
+      "enabled": true,
+      "ruleCount": 0,
+      "totalBlockedCount": 9223372036854775807
+    },
+    "deviceNodeId": "01a2be5f-7e45-742b-a0fa-71d855810a80",
+    "extensions": [
+      {
+        "defaultPopupPath": null,
+        "description": "",
+        "enabled": false,
+        "extensionId": "",
+        "hasBackground": false,
+        "iconPath": null,
+        "name": "",
+        "targetProfile": "AndroidIsolated",
+        "unpackedDir": "",
+        "version": ""
+      }
+    ],
+    "localProjects": [
+      {
+        "displayName": "",
+        "entryUrl": "",
+        "folderHash": "",
+        "folderPath": "",
+        "id": "",
+        "virtualHost": ""
+      }
+    ],
+    "pwaApps": [
+      {
+        "aumid": "",
+        "iconPath": "",
+        "id": "",
+        "name": "",
+        "scope": "",
+        "shortcutPath": null,
+        "startUrl": "",
+        "themeColor": null
+      }
+    ],
+    "spaces": [
+      {
+        "accentHex": "#4CC2FF",
+        "iconGlyph": "",
+        "id": "01a2be5f-7e46-7531-b09f-848194b3e927",
+        "name": "Personal",
+        "orderKey": "V",
+        "pinnedTabs": [],
+        "treeTabs": []
+      },
+      {
+        "accentHex": "#123456",
+        "iconGlyph": "🌏",
+        "id": "01a2be5f-7e4e-7193-b5e2-083f4c9e9351",
+        "name": "示例",
+        "orderKey": "k",
+        "pinnedTabs": [
+          {
+            "blockedCount": 0,
+            "canGoBack": false,
+            "canGoForward": false,
+            "depth": 0,
+            "faviconUrl": null,
+            "id": "01a2be5f-7e4f-72ac-b14f-280536ff1619",
+            "isActive": false,
+            "isAudible": false,
+            "isLoading": false,
+            "isLocalProject": false,
+            "isMuted": false,
+            "isPinned": true,
+            "lastActiveUnixMs": 1798490259023,
+            "localOrigin": null,
+            "memoryTier": 0,
+            "orderKey": "V",
+            "parentTabId": null,
+            "spaceId": "01a2be5f-7e4e-7193-b5e2-083f4c9e9351",
+            "title": "https://example.org/",
+            "url": "https://example.org/"
+          }
+        ],
+        "treeTabs": [
+          {
+            "blockedCount": 0,
+            "canGoBack": false,
+            "canGoForward": false,
+            "depth": 0,
+            "faviconUrl": null,
+            "id": "01a2be5f-7e5a-740c-99be-04f22cf562a9",
+            "isActive": true,
+            "isAudible": false,
+            "isLoading": false,
+            "isLocalProject": false,
+            "isMuted": false,
+            "isPinned": false,
+            "lastActiveUnixMs": 1798490259034,
+            "localOrigin": null,
+            "memoryTier": 0,
+            "orderKey": "V",
+            "parentTabId": null,
+            "spaceId": "01a2be5f-7e4e-7193-b5e2-083f4c9e9351",
+            "title": "https://example.net/",
+            "url": "https://example.net/"
+          }
+        ]
+      }
+    ],
+    "syncPendingOpCount": 7
+  }
+}
