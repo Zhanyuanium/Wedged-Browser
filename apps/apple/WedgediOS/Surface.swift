@@ -1,0 +1,327 @@
+import UIKit
+import WebKit
+import WedgedContentBlocking
+import WedgedCoreBridge
+import WedgedMotion
+
+enum Profile: Hashable {
+    case standard
+    case persistent(UUID)
+    case ephemeral(UUID)
+
+    var isPrivate: Bool {
+        if case .ephemeral = self { return true }
+        return false
+    }
+
+    @MainActor func dataStore() -> WKWebsiteDataStore {
+        switch self {
+        case .standard: .default()
+        case .persistent(let id): WKWebsiteDataStore(forIdentifier: id)
+        case .ephemeral: .nonPersistent()
+        }
+    }
+}
+
+struct SurfaceID: Hashable {
+    let profile: Profile
+    let tab: String
+}
+
+extension URL {
+    var isWebPage: Bool {
+        guard ["http", "https"].contains(scheme?.lowercased()), let host, !host.isEmpty,
+            !host.hasSuffix(".local.wedged.invalid"), user == nil, password == nil
+        else { return false }
+        return true
+    }
+}
+
+/// Pin aspect-fill content to the top left, even when the capture predates rotation.
+final class Preview: UIView {
+    private let picture = UIImageView()
+    var image: UIImage? {
+        get { picture.image }
+        set {
+            picture.image = newValue
+            setNeedsLayout()
+        }
+    }
+
+    init() {
+        super.init(frame: .zero)
+        clipsToBounds = true
+        isUserInteractionEnabled = false
+        backgroundColor = .secondarySystemBackground
+        addSubview(picture)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard let size = image?.size, size.width > 0, size.height > 0 else { return }
+        let scale = max(bounds.width / size.width, bounds.height / size.height)
+        picture.frame = CGRect(origin: .zero, size: CGSize(width: size.width * scale, height: size.height * scale))
+    }
+}
+
+@MainActor
+final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDelegate {
+    let key: SurfaceID
+    let web: WKWebView
+    let inspector = Inspector()
+    let notifications = PageNotifications()
+    weak var pool: SurfacePool?
+    var token: NavigationToken
+    var follower = ScrollFollower(reversalThreshold: 12)
+    var preview: UIImage?
+    var suspended = false
+    var dirty = true
+    var revision = 0
+    var restoring: CGPoint?
+    var capture: Task<Void, Never>?
+    private var deferredPublication = false
+    private var navigation: WKNavigation?
+    private var committed = false
+    private(set) var startedWithWelcome = false
+    private var pendingPolicy = 0
+    private var observers: [NSKeyValueObservation] = []
+    private let cover = Preview()
+    private(set) var lastURL: URL?
+    var eligibleForPersistence: Bool { pool?.host?.project == nil && !key.profile.isPrivate }
+
+    init(key: SurfaceID, pool: SurfacePool, frame: CGRect) {
+        self.key = key
+        self.pool = pool
+        token = pool.store.beginNavigation(tabId: key.tab)
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = pool.dataStore
+        configuration.allowsInlineMediaPlayback = true
+        configuration.userContentController = WKUserContentController()
+        configuration.webExtensionController = pool.extensions.controller
+        inspector.install(on: configuration.userContentController)
+        notifications.install(on: configuration.userContentController)
+        web = WKWebView(frame: CGRect(origin: .zero, size: frame.size), configuration: configuration)
+        super.init(frame: frame)
+        clipsToBounds = true
+        backgroundColor = .systemBackground
+        web.isInspectable = true
+        web.allowsBackForwardNavigationGestures = true
+        web.scrollView.contentInsetAdjustmentBehavior = .never
+        web.scrollView.delegate = self
+        web.navigationDelegate = self
+        web.uiDelegate = self
+        notifications.surface = self
+        addSubview(web)
+        cover.isHidden = true
+        addSubview(cover)
+        observers = [
+            web.observe(\.url, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor in self?.publish() }
+            },
+            web.observe(\.title, options: [.new]) { [weak self] _, _ in
+                Task { @MainActor in self?.publish() }
+            },
+        ]
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let scroll = web.scrollView
+        guard !scroll.isDragging, !scroll.isDecelerating, pool?.keyboardAnimating != true,
+            web.frame != bounds, !bounds.isEmpty
+        else { return }
+        web.frame = bounds
+        cover.frame = bounds
+        changed()
+    }
+
+    func hydrate(_ tab: TabNodeSnapshot, from checkpoint: Checkpoint?) {
+        guard let url = URL(string: tab.url), url.isWebPage else {
+            startedWithWelcome = true
+            web.loadHTMLString(Self.welcome, baseURL: nil)
+            return
+        }
+        lastURL = url
+        if let checkpoint, checkpoint.url == url {
+            cover.image = checkpoint.image
+            cover.frame = bounds
+            cover.isHidden = false
+            restoring = checkpoint.offset
+            web.interactionState = checkpoint.state
+            if let item = web.backForwardList.currentItem, item.url == url, web.go(to: item) != nil { return }
+        }
+        web.load(URLRequest(url: url))
+    }
+
+    private static let welcome = """
+        <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>:root{color-scheme:light dark}body{margin:0;display:grid;place-items:center;height:90vh;
+        font:16px -apple-system,sans-serif;text-align:center;background:radial-gradient(ellipse at 0 10%,#76c5ff44,transparent 65%),
+        radial-gradient(ellipse at 90% 90%,#b293ff44,transparent 60%)}
+        h1{font-size:44px;letter-spacing:-2px;margin:0}p{opacity:.65}</style>
+        <main><h1>Wedged</h1><p>Search or enter an address to begin.</p></main>
+        """
+
+    func teardown() {
+        capture?.cancel()
+        observers.removeAll()
+        web.navigationDelegate = nil
+        web.uiDelegate = nil
+        web.scrollView.delegate = nil
+        web.stopLoading()
+        let controller = web.configuration.userContentController
+        pool?.blocker.detach(controller)
+        inspector.detach()
+        controller.removeAllScriptMessageHandlers()
+        controller.removeAllUserScripts()
+        notifications.surface = nil
+        pool = nil
+        removeFromSuperview()
+    }
+
+    func changed() {
+        revision &+= 1
+        dirty = true
+        capture?.cancel()
+        guard pool?.active == key, !web.isLoading else { return }
+        capture = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(220)) } catch { return }
+            guard let self else { return }
+            await self.pool?.checkpoint(self)
+        }
+    }
+
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { sample(scrollView) }
+
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        guard
+            scrollView.panGestureRecognizer.state == .changed || scrollView.isDragging || scrollView.isDecelerating
+        else { return }
+        sample(scrollView)
+    }
+
+    private func sample(_ scroll: UIScrollView) {
+        guard pool?.active == key else { return }
+        let inset = scroll.adjustedContentInset
+        let limit = scroll.contentSize.height - scroll.bounds.height + inset.top + inset.bottom
+        if pool?.host?.link.isPaused == true { follower.frame(at: CACurrentMediaTime()) }
+        follower.observe(scrollY: scroll.contentOffset.y + inset.top, maxScrollY: limit)
+        pool?.host?.wake()
+        dirty = true
+        revision &+= 1
+    }
+
+    func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
+        setNeedsLayout()
+        changed()
+    }
+    func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
+        if !decelerate {
+            setNeedsLayout()
+            changed()
+        }
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy
+    {
+        guard let pool, let url = action.request.url, !url.isFileURL else { return .cancel }
+        guard let frame = action.targetFrame else {
+            if url.isWebPage { pool.host?.newTab(url, parent: key.tab) }
+            return .cancel
+        }
+        guard frame.isMainFrame else { return .allow }
+        guard url.isWebPage else { return url.scheme == "about" ? .allow : .cancel }
+        guard pool.host?.allows(url) == true else { return .cancel }
+        pendingPolicy &+= 1
+        let request = pendingPolicy
+        do {
+            let filters =
+                eligibleForPersistence ? try await pool.store.cosmeticFilters(pageURL: url.absoluteString) : nil
+            guard request == pendingPolicy, self.pool != nil else { return .cancel }
+            try pool.blocker.attach(
+                webView.configuration.userContentController, host: url.host ?? "", filters: filters
+            ) {
+                [weak webView] in webView?.reload()
+            }
+        } catch { pool.host?.report(error) }
+        return .allow
+    }
+
+    func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+        self.navigation = navigation
+        committed = false
+        guard let pool else { return }
+        token = pool.store.beginNavigation(tabId: key.tab)
+        revision &+= 1
+        capture?.cancel()
+    }
+
+    func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+        guard navigation === self.navigation else { return }
+        committed = true
+        publish()
+    }
+
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard navigation === self.navigation else { return }
+        self.navigation = nil
+        if let restoring, web.url == lastURL { web.scrollView.setContentOffset(restoring, animated: false) }
+        clearCover()
+        publish()
+        changed()
+    }
+
+    private func clearCover() {
+        restoring = nil
+        cover.image = nil
+        cover.isHidden = true
+    }
+
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        guard navigation === self.navigation else { return }
+        self.navigation = nil
+        clearCover()
+        if (error as NSError).code != NSURLErrorCancelled, pool?.active == key { pool?.host?.report(error) }
+    }
+
+    func webView(
+        _ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error
+    ) {
+        self.webView(webView, didFail: navigation, withError: error)
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if let lastURL { webView.load(URLRequest(url: lastURL)) } else { webView.reload() }
+    }
+
+    func flushPublication() {
+        if deferredPublication { publish() }
+    }
+
+    func publish() {
+        guard committed, let pool, let url = web.url, url.isWebPage, pool.host?.allows(url) == true,
+            web.backForwardList.currentItem?.url == url
+        else { return }
+        lastURL = url
+        deferredPublication = pool.tracking
+        guard pool.host?.project == nil, !deferredPublication,
+            let update = Navigation(
+                url: url.absoluteString, title: web.title ?? url.host ?? "", isLoading: web.isLoading,
+                canGoBack: web.canGoBack, canGoForward: web.canGoForward,
+                isAudible: pool.store.model?.tabs.first { $0.id == key.tab }?.isAudible ?? false
+            )
+        else { return }
+        Task { [weak self, token] in
+            guard let self, self.token == token, self.pool === pool else { return }
+            do {
+                try await pool.store.updateTabNavigation(token, update)
+                pool.host?.refreshChrome()
+                if !pool.tracking, pool.host?.busy == false { pool.host?.bindSpaces() }
+            } catch { pool.host?.report(error) }
+        }
+    }
+}
