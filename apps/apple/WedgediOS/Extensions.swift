@@ -9,7 +9,9 @@ final class Extensions {
     private var bindings: [String: ExtensionTab] = [:]
     private var contexts: [String: WKWebExtensionContext] = [:]
     private var loading: Set<String> = []
-    private var wanted: Set<String> = []
+    #if DIRECT_DIST
+        private var wanted: Set<String> = []
+    #endif
     private lazy var adapter = ExtensionHost { [weak self] action, _ in
         guard let owner = self?.owner, let popup = action.popupViewController,
             owner.presentedViewController == nil
@@ -61,8 +63,10 @@ final class Extensions {
 
     func reconcile(_ items: [InstalledExtensionInfo]) {
         #if DIRECT_DIST
-            guard !window.privateBrowsing else { return }
-            let enabled = items.filter { $0.enabled && $0.targetProfile == "AppleWKExt" }
+            guard !window.privateBrowsing, let directory = owner?.extensionDirectory else { return }
+            let enabled = items.filter {
+                $0.enabled && $0.targetProfile == "AppleWKExt" && $0.extensionId.wholeMatch(of: /[a-p]{32}/) != nil
+            }
             wanted = Set(enabled.map(\.extensionId))
             for (id, context) in contexts where id != "reader" && !wanted.contains(id) {
                 do {
@@ -71,7 +75,9 @@ final class Extensions {
                 } catch { owner?.report(error) }
             }
             for item in enabled {
-                load(item.extensionId, title: item.name, directory: URL(fileURLWithPath: item.unpackedDir))
+                // iOS can move the container during an update. Resolve the sanitized
+                // directory from the current profile and never load an imported absolute path.
+                load(item.extensionId, title: item.name, directory: directory.appending(path: item.extensionId))
             }
         #endif
     }
@@ -85,13 +91,17 @@ final class Extensions {
         }
     }
 
-    func load(_ id: String, title: String, directory: URL) {
+    private func load(_ id: String, title: String, directory: URL) {
         guard contexts[id] == nil, loading.insert(id).inserted else { return }
         Task {
             defer { loading.remove(id) }
             do {
                 let ext = try await WKWebExtension(resourceBaseURL: directory)
-                guard id == "reader" || wanted.contains(id) else { return }
+                #if DIRECT_DIST
+                    guard id == "reader" || wanted.contains(id) else { return }
+                #else
+                    guard id == "reader" else { return }
+                #endif
                 let context = WKWebExtensionContext(for: ext)
                 context.uniqueIdentifier = id
                 try controller.load(context)
@@ -102,15 +112,21 @@ final class Extensions {
                         context.setPermissionStatus(.grantedExplicitly, for: permission)
                     }
                     run(id)
-                } else {
+                    return
+                }
+                #if DIRECT_DIST
                     let all = try WKWebExtension.MatchPattern(string: "<all_urls>")
+                    let status = context.permissionStatus(for: all)
+                    guard status != .deniedExplicitly, status != .grantedExplicitly else { return }
                     let prompt = UIAlertController(
                         title: title, message: "Allow access to all websites?",
                         preferredStyle: .alert)
                     prompt.item("Allow") { context.setPermissionStatus(.grantedExplicitly, for: all) }
-                    prompt.item("Deny", style: .cancel) { context.setPermissionStatus(.deniedExplicitly, for: all) }
+                    prompt.item("Deny", style: .cancel) {
+                        context.setPermissionStatus(.deniedExplicitly, for: all)
+                    }
                     owner?.present(prompt, animated: true)
-                }
+                #endif
             } catch { owner?.report(error) }
         }
     }
@@ -122,7 +138,7 @@ extension BrowserController {
         sheet.item("Reading Time · Built in") { [weak self] in self?.pool.extensions.run("reader") }
         sheet.item("Import Local Rule List") { [weak self] in self?.pick(.rules) }
         #if DIRECT_DIST
-            for item in store.model?.extensions ?? [] where item.enabled {
+            for item in store.model?.extensions ?? [] where item.enabled && item.targetProfile == "AppleWKExt" {
                 sheet.item(item.name) { [weak self] in self?.pool.extensions.run(item.extensionId) }
             }
             addInstallActions(to: sheet)

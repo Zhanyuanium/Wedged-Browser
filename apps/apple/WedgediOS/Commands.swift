@@ -9,14 +9,22 @@ extension BrowserController: AddressBarInteraction {
 
     func send(_ command: BrowserCommand) async {
         do {
+            guard !isBackground else { return }
+            let store = self.store
             try await store.send(command)
+            guard store === self.store, !isBackground else { return }
+            switch command {
+            case .toggleSiteAllowlist, .setAdblockEnabled: try await pool.reloadRules()
+            default: break
+            }
             if store.model?.activeTabId == nil {
                 try await store.send(
                     .openTab(
-                        url: "wedged://start", spaceId: store.model?.activeSpaceId,
+                        url: workspace?.absoluteString ?? project?.entryURL ?? "about:blank",
+                        spaceId: store.model?.activeSpaceId,
                         parentTabId: nil, activate: true, pinned: false))
             }
-            guard let model = store.model, !busy else { return }
+            guard store === self.store, !isBackground, let model = store.model, !busy else { return }
             pool.reconcile(model)
             for page in pool.live.values { page.flushPublication() }
             if let id = model.activeTabId {
@@ -41,7 +49,7 @@ extension BrowserController: AddressBarInteraction {
         guard !busy else { return }
         switch intent {
         case .focus:
-            if !editingAddress { draft = active?.lastURL?.absoluteString ?? "" }
+            if !editingAddress { draft = active?.lastURL.flatMap(storedAddress) ?? "" }
             editingAddress = true
             query("")
         case .dismiss:
@@ -53,12 +61,23 @@ extension BrowserController: AddressBarInteraction {
             query(value)
         case .submit(let value):
             // Return can arrive before SwiftUI redraws the last keystroke.
-            guard let url = Self.resolve(editingAddress ? draft : value) else { return }
-            handle(.dismiss)
-            active?.web.load(URLRequest(url: url))
+            let address = editingAddress ? draft : value
+            if let project, let web = active?.web, address.hasPrefix("wedged-project://") {
+                handle(.dismiss)
+                project.load(address, in: web)
+            } else if let url = Self.resolve(address), allows(url) {
+                handle(.dismiss)
+                active?.web.load(URLRequest(url: url))
+            }
         case .choose(let choice):
             handle(.dismiss)
-            if let id = choice.tabId { activate(id) } else { handle(.submit(choice.urlOrAction)) }
+            if let id = choice.tabId {
+                activate(id)
+            } else if choice.kind == .localProject {
+                reopenProject(choice.urlOrAction)
+            } else {
+                handle(.submit(choice.urlOrAction))
+            }
         case .newTab:
             newTab()
         case .tabs: togglePanel()
@@ -92,13 +111,20 @@ extension BrowserController: AddressBarInteraction {
         return components?.url
     }
 
+    // Project capabilities are only valid for this listener. Pass logical URLs to Rust.
+    func storedAddress(_ url: URL) -> String? {
+        if let project { return project.logicalURL(url) }
+        return allows(url) ? url.absoluteString : nil
+    }
+
     func newTab(_ url: URL? = nil, parent: String? = nil) {
-        if let url, !allows(url) { return }
+        let address = url.flatMap(storedAddress)
+        if url != nil && address == nil { return }
         if !wide && drawer.open { togglePanel() }
         Task {
             await send(
                 .openTab(
-                    url: url?.absoluteString ?? "wedged://start", spaceId: store.model?.activeSpaceId,
+                    url: address ?? "about:blank", spaceId: store.model?.activeSpaceId,
                     parentTabId: parent, activate: true, pinned: false))
             if url == nil { handle(.focus) }
         }
@@ -151,13 +177,11 @@ extension BrowserController: AddressBarInteraction {
         let sheet = actions(blocker.revision == nil ? "Content Blocking · No lists loaded" : "Content Blocking")
         sheet.item(blocker.enabled ? "Disable Blocking" : "Enable Blocking") { [weak self] in
             let enabled = !blocker.enabled
-            blocker.setEnabled(enabled)
             self?.command(.setAdblockEnabled(enabled))
         }
         if let host = active?.lastURL?.host?.lowercased() {
             let allow = !blocker.allowlist.contains(host)
             sheet.item(allow ? "Allow \(host)" : "Block on \(host)") { [weak self] in
-                blocker.setAllowlisted(allow, host: host)
                 self?.command(.toggleSiteAllowlist(host: host))
             }
         }
@@ -196,7 +220,10 @@ extension BrowserController: AddressBarInteraction {
         present(sheet, animated: true)
     }
 
-    func report(_ error: Error) { notice("Wedged", error.localizedDescription) }
+    func report(_ error: Error) {
+        guard !isBackground, !(error is CancellationError) else { return }
+        notice("Wedged", error.localizedDescription)
+    }
     func notice(_ title: String, _ message: String) {
         guard presentedViewController == nil, view.window != nil else { return }
         let sheet = UIAlertController(title: title, message: message, preferredStyle: .alert)
