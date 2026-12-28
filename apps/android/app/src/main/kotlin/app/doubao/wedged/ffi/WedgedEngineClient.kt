@@ -50,7 +50,13 @@ interface WedgedEngineClient : AutoCloseable {
     fun listPwaApps(): ByteArray
     fun getSyncStatusJson(): String
 
-    // Pending Android-specific Rust exports. Do not substitute the Windows operations.
+    fun saveTabNativeState(tabId: String, kind: String, payload: ByteArray)
+    fun getTabNativeState(tabId: String, kind: String): ByteArray?
+    fun deleteTabNativeState(tabId: String, kind: String)
+    fun importCustomFilterList(name: String, rawRules: String): ByteArray
+    fun parsePwaManifest(manifestJson: String, pageUrl: String): ByteArray
+
+    // Keep platform selection inside the adapter.
     fun installExtensionPackage(sourcePath: String, extensionsRootDir: String): ByteArray
     fun registerLocalProject(folderIdentity: String, displayName: String, entryRelativePath: String): ByteArray
     fun preparePwaInstall(candidate: ByteArray, iconsRootDir: String): ByteArray

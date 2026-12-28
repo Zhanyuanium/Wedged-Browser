@@ -67,8 +67,7 @@ private fun denied() = WebResourceResponse(
     mapOf("Cache-Control" to "no-store"), ByteArrayInputStream(byteArrayOf()),
 )
 
-internal fun String.isVirtual() = endsWith(".wedged.local") || endsWith(".local.androidplatform.net") ||
-    this in Requests.virtualHosts
+internal fun String.isVirtual() = endsWith(".wedged.local") || endsWith(".local.androidplatform.net")
 
 /** Only immutable lease data and concurrent/volatile fields are read by Chromium's IO thread. */
 internal class Requests(
@@ -77,11 +76,6 @@ internal class Requests(
     private val scope: CoroutineScope,
     private val valid: () -> Boolean,
 ) {
-    companion object {
-        // Keep denying unregistered paths even after the last registration is revoked.
-        val virtualHosts = ConcurrentHashMap.newKeySet<String>()
-    }
-
     private class Route(val handler: GetHandler)
     private val routes = ConcurrentHashMap<String, Route>()
     @Volatile var source: String? = null
@@ -91,7 +85,6 @@ internal class Requests(
             origin.fragment == null && origin.path.orEmpty() in setOf("", "/") && origin.port in setOf(-1, 443))
         val host = requireNotNull(origin.toString().toHttpUrlOrNull()).host
         val route = Route(handler)
-        virtualHosts.add(host)
         check(routes.putIfAbsent(host, route) == null) { "Origin already registered" }
         return AutoCloseable { routes.remove(host, route) }
     }
@@ -117,13 +110,19 @@ internal class Requests(
         if (!valid()) return null
         val url = uri.toString()
         val page = if (request.isForMainFrame) url else source ?: url
-        if (!core.viewModel.value.blockingEnabled(page)) return null
+        fun documentProbe(): WebResourceResponse? {
+            if (!request.isForMainFrame || uri.scheme != "https" || uri.port !in setOf(-1, 443)) return null
+            val route = routes[host] ?: return null
+            return runCatching { route.handler.handle(request) }.getOrNull()
+        }
+        if (!core.viewModel.value.blockingEnabled(page)) return documentProbe()
         val headers = request.requestHeaders
         val type = resourceType(
             request.isForMainFrame, headers["Sec-Fetch-Dest"], headers["Accept"], uri.path.orEmpty(),
         )
         val block = runCatching { core.checkAdblockUrl(url, page, type).blocked }.getOrDefault(false)
-        if (!block || !valid() || !core.viewModel.value.blockingEnabled(page)) return null
+        if (!valid()) return null
+        if (!block || !core.viewModel.value.blockingEnabled(page)) return documentProbe()
         if (lease.owner.role == SurfaceRole.Tab) {
             scope.launch(Dispatchers.IO) {
                 if (valid()) core.recordBlockedRequest(lease.owner.id, page)

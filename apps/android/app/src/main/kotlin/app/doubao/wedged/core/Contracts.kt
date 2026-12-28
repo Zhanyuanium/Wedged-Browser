@@ -48,6 +48,9 @@ interface CoreService {
     suspend fun setTabMemoryTier(tabId: String, tier: TabMemoryTier): BrowserViewModel
     suspend fun saveTabHistorySnapshot(tabId: String, snapshot: NavigationHistorySnapshot): Unit
     suspend fun getTabHistorySnapshot(tabId: String): NavigationHistorySnapshot?
+    suspend fun saveTabNativeState(tabId: String, kind: String, payload: ByteArray)
+    suspend fun getTabNativeState(tabId: String, kind: String): ByteArray?
+    suspend fun deleteTabNativeState(tabId: String, kind: String)
     suspend fun queryOmniBar(query: String, limit: Int): List<OmniBarSuggestion>
     suspend fun getSettings(): List<SettingDescriptor>
     suspend fun getTabContextMenu(tabId: String): List<ContextMenuItem>
@@ -58,6 +61,7 @@ interface CoreService {
     suspend fun recordBlockedRequest(tabId: String, pageUrl: String): BrowserViewModel
     suspend fun toggleSiteAllowlist(host: String): BrowserViewModel
     suspend fun setAdblockEnabled(enabled: Boolean): BrowserViewModel
+    suspend fun importCustomFilterList(name: String, rawRules: String): BrowserViewModel
     suspend fun setExtensionEnabled(extensionId: String, enabled: Boolean): BrowserViewModel
     suspend fun removeExtension(extensionId: String): BrowserViewModel
     suspend fun listPwaApps(): List<PwaAppInfo>
@@ -70,6 +74,7 @@ interface CoreService {
         displayName: String,
         entryRelativePath: String,
     ): LocalProjectInfo
+    suspend fun parsePwaManifest(manifestJson: String, pageUrl: String): PwaManifestCandidate
     suspend fun preparePwaInstall(candidate: PwaManifestCandidate, iconsRootDir: String): PwaAppInfo
 }
 
@@ -122,6 +127,10 @@ interface WebViewHost {
 
     /** Null means deferred because all slots are protected. */
     suspend fun acquire(owner: SurfaceOwner): WebViewLease?
+    /** Begin tab restoration only after all scoped request and document handlers are attached. */
+    @MainThread fun restoreTab(lease: WebViewLease)
+    suspend fun manifestLink(lease: WebViewLease, pageUrl: String): String?
+    val leases: StateFlow<List<WebViewLease>>
     suspend fun release(lease: WebViewLease)
     fun currentLease(slot: Int): WebViewLease?
     fun isCurrent(lease: WebViewLease): Boolean = lease.matches(currentLease(lease.slot))
@@ -133,6 +142,7 @@ interface WebViewHost {
     @MainThread fun navigate(lease: WebViewLease, action: Navigation)
     @MainThread fun preview(owner: SurfaceOwner): Bitmap?
     @MainThread fun registerGet(lease: WebViewLease, origin: Uri, handler: GetHandler): AutoCloseable
+    @MainThread fun registerNavigation(lease: WebViewLease, override: (String) -> Boolean): AutoCloseable
     @MainThread fun registerScript(lease: WebViewLease, script: DocumentScript): AutoCloseable
     @MainThread fun registerBridge(
         lease: WebViewLease,
@@ -219,6 +229,7 @@ interface LocalProjectService {
 enum class PinState { Unpinned, Requested, Confirmed }
 
 interface PwaService {
+    suspend fun discover(pageUrl: String, manifestUrl: String): PwaManifestCandidate?
     suspend fun install(candidate: PwaManifestCandidate): PwaAppInfo
     suspend fun requestPin(pwaId: String): PinState
     suspend fun pinState(pwaId: String): PinState

@@ -8,6 +8,9 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebView
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import app.doubao.wedged.core.CoreService
@@ -45,6 +48,7 @@ internal class BrowserSurface(
     val bindings = DocumentBindings(view, worlds, valid)
     val requests = Requests(lease, core, scope, valid)
     val owner = lease.owner
+    var overrideNavigation: ((String) -> Boolean)? = null
     private val tab get() = if (owner.role == SurfaceRole.Tab) core.viewModel.value.tab(owner.id) else null
     private var suspended = false
     private var audible = false
@@ -59,6 +63,8 @@ internal class BrowserSurface(
     private var muted = false
     private var navigation: Job? = null
     private var document = 0L
+    var restoring by mutableStateOf(false)
+        private set
 
     fun protected(): Boolean {
         val model = core.viewModel.value
@@ -103,16 +109,26 @@ internal class BrowserSurface(
         val live = pageUrl(view.url)
         if (live != null) {
             prepareDocument(live, null)
-        } else if (owner.role == SurfaceRole.Tab) {
-            // Give the caller a chance to attach scoped handlers and scripts first.
-            restore = scope.launch(Dispatchers.Main) {
-                val state = saved?.history ?: runCatching {
-                    withContext(Dispatchers.IO) { core.getTabHistorySnapshot(owner.id) }
+        }
+    }
+
+    fun restoreTab() {
+        val url = pageUrl(tab?.url) ?: return
+        if (pageUrl(view.url) != null) return
+        restoring = true
+        val version = nativeVersion()
+        restore = scope.launch {
+            val history = checkpoint?.history ?: runCatching { core.getTabHistorySnapshot(owner.id) }.getOrNull()
+            if (history?.currentUrl == url && checkpoint == null) {
+                val bundle = runCatching {
+                    val bytes = core.getTabNativeState(owner.id, NATIVE_KIND) ?: return@runCatching null
+                    val decoded = withContext(Dispatchers.IO) { bytes.decodeState(version, url) }
+                    if (decoded == null) core.deleteTabNativeState(owner.id, NATIVE_KIND)
+                    decoded
                 }.getOrNull()
-                if (!isActive || !valid()) return@launch
-                val url = state?.currentUrl ?: pageUrl(tab?.url) ?: return@launch
-                open(url, state)
+                checkpoint = SavedPage(history, bundle)
             }
+            if (isActive && valid() && url == pageUrl(tab?.url)) open(url, history)
         }
     }
 
@@ -156,6 +172,7 @@ internal class BrowserSurface(
 
     fun load(url: String) {
         val target = pageUrl(url) ?: return
+        restoring = false
         restore?.cancel()
         open(target, checkpoint?.history)
     }
@@ -168,14 +185,15 @@ internal class BrowserSurface(
             val restored = bundle?.let {
                 runCatching { view.restoreState(Bundle(it))?.currentItem?.url }.getOrNull()
             }
-            if (pageUrl(restored) != target) {
-                scroll = state
-                view.loadUrl(target)
-            }
+            // Chromium's native history can round scroll offsets on restore. Reapply
+            // the exact device-pixel checkpoint after layout even when history loaded.
+            scroll = state
+            if (pageUrl(restored) != target) view.loadUrl(target)
         }
     }
 
     fun navigate(action: Navigation) {
+        restoring = false
         restore?.cancel()
         scroll = null
         if (action == Navigation.Stop) {
@@ -252,6 +270,7 @@ internal class BrowserSurface(
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             if (request.method != "GET") return false
             if (valid() && request.isForMainFrame) {
+                if (overrideNavigation?.invoke(request.url.toString()) == true) return true
                 pageUrl(request.url.toString())?.let { prepareDocument(it, null) }
             }
             return false
@@ -276,6 +295,16 @@ internal class BrowserSurface(
             publish()
         }
 
+        override fun onPageCommitVisible(view: WebView, url: String?) {
+            if (restoring && valid() && view.url == url) {
+                view.postVisualStateCallback(document, object : WebView.VisualStateCallback() {
+                    override fun onComplete(requestId: Long) {
+                        if (valid() && requestId == document) restoring = false
+                    }
+                })
+            }
+        }
+
         override fun onPageFinished(view: WebView, url: String?) {
             if (!valid() || pageUrl(url) == null || url != requests.source || url != view.url) return
             loading = false
@@ -291,6 +320,9 @@ internal class BrowserSurface(
                 }
             }
             this@BrowserSurface.view.refreshAfterLayout()
+            if (restoring) view.postDelayed({
+                if (valid() && version == document) restoring = false
+            }, 500)
         }
 
         override fun onFormResubmission(view: WebView, dontResend: Message, resend: Message) {

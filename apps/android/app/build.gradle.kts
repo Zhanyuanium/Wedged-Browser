@@ -8,6 +8,7 @@ android {
     namespace = "app.doubao.wedged"
     compileSdk = 37
     buildToolsVersion = "37.0.0"
+    ndkVersion = "30.0.16248370"
 
     defaultConfig {
         applicationId = "app.doubao.wedged"
@@ -15,6 +16,10 @@ android {
         targetSdk = 37
         versionCode = 1
         versionName = "0.1.0"
+        ndk {
+            abiFilters += "arm64-v8a"
+            if (file("src/main/jniLibs/x86_64/libwedged_ffi.so").exists()) abiFilters += "x86_64"
+        }
     }
 
     buildFeatures {
@@ -54,5 +59,6 @@ dependencies {
     implementation(libs.coroutines.android)
     implementation(libs.serialization.json)
     implementation(libs.okhttp)
+    implementation("net.java.dev.jna:jna:5.17.0@aar")
     testImplementation(libs.junit)
 }

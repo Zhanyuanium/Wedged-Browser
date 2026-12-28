@@ -8,6 +8,22 @@ class MotionTest {
     private val ids = listOf("a", "b", "c", "d", "e")
     private fun controller() = BrowserMotionController().apply { bind(ids, "b", ids, "b") }
 
+    @Test fun batchedSecondFlickStillAdvancesWhileHeldOrCancelledDragDoesNotAccelerate() {
+        assertEquals(0f, releaseVelocity(0f, 760f, 400, true), 0f)
+        assertEquals(0f, releaseVelocity(0f, 760f, 96, false), 0f)
+        assertEquals(-80f, releaseVelocity(-80f, 760f, 96, true), 0f)
+        val motion = controller()
+        repeat(3) {
+            motion.begin(MotionTrack.Spaces, InputSource.Touch, 1, 1248f)
+            motion.drag(760f)
+            motion.settle(releaseVelocity(if (it == 1) 0f else 6500f, 760f, 96, true))
+            assertEquals(1, motion.flight.value!!.flightTarget)
+            repeat(3) { motion.advance(1f / 90) }
+        }
+        repeat(90) { motion.advance(1f / 90) }
+        assertEquals("e", motion.commits.tryReceive().getOrThrow().id)
+    }
+
     @Test fun threeRapidFlicksRebaseEachFrameAndWriteOnlyTheFinalId() {
         for (track in MotionTrack.entries) {
             val motion = controller()
@@ -74,6 +90,22 @@ class MotionTest {
         assertTrue(motion.commits.tryReceive().isFailure)
         motion.begin(MotionTrack.Tabs, InputSource.Wheel, -1, 400f)
         assertNull(motion.flight.value)
+    }
+
+    @Test fun fastReverseBeforeCenterDoesNotSkipOverOriginalPage() {
+        for (track in MotionTrack.entries) {
+            val motion = controller()
+            motion.begin(track, InputSource.Touch, 1, 400f)
+            motion.drag(230f)
+            motion.settle(2000f)
+            repeat(12) { motion.advance(1f / 120) }
+            motion.begin(track, InputSource.Touch, 0, 400f)
+            motion.drag(-motion.progress * 350f)
+            motion.settle(-2400f)
+            assertEquals(0, motion.flight.value!!.flightTarget)
+            repeat(150) { motion.advance(1f / 120) }
+            assertTrue(motion.commits.tryReceive().isFailure)
+        }
     }
 
     @Test fun delayedDirectionRebasesOnlyOnFirstSignedSample() {

@@ -123,6 +123,21 @@ internal class EngineCoreService(
     override suspend fun getTabHistorySnapshot(tabId: String): NavigationHistorySnapshot? =
         onWorker { Wire.decode(client.getTabHistorySnapshot(tabId)) }
 
+    override suspend fun saveTabNativeState(tabId: String, kind: String, payload: ByteArray) =
+        onWorker { client.saveTabNativeState(tabId, kind, payload) }
+
+    override suspend fun getTabNativeState(tabId: String, kind: String) =
+        onWorker { client.getTabNativeState(tabId, kind) }
+
+    override suspend fun deleteTabNativeState(tabId: String, kind: String) =
+        onWorker { client.deleteTabNativeState(tabId, kind) }
+
+    override suspend fun importCustomFilterList(name: String, rawRules: String) =
+        publish { client.importCustomFilterList(name, rawRules) }
+
+    override suspend fun parsePwaManifest(manifestJson: String, pageUrl: String): PwaManifestCandidate =
+        onWorker { Wire.candidate(client.parsePwaManifest(manifestJson, pageUrl)) }
+
     override suspend fun queryOmniBar(query: String, limit: Int): List<OmniBarSuggestion> {
         val id = queryId.incrementAndGet()
         val results = onWorker { Wire.decode<List<OmniBarSuggestion>>(client.queryOmniBar(query, limit)) }

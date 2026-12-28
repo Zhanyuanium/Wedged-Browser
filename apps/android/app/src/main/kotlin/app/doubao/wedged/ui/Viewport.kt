@@ -21,6 +21,8 @@ import app.doubao.wedged.core.*
 import app.doubao.wedged.motion.BrowserMotionController
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 
 /** The host callback supplies absolute bounds missing from Compose's relative post-scroll.
  * Accept one sample per position even when AndroidView also dispatches nested scroll.
@@ -28,8 +30,6 @@ import kotlinx.coroutines.flow.collectLatest
 private class ViewportScroll(val motion: BrowserMotionController) : NestedScrollConnection {
     private var sample: ScrollDelta? = null
     private var lastY: Int? = null
-    var revision by mutableIntStateOf(0)
-        private set
 
     fun fromHost(delta: ScrollDelta) {
         if (lastY == delta.scrollY && delta.maxScrollY > 0) return
@@ -43,7 +43,6 @@ private class ViewportScroll(val motion: BrowserMotionController) : NestedScroll
         sample = null
         if (consumed.y != 0f || delta.maxScrollY == 0) {
             motion.onScroll(delta.copy(consumedY = -consumed.y))
-            revision++
         }
         return Offset.Zero
     }
@@ -51,52 +50,73 @@ private class ViewportScroll(val motion: BrowserMotionController) : NestedScroll
 
 @Composable
 private fun BrowserSession.BindSurface(host: WebViewHost) {
-    // collectLatest waits for previous cleanup. Changes in size, scroll, IME and
-    // chrome have no bearing on the ownership or lifetime of the surface.
+    // Keep document listeners alive with their pooled WebView. Replacing a listener on a
+    // live document can crash Chromium when the old page posts its pagehide message.
     LaunchedEffect(this, host) {
+        val mounted = mutableMapOf<String, WebViewLease>()
         snapshotFlow { model.activeTabId to retry }.collectLatest { (id, _) ->
-            if (id == null) return@collectLatest
+            lease = null
+            motion.resetScroll()
             val tab = model.tab ?: return@collectLatest
+            if (id != tab.id) return@collectLatest
+            mounted[id]?.takeIf(host::isCurrent)?.let {
+                lease = it
+                return@collectLatest
+            }
             val owner = SurfaceOwner(profile, id, SurfaceRole.Tab)
-            var acquired: WebViewLease? = null
+            val target = try {
+                host.acquire(owner) ?: error("All browser surfaces are in use")
+            } catch (e: Exception) {
+                report(e)
+                return@collectLatest
+            }
+            var retained = false
             var local: AutoCloseable? = null
+            suspend fun dispose() = withContext(NonCancellable) {
+                mounted.remove(id, target)
+                if (lease == target) lease = null
+                if (parentGrant?.first == target) {
+                    parentGrant?.second?.close()
+                    parentGrant = null
+                }
+                local?.close()
+                try { services.extensions?.detach(target) } catch (e: Exception) { report(e) }
+                if (host.isCurrent(target)) host.release(target)
+            }
             try {
-                val target = host.acquire(owner) ?: error("All browser surfaces are in use")
-                acquired = target
-                if (target.owner != owner || !host.isCurrent(target) || id != model.activeTabId) return@collectLatest
+                if (target.owner != owner || !host.isCurrent(target)) return@collectLatest
+                var authorized = true
                 if (tab.isLocalProject) {
                     val project = model.localProjects.find {
                         tab.localOrigin == "https://" + it.virtualHost || tab.url.startsWith("https://" + it.virtualHost + "/")
                     } ?: error("Authorize this project folder again")
-                    local = services.localProjects?.attach(project.id, target) ?: error("Local projects unavailable")
+                    try {
+                        local = services.localProjects?.attach(project.id, target) ?: error("Local projects unavailable")
+                    } catch (_: SecurityException) {
+                        authorized = false // Keep the lease for SAF reauthorization.
+                    }
                 }
-                services.extensions?.attach(target)
+                try { services.extensions?.attach(target) } catch (e: Exception) { report(e) }
                 if (!host.isCurrent(target) || id != model.activeTabId) return@collectLatest
-                motion.resetScroll()
+                if (authorized) host.restoreTab(target)
+                mounted[id] = target
                 lease = target
-                awaitCancellation()
+                retained = true
+                // This job belongs to the window and survives active-tab selection changes.
+                launch(start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        combine(host.leases, core.viewModel) { live, state ->
+                            target !in live || state.spaces.none { space -> space.tabs.any { it.id == id } }
+                        }.first { it }
+                    } finally {
+                        dispose()
+                    }
+                    if (id == core.viewModel.value.activeTabId) retry++
+                }
             } catch (e: Exception) {
                 report(e)
             } finally {
-                val target = acquired
-                if (target != null) withContext(NonCancellable) {
-                    if (lease == target) lease = null
-                    val grant = parentGrant
-                    if (grant?.first == target) {
-                        parentGrant = null
-                        try { grant.second.close() } catch (e: Exception) { report(e) }
-                    }
-                    try { local?.close() } catch (e: Exception) { report(e) }
-                    if (host.isCurrent(target)) try {
-                        services.extensions?.detach(target)
-                    } catch (e: Exception) { report(e) }
-                    // Viewport detachment captures a fresh preview. Leave live tabs in
-                    // the host's bounded MRU pool. Explicit release destroys the view.
-                    val closed = model.spaces.none { space -> space.tabs.any { it.id == id } }
-                    if (closed && host.isCurrent(target)) try {
-                        host.release(target)
-                    } catch (e: Exception) { report(e) }
-                }
+                if (!retained) dispose()
             }
         }
     }
@@ -108,13 +128,6 @@ internal fun BrowserSession.Pages(stage: Stage, center: String?, backdrop: Graph
     if (host != null) BindSurface(host)
     val target = current()
     val scroll = remember(target) { ViewportScroll(motion) }
-    var revision by remember { mutableIntStateOf(0) }
-    LaunchedEffect(scroll, stage.width, stage.height) {
-        snapshotFlow { scroll.revision }.collectLatest {
-            delay(140)
-            revision++
-        }
-    }
     val start = with(LocalDensity.current) { stage.sidebar.toDp() }
     val tabs = remember(model.space) { model.space?.tabs.orEmpty() }
     val index = tabs.indexOfFirst { it.id == center }
@@ -158,9 +171,7 @@ internal fun BrowserSession.Pages(stage: Stage, center: String?, backdrop: Graph
             val tab = tabs.getOrNull(index + i) ?: continue
             if (tab.id == model.activeTabId && (target != null || retryVisible || host == null)) continue
             key(tab.id) {
-                val bitmap = remember(host, tab.id, revision, target) {
-                    host?.preview(SurfaceOwner(profile, tab.id, SurfaceRole.Tab))?.asImageBitmap()
-                }
+                val bitmap = host?.preview(SurfaceOwner(profile, tab.id, SurfaceRole.Tab))?.asImageBitmap()
                 Box(Modifier.fillMaxSize().graphicsLayer {
                     translationX = track.offset(i, motion.tabProgress())
                 }.background(MaterialTheme.colorScheme.surface), contentAlignment = Alignment.Center) {

@@ -18,10 +18,14 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import app.doubao.wedged.core.*
+import app.doubao.wedged.extensions.AndroidExtensionHost
+import app.doubao.wedged.extensions.ExtensionAcquisition
+import app.doubao.wedged.localfiles.SafLocalProjectService
 
 @Composable
 internal fun BrowserSession.Panels(stage: Stage, parentEntry: String?, candidate: PwaManifestCandidate?) {
     val projects = services.localProjects
+    val prompt = (projects as? SafLocalProjectService)?.folderPrompt?.collectAsState()?.value
     var entry by remember { mutableStateOf("index.html") }
     var requested by remember { mutableStateOf<Pair<WebViewLease?, String>?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -30,6 +34,11 @@ internal fun BrowserSession.Panels(stage: Stage, parentEntry: String?, candidate
         if (projects != null && request != null && uri != null) perform {
             val (target, path) = request
             if (target != null && target != current()) return@perform
+            if (target != null && prompt?.lease == target) {
+                parentGrant?.second?.close()
+                parentGrant = target to projects.authorizeAndReload(prompt, uri)
+                return@perform
+            }
             val project = projects.authorize(uri, path)
             if (target == null) {
                 closePanel()
@@ -55,12 +64,13 @@ internal fun BrowserSession.Panels(stage: Stage, parentEntry: String?, candidate
     Box(Modifier.fillMaxSize()) {
         if (selected == null) {
             val page = current()
-            if (projects != null && parentEntry != null && page != null && parentDismissed != (page to parentEntry)) {
+            val grantEntry = prompt?.takeIf { it.lease == page }?.entry ?: parentEntry
+            if (projects != null && grantEntry != null && page != null && parentDismissed != (page to grantEntry)) {
                 Surface(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(12.dp),
                     shape = RoundedCornerShape(20.dp), tonalElevation = 8.dp) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton({ authorize(parentEntry, page) }) { Text("Grant parent folder and reload") }
-                        IconButton({ parentDismissed = page to parentEntry }) { Text("×") }
+                        TextButton({ authorize(grantEntry, page) }) { Text("Grant parent folder and reload") }
+                        IconButton({ parentDismissed = page to grantEntry }) { Text("×") }
                     }
                 }
             }
@@ -212,11 +222,23 @@ private fun BrowserSession.Settings() {
 @Composable
 private fun BrowserSession.Extensions() {
     val runtime = services.extensions
-    val import = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (runtime != null && uri != null) perform { runtime.importPackage(uri) }
+    val import = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+        val uri = result.data?.data
+        if (runtime != null && uri != null && result.resultCode == android.app.Activity.RESULT_OK)
+            perform { runtime.importPackage(uri) }
     }
     if (runtime == null) Text("Extension service unavailable")
-    Button({ import.launch(arrayOf("*/*")) }, enabled = runtime != null) { Text("Import .crx or .zip") }
+    Button({ import.launch(ExtensionAcquisition.picker()) }, enabled = runtime != null) { Text("Import .crx or .zip") }
+    if (runtime is AndroidExtensionHost) ExtensionAcquisition.AdditionalSources(runtime) { perform(it) }
+    val page = current()
+    if (runtime is AndroidExtensionHost && page != null && model.tab?.url?.startsWith("https://") == true &&
+        model.tab?.isLocalProject == false && model.extensions.any { it.enabled && it.name.contains("Ruffle", true) }
+    ) {
+        TextButton({ perform {
+            runtime.setRuffleEnabled(page, true)
+            if (current() == page) navigate(Navigation.Reload)
+        } }) { Text("Reload this page with relaxed CSP for Ruffle") }
+    }
     for (ext in model.extensions) {
         val id = ext.extensionId
         Text(ext.name + "  " + ext.version, style = MaterialTheme.typography.titleMedium)
@@ -243,8 +265,20 @@ private fun BrowserSession.Extensions() {
 }
 
 @Composable
-private fun BrowserSession.Apps(candidate: PwaManifestCandidate?) {
+private fun BrowserSession.Apps(provided: PwaManifestCandidate?) {
     val pwa = services.pwa
+    val page = current()
+    val url = model.tab?.url
+    var discovered by remember(page, url) { mutableStateOf<PwaManifestCandidate?>(null) }
+    LaunchedEffect(page, url, provided, model.tab?.isLoading) {
+        if (provided == null && page != null && url != null && pwa != null && model.tab?.isLoading == false) {
+            try {
+                val link = services.webViewHost?.manifestLink(page, url) ?: return@LaunchedEffect
+                discovered = pwa.discover(url, link)
+            } catch (e: Exception) { report(e) }
+        }
+    }
+    val candidate = provided ?: discovered
     if (pwa == null) Text("Web app service unavailable")
     if (candidate == null) Text("No installable manifest for this page")
     Button({

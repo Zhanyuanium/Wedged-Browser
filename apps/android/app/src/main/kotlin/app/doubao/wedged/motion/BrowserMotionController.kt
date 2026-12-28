@@ -35,6 +35,7 @@ class BrowserMotionController : MotionController {
     private var pending: CommitEvent? = null
     private var stride = 1f
     private var grabbedTarget = 0
+    private var reversalFrom = 0
     private var dragging = false
     private var flying = false
     private val page = Spring()
@@ -99,6 +100,7 @@ class BrowserMotionController : MotionController {
         dragging = true
         flying = false
         grabbedTarget = previous?.flightTarget ?: 0
+        reversalFrom = 0
         page.snap(progress)
         state.value = triplet(track, start, progress)
         if (direction != 0) resolveDirection(direction)
@@ -108,7 +110,11 @@ class BrowserMotionController : MotionController {
     private fun resolveDirection(direction: Int) {
         val target = grabbedTarget
         grabbedTarget = 0
-        if (target == 0 || direction != target) return
+        if (target == 0) return
+        if (direction != target) {
+            reversalFrom = target
+            return
+        }
         val old = state.value ?: return
         val id = (if (target > 0) old.nextId else old.previousId) ?: return
         progress -= target
@@ -135,6 +141,9 @@ class BrowserMotionController : MotionController {
         val speed = if (velocityPxPerSecond.isFinite()) velocityPxPerSecond / stride else 0f
         val projected = progress + speed * .18f
         val target = when {
+            // A fast re-grab returning toward center must cross it physically before
+            // velocity alone can carry the flight to the opposite neighbor.
+            reversalFrom != 0 && progress * reversalFrom >= 0f && projected * reversalFrom < 0f -> 0
             projected > .5f && current.nextId != null -> 1
             projected < -.5f && current.previousId != null -> -1
             else -> 0

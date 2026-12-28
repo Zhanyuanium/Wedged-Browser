@@ -27,7 +27,7 @@ internal fun BrowserSession.NavigationTree(stage: Stage, selected: String, drawe
         return
     }
     if (!wide && !drawerVisible) return
-    val top = with(LocalDensity.current) { (if (wide) stage.top + 68 * stage.density else stage.drawerTop).toDp() }
+    val top = with(LocalDensity.current) { stage.stripTop.toDp() }
     val bottom = with(LocalDensity.current) { stage.bottom.toDp() }
     val spaces = model.spaces
     val position = spaces.indexOfFirst { it.id == selected }
@@ -91,9 +91,11 @@ private fun BrowserSession.SpaceTree(space: Space, current: Boolean, wide: Boole
         if (tree.isEmpty()) region.list = Rect.Zero
     }
     Column(Modifier.fillMaxSize()) {
-        Row(Modifier.height(64.dp).zone { region.strip = it },
+        Row(Modifier.height(64.dp),
             verticalAlignment = Alignment.CenterVertically) {
-            IconButton({ panel = Panel.Menu }) { Text(space.iconGlyph.ifBlank { "●" }) }
+            // The shared default is a Windows private-use glyph absent from Android fonts.
+            val glyph = space.iconGlyph.takeUnless { it.isBlank() || it.any { ch -> ch in '\uE000'..'\uF8FF' } }
+            IconButton({ panel = Panel.Menu }) { Text(glyph ?: "●") }
             Text(space.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
             val index = model.spaces.indexOfFirst { it.id == space.id }

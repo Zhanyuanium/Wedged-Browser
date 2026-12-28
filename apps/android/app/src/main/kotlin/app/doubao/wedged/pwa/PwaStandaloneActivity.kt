@@ -35,7 +35,7 @@ class PwaStandaloneActivity : ComponentActivity() {
         private const val CHANNEL = "pwa-foreground"
     }
 
-    private val services get() = (application as WedgedApplication).services
+    private lateinit var services: PlatformServices
     private val registrations = mutableListOf<AutoCloseable>()
     private var lease: WebViewLease? = null
     private var ask = mutableStateOf(false)
@@ -52,6 +52,7 @@ class PwaStandaloneActivity : ComponentActivity() {
             try {
                 val id = requireNotNull(intent.getStringExtra(EXTRA_ID))
                 require(intent.data == launchIntent(this@PwaStandaloneActivity, id).data)
+                services = (application as WedgedApplication).services()
                 val service = checkNotNull(services.pwa as? AndroidPwaService)
                 val host = checkNotNull(services.webViewHost)
                 val app = service.resolve(id)
@@ -103,6 +104,7 @@ class PwaStandaloneActivity : ComponentActivity() {
     }
 
     private fun register(host: WebViewHost, view: WebViewLease, app: PwaAppInfo, origin: String) {
+        registrations += host.registerNavigation(view, ::shouldOverrideNavigation)
         val boundary = app.startUrl.toHttpUrl().resolve(app.scope)!!.encodedPath
         registrations += host.registerBridge(view, WORLD, "WedgedRoute", setOf("*")) { msg, _ ->
             if (msg.mainFrame && host.isCurrent(view) && lease == view) shouldOverrideNavigation(msg.body)
@@ -184,6 +186,11 @@ class PwaStandaloneActivity : ComponentActivity() {
             respond?.invoke(if (granted) "granted" else "denied")
         }
         respond = null
+    }
+
+    override fun onStop() {
+        (application as WedgedApplication).checkpoint()
+        super.onStop()
     }
 
     override fun onDestroy() {
