@@ -25,6 +25,7 @@ pub enum WedgedFfiError {
     Core(#[from] wedged_core::CoreError),
     #[error(transparent)]
     Database(#[from] rusqlite::Error),
+    #[cfg(feature = "direct-dist")]
     #[error(transparent)]
     Extension(#[from] wedged_extensions::Error),
     #[error(transparent)]
@@ -359,43 +360,6 @@ impl WedgedEngine {
         self.view(move |p| p.import_custom_filter_list(&name, &raw_rules))
     }
 
-    pub fn install_extension_package(
-        &self,
-        source_path: String,
-        extensions_root_dir: String,
-    ) -> Result<Vec<u8>> {
-        self.install_extension_package_for_target(
-            source_path,
-            extensions_root_dir,
-            "win_webview2".into(),
-        )
-    }
-
-    pub fn install_extension_package_for_target(
-        &self,
-        source_path: String,
-        extensions_root_dir: String,
-        target_profile: String,
-    ) -> Result<Vec<u8>> {
-        use wedged_extensions::TargetProfile;
-        let target = match target_profile.as_str() {
-            "win_webview2" => TargetProfile::WinWebView2,
-            "apple_wkext" => TargetProfile::AppleWKExt,
-            "android_isolated" => TargetProfile::AndroidIsolated,
-            _ => return Err(WedgedFfiError::Invalid("unknown extension target".into())),
-        };
-        self.call(move |p| {
-            let extension = wedged_extensions::install_extension_package(
-                source_path,
-                extensions_root_dir,
-                target,
-            )?;
-            let bytes = json(extension)?;
-            p.core.register_extension(serde_json::from_slice(&bytes)?)?;
-            Ok(bytes)
-        })
-    }
-
     pub fn set_extension_enabled(&self, extension_id: String, enabled: bool) -> Result<Vec<u8>> {
         self.view(move |p| Ok(p.core.set_extension_enabled(&extension_id, enabled)?))
     }
@@ -516,6 +480,47 @@ impl WedgedEngine {
 
     pub fn get_sync_status_json(&self) -> Result<String> {
         self.call(|p| Ok(p.core.get_sync_status_json()?))
+    }
+}
+
+#[cfg(feature = "direct-dist")]
+#[uniffi::export]
+impl WedgedEngine {
+    pub fn install_extension_package(
+        &self,
+        source_path: String,
+        extensions_root_dir: String,
+    ) -> Result<Vec<u8>> {
+        self.install_extension_package_for_target(
+            source_path,
+            extensions_root_dir,
+            "win_webview2".into(),
+        )
+    }
+
+    pub fn install_extension_package_for_target(
+        &self,
+        source_path: String,
+        extensions_root_dir: String,
+        target_profile: String,
+    ) -> Result<Vec<u8>> {
+        use wedged_extensions::TargetProfile;
+        let target = match target_profile.as_str() {
+            "win_webview2" => TargetProfile::WinWebView2,
+            "apple_wkext" => TargetProfile::AppleWKExt,
+            "android_isolated" => TargetProfile::AndroidIsolated,
+            _ => return Err(WedgedFfiError::Invalid("unknown extension target".into())),
+        };
+        self.call(move |p| {
+            let extension = wedged_extensions::install_extension_package(
+                source_path,
+                extensions_root_dir,
+                target,
+            )?;
+            let bytes = json(extension)?;
+            p.core.register_extension(serde_json::from_slice(&bytes)?)?;
+            Ok(bytes)
+        })
     }
 }
 

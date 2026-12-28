@@ -4,6 +4,7 @@ param(
     [ValidateSet("Debug", "Release")]
     [string]$Configuration = "Release",
     [switch]$IncludeX86_64,
+    [switch]$StoreCompliant,
     [string]$OutLibsDir = "$PSScriptRoot/../apps/android/app/src/main/jniLibs",
     [string]$OutBindingsDir = "$PSScriptRoot/../apps/android/app/src/main/java"
 )
@@ -34,6 +35,14 @@ $OutBindingsDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathF
 $NdkArgs = @("-t", "arm64-v8a", "--platform", "37", "-o", $OutLibsDir)
 if ($IncludeX86_64) { $NdkArgs += @("-t", "x86_64") }
 $BuildArgs = @("build", "-p", "wedged-ffi", "--lib", "--locked")
+$BindgenArgs = @("run", "--locked", "-p", "wedged-ffi")
+$TrackLabel = "DirectDist"
+if ($StoreCompliant) {
+    $BuildArgs += "--no-default-features"
+    $BindgenArgs += "--no-default-features"
+    $TrackLabel = "StoreCompliant"
+}
+$BindgenArgs += @("--features", "cli", "--bin", "uniffi-bindgen", "--")
 if ($Configuration -eq "Release") {
     # UniFFI reads ELF .symtab before Android packaging strips the library.
     $BuildArgs += @("--release", "--config", "profile.release.strip=false")
@@ -46,15 +55,35 @@ try {
     $env:ANDROID_NDK_HOME = $Ndk.FullName
     # cargo-ndk's panic report otherwise dumps the process environment.
     $env:CARGO_NDK_NO_PANIC_HOOK = "1"
-    Write-Host "[Wedged] Building Android libraries ($Configuration, NDK $($Ndk.Name), API 37)..."
+    Write-Host "[Wedged] Building Android libraries ($Configuration, $TrackLabel, NDK $($Ndk.Name), API 37)..."
     & cargo ndk @NdkArgs @BuildArgs
     if ($LASTEXITCODE -ne 0) { throw "cargo ndk failed with exit code $LASTEXITCODE" }
 
     $Library = Join-Path $OutLibsDir "arm64-v8a/libwedged_ffi.so"
-    & cargo run --locked -p wedged-ffi --features cli --bin uniffi-bindgen -- `
+    & cargo @BindgenArgs `
         generate --library $Library --language kotlin --no-format --metadata-no-deps --out-dir $OutBindingsDir
     if ($LASTEXITCODE -ne 0) { throw "Kotlin binding generation failed with exit code $LASTEXITCODE" }
-    Write-Host "[Wedged] Android libraries in $OutLibsDir and Kotlin bindings in $OutBindingsDir."
+
+    if ($StoreCompliant) {
+        $GeneratedKotlin = Join-Path $OutBindingsDir "app/doubao/wedged/ffi/wedged_ffi.kt"
+        if (Test-Path -LiteralPath $GeneratedKotlin) {
+            $KotlinText = [IO.File]::ReadAllText($GeneratedKotlin)
+            if ($KotlinText -match 'install_extension_package|installExtensionPackage|Cr24') {
+                throw "STORE_COMPLIANT gate failed: prohibited extension installer symbols found in $GeneratedKotlin."
+            }
+        }
+        $Abis = @("arm64-v8a")
+        if ($IncludeX86_64) { $Abis += "x86_64" }
+        foreach ($Abi in $Abis) {
+            $SoPath = Join-Path $OutLibsDir "$Abi/libwedged_ffi.so"
+            $SoText = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes($SoPath))
+            if ($SoText -match 'install_extension_package|Cr24') {
+                throw "STORE_COMPLIANT gate failed: prohibited symbols/strings found in $SoPath."
+            }
+        }
+    }
+
+    Write-Host "[Wedged] ($TrackLabel) Android libraries in $OutLibsDir and Kotlin bindings in $OutBindingsDir."
 }
 finally {
     $env:ANDROID_NDK_HOME = $PreviousNdk

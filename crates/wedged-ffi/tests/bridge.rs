@@ -1,13 +1,12 @@
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use std::{
-    fs,
-    io::{Cursor, Write},
-    path::Path,
-};
+#[cfg(feature = "direct-dist")]
+use std::io::{Cursor, Write};
+use std::{fs, path::Path};
 use wedged_adblock::{AdblockCheckResult, AdblockEngine, CosmeticFilterResult};
 use wedged_core::*;
 use wedged_ffi::WedgedEngine;
+#[cfg(feature = "direct-dist")]
 use zip::{ZipWriter, write::SimpleFileOptions};
 
 fn decode<T: DeserializeOwned + Serialize>(bytes: Vec<u8>) -> T {
@@ -129,6 +128,7 @@ fn candidate() -> Vec<u8> {
     .into_bytes()
 }
 
+#[cfg(feature = "direct-dist")]
 fn synthetic_crx(file: &Path) {
     // CRX3 signed_header_data containing a synthetic 16-byte crx_id.
     let mut header = b"\x82\xf1\x04\x12\x0a\x10".to_vec();
@@ -286,19 +286,28 @@ fn installs_crx_local_origin_and_pwa_with_persistent_shortcut() {
     let root = tmp.path();
     let db = path(&root.join("profile.db"));
     let engine = WedgedEngine::open(db.clone(), None).unwrap();
-    let source = root.join("demo.crx");
-    synthetic_crx(&source);
-    let ext: InstalledExtensionInfo = decode(
+    #[cfg(feature = "direct-dist")]
+    let ext: InstalledExtensionInfo = {
+        let source = root.join("demo.crx");
+        synthetic_crx(&source);
+        let ext: InstalledExtensionInfo = decode(
+            engine
+                .install_extension_package(path(&source), path(&root.join("extensions")))
+                .unwrap(),
+        );
+        assert_eq!(ext.target_profile, "WinWebView2");
+        assert_eq!(ext.extension_id, "ap".repeat(16));
+        assert!(Path::new(&ext.unpacked_dir).join("manifest.json").exists());
         engine
-            .install_extension_package(path(&source), path(&root.join("extensions")))
-            .unwrap(),
-    );
-    assert_eq!(ext.target_profile, "WinWebView2");
-    assert_eq!(ext.extension_id, "ap".repeat(16));
-    assert!(Path::new(&ext.unpacked_dir).join("manifest.json").exists());
-    engine
-        .set_extension_enabled(ext.extension_id.clone(), false)
-        .unwrap();
+            .set_extension_enabled(ext.extension_id.clone(), false)
+            .unwrap();
+        ext
+    };
+    #[cfg(not(feature = "direct-dist"))]
+    {
+        assert!(engine.set_extension_enabled("missing-ext".into(), false).is_err());
+        assert!(engine.remove_extension("missing-ext".into()).is_err());
+    }
     let project: LocalProjectInfo = decode(
         engine
             .register_local_project(path(root), "site #1.html".into())
@@ -336,15 +345,19 @@ fn installs_crx_local_origin_and_pwa_with_persistent_shortcut() {
         decode::<Vec<PwaAppInfo>>(engine.list_pwa_apps().unwrap()),
         vm.pwa_apps
     );
-    assert!(!vm.extensions[0].enabled);
-    engine.remove_extension(ext.extension_id).unwrap();
-    assert!(
-        decode::<BrowserViewModel>(engine.get_view_model().unwrap())
-            .extensions
-            .is_empty()
-    );
+    #[cfg(feature = "direct-dist")]
+    {
+        assert!(!vm.extensions[0].enabled);
+        engine.remove_extension(ext.extension_id).unwrap();
+        assert!(
+            decode::<BrowserViewModel>(engine.get_view_model().unwrap())
+                .extensions
+                .is_empty()
+        );
+    }
 }
 
+#[cfg(feature = "direct-dist")]
 #[test]
 fn target_aware_install_registers_sanitized_packages() {
     let tmp = tempfile::tempdir().unwrap();
