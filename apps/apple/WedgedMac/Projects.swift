@@ -1,4 +1,5 @@
 import WebKit
+import WedgedCoreBridge
 import WedgedLocalServer
 
 struct LocalProject: Sendable {
@@ -113,6 +114,11 @@ extension Browser {
   func loadPendingProject() {
     guard let pendingProject, c.model != nil, let web = pool.current?.web else { return }
     self.pendingProject = nil
+    if let project, let token = pendingProject.url.pathComponents.dropFirst().first,
+      let root = URL(string: "/\(token)/", relativeTo: pendingProject.url)?.absoluteURL
+    {
+      pool.current?.projectOrigin = ProjectOrigin(root: root, id: project.server.projectID)
+    }
     if let file = pendingProject.file {
       MissingResource(browser: self, file: file, page: pendingProject.url).watch(
         web.configuration.userContentController)
@@ -163,8 +169,12 @@ extension Browser {
   }
   func openRegisteredProject(_ entryURL: String) {
     guard !profile.isPrivate, let url = URL(string: entryURL), url.scheme == "wedged-project",
-      let id = url.host, let identity = UserDefaults.standard.string(forKey: "project.identity." + id)
-    else { authorize(parentOf: nil); return }
+      let id = url.host,
+      let identity = UserDefaults.standard.string(forKey: "project.identity." + id)
+    else {
+      authorize(parentOf: nil)
+      return
+    }
     let entry = String(url.path(percentEncoded: false).dropFirst())
     loadProject(entry: entry, replace: false) { try LocalProject.reopen(identity: identity) }
   }
@@ -176,7 +186,8 @@ extension Browser {
       do {
         let local = try await Task.detached(operation: factory).value
         let record = try await store.registerLocalProjectWithIdentity(
-          folderIdentity: local.server.projectID, displayName: local.title, entryRelativePath: entry)
+          folderIdentity: local.server.projectID, displayName: local.title, entryRelativePath: entry
+        )
         if !profile.isPrivate {
           UserDefaults.standard.set(local.server.projectID, forKey: "project.identity." + record.id)
         }

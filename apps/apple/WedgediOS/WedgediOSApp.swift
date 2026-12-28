@@ -1,6 +1,6 @@
 import SwiftUI
 
-#if (DIRECT_DIST && STORE_COMPLIANT) || (!DIRECT_DIST && !STORE_COMPLIANT)
+#if (STORE_BUILD && !STORE_COMPLIANT) || (DIRECT_DIST && STORE_COMPLIANT) || (!DIRECT_DIST && !STORE_COMPLIANT)
     #error("Select exactly one distribution track")
 #endif
 

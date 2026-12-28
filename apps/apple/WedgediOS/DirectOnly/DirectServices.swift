@@ -7,32 +7,21 @@
     // [STORE-GATE: IOS-EXT] Only a Rust-validated Apple package may reach WebKit.
     @MainActor
     final class DirectServices {
-        var install: (@Sendable (Data) async throws -> InstalledExtensionInfo)?
         let delivery = ProfileDelivery()
     }
 
     extension BrowserController {
         func addInstallActions(to sheet: UIAlertController) {
             sheet.item("Import CRX or ZIP") { [weak self] in
-                guard let self, self.hasInstaller else { return }
+                guard let self, !self.isPrivate else { return }
                 self.pick(.package)
             }
             sheet.item("Install from HTTPS or Chrome Web Store") { [weak self] in
-                guard let self, self.hasInstaller else { return }
+                guard let self, !self.isPrivate else { return }
                 prompt("Install Extension", hint: "HTTPS URL or Chrome Web Store ID") { [weak self] value in
                     Task { await self?.download(value) }
                 }
             }
-        }
-
-        private var hasInstaller: Bool {
-            guard direct.install != nil else {
-                notice(
-                    "Installation unavailable",
-                    "This build lacks the Apple extension sanitizer. No files were downloaded.")
-                return false
-            }
-            return true
         }
 
         private func download(_ value: String) async {
@@ -60,8 +49,14 @@
         }
 
         func importPackage(_ data: Data) async throws {
-            guard let install = direct.install else { throw URLError(.unsupportedURL) }
-            let record = try await install(data)
+            guard !isPrivate, let root = pool.profile.database?.deletingLastPathComponent() else {
+                throw URLError(.unsupportedURL)
+            }
+            let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: file) }
+            try await Task.detached { try data.write(to: file, options: .atomic) }.value
+            let record = try await store.installExtensionPackageForTarget(
+                sourcePath: file.path, extensionsRootDir: root.appending(path: "Extensions").path)
             guard record.targetProfile == "AppleWKExt" else { throw CocoaError(.fileReadCorruptFile) }
             await send(.refresh)
         }
@@ -127,7 +122,8 @@
             server.newConnectionHandler = { [weak server] connection in
                 connection.start(queue: .global())
                 DispatchQueue.global().asyncAfter(deadline: .now() + 5) { connection.cancel() }
-                connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak server] data, _, _, _ in
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) {
+                    [weak server] data, _, _, _ in
                     guard let port = server?.port, let data, let request = String(data: data, encoding: .utf8),
                         request.hasPrefix("GET \(path) HTTP/1.1\r\n"),
                         request.lowercased().contains("\r\nhost: 127.0.0.1:\(port.rawValue)\r\n")

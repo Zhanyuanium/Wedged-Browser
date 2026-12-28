@@ -53,7 +53,24 @@ public final class ContentBlocker {
     private let profileID: String
     private var lists: [WKContentRuleList] = []
     private var attachments: [ObjectIdentifier: Attachment] = [:]
+    private var syncGeneration = UUID()
     private var pending: UUID?
+
+    public func sync(from browser: BrowserStore) async throws {
+        let generation = UUID()
+        syncGeneration = generation
+        pending = nil
+        let export = try await browser.exportSafariContentBlockerBatches()
+        guard generation == syncGeneration else { return }
+        if revision != export.revision {
+            try await replace(revision: export.revision, batches: export.batches)
+        }
+        guard generation == syncGeneration else { return }
+        allowlist = Set(export.allowlist.map { $0.lowercased() })
+        enabled = export.enabled
+        refresh()
+    }
+
     public private(set) var revision: String?
     public private(set) var enabled = true
     public private(set) var allowlist: Set<String> = []

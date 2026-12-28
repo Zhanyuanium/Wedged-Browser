@@ -102,6 +102,10 @@ private func scalar(_ path: String, _ query: String) throws -> String {
     #expect(sanitized["permissions"] as? [String] == ["tabs"])
     #expect((sanitized["background"] as? [String: Any])?["persistent"] as? Bool == false)
     #expect(!FileManager.default.fileExists(atPath: dir.appending(path: "_wedged_wv2_shim_bg.js").path))
+    try await store.send(.setExtensionEnabled(id: ext.extensionId, enabled: false))
+    #expect(store.model?.extensions.first?.enabled == false)
+    try await store.send(.removeExtension(ext.extensionId))
+    #expect(store.model?.extensions.isEmpty == true)
     #expect(await store.closeWithTimeoutMs())
 }
 
@@ -120,8 +124,10 @@ private func scalar(_ path: String, _ query: String) throws -> String {
         #expect((rules.last?["action"] as? [String: Any])?["type"] as? String == "ignore-previous-rules")
     }
     let blocker = ContentBlocker(profileID: "test", store: WKContentRuleListStore(url: folder))
-    try await blocker.replace(revision: export.revision, batches: export.batches)
-    #expect(blocker.revision == export.revision)
+    try await blocker.sync(from: store)
+    #expect(blocker.allowlist.contains("example.org"))
+    let standard = try await store.exportSafariContentBlockerBatches()
+    #expect(blocker.revision == standard.revision)
     try await store.send(.setAdblockEnabled(false))
     #expect(try await store.exportSafariContentBlockerBatches().batches.isEmpty)
     let manifest = try await store.parsePwaManifest(

@@ -1,6 +1,7 @@
 import AppIntents
 import UIKit
 import WebKit
+import WedgedCoreBridge
 
 /// Retain one launch request across a cold start. Only the foreground scene consumes it.
 @MainActor
@@ -79,7 +80,7 @@ extension BrowserController {
             }
         }
         guard url.isWebPage, url.scheme == "https", presentedViewController == nil else { return }
-        let browser = BrowserController()
+        let browser = BrowserController(store: BrowserStore(configuration: .init(dbPath: ":memory:")))
         browser.workspace = url
         browser.modalPresentationStyle = .fullScreen
         present(browser, animated: true)
@@ -93,6 +94,20 @@ extension BrowserController {
             }
         }
         if let page = active?.lastURL, page.scheme == "https" {
+            sheet.item("Save Web App") { [weak self] in
+                guard let self, let web = active?.web,
+                    let root = pool.profile.database?.deletingLastPathComponent()
+                else { return }
+                Task {
+                    do {
+                        let candidate = try await store.manifest(in: web)
+                        guard web === active?.web, web.url == page else { return }
+                        _ = try await store.preparePwaInstallForPlatform(
+                            candidate: candidate,
+                            iconsRootDir: root.appending(path: "Icons").path, platform: .ios)
+                    } catch { report(error) }
+                }
+            }
             sheet.item("Open in Workspace") { [weak self] in self?.route(page) }
             #if DIRECT_DIST
                 addProfileAction(to: sheet, page: page)

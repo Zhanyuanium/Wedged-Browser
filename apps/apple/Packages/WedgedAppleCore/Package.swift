@@ -14,7 +14,7 @@ let package = Package(
     targets: [
         .binaryTarget(name: "WedgedFFI_C", path: "Artifacts/WedgedFFI.xcframework"),
         .target(name: "WedgedFFI", dependencies: ["WedgedFFI_C"]),
-        .target(name: "WedgedCoreBridge", dependencies: ["WedgedFFI"]),
+        .target(name: "WedgedCoreBridge", dependencies: ["WedgedFFI"], resources: [.process("Resources")]),
         .target(name: "WedgedMotion"),
         .target(name: "WedgedDesignSystem", dependencies: ["WedgedMotion", "WedgedCoreBridge"]),
         .target(name: "WedgedLocalServer"),

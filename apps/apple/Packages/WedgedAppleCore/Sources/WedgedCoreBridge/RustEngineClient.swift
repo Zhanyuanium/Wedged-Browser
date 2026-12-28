@@ -15,6 +15,16 @@ final class RustEngineClient: WedgedEngineClient {
         engine = try WedgedEngine.open(dbPath: configuration.dbPath, deviceNodeId: configuration.deviceNodeId)
     }
 
+    func getSettings() throws -> [SettingDescriptor] {
+        try decoder.decode([SettingDescriptor].self, from: engine.getSettings())
+    }
+
+    func getTabContextMenu(tabId: String) throws -> [ContextMenuItem] {
+        try decoder.decode([ContextMenuItem].self, from: engine.getTabContextMenu(tabId: tabId))
+    }
+
+    func getSyncStatusJson() throws -> String { try engine.getSyncStatusJson() }
+
     func execute(_ command: BrowserCommand) throws -> BrowserViewModel {
         let data: Data
         switch command {

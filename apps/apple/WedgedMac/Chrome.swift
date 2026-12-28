@@ -6,7 +6,16 @@ import WedgedMotion
 @MainActor @Observable
 final class Chrome: AddressBarInteraction {
   weak var owner: Browser?
-  var model: BrowserViewModel?
+  var model: BrowserViewModel? {
+    didSet {
+      if oldValue?.activeSpaceId != model?.activeSpaceId {
+        regions = regions.filter { $0.key == "toolbar" || $0.key == "strip" }
+      }
+      if oldValue?.activeTabId != model?.activeTabId { activeRow = nil }
+    }
+  }
+  var activeRow: CGRect?
+  var settingsVisible = false
   var suggestions: [OmniBarSuggestion] = []
   var text = ""
   var focused = false
@@ -52,7 +61,7 @@ final class Chrome: AddressBarInteraction {
     case .wideDocked:
       return sidebar
         ? CGRect(x: 12, y: 50, width: sidebarWidth - 24, height: 40)
-        : CGRect(x: 12, y: 8, width: 40, height: 36)
+        : CGRect(x: 12, y: 8, width: 260, height: 40)
     case .wideFocused:
       let w = min(width, 680)
       return CGRect(x: bounds.midX - w / 2, y: 56, width: w, height: 48)
@@ -61,11 +70,15 @@ final class Chrome: AddressBarInteraction {
       return CGRect(x: bounds.midX - w / 2, y: bottom, width: w, height: 48)
     }
   }
-  var travel: Double { max(1, bar.midY - 98) }
+  var targetRow: CGRect {
+    let frame = activeRow ?? CGRect(x: 12, y: 44, width: panel.width - 24, height: 40)
+    return frame.offsetBy(dx: panel.minX, dy: 64)
+  }
+  var travel: Double { max(1, bar.midY - targetRow.midY) }
   var pose: CapsulePose {
     let resting = CapsulePose(frame: bar, radius: bar.height / 2, elevation: 5)
     let row = CapsulePose(
-      frame: CGRect(x: 24, y: 78, width: bounds.width - 48, height: 40),
+      frame: targetRow,
       radius: 12, elevation: 0)
     return resting.interpolated(to: row, progress: drawer.progress)
   }
@@ -84,8 +97,7 @@ final class Chrome: AddressBarInteraction {
   func pill(at point: CGPoint) -> Bool {
     guard !wide, !standalone, !focused else { return false }
     let scale = 1 - 0.15 * scroll.progress
-    let frame = pose.frame.insetBy(
-      dx: pose.frame.width * (1 - scale) / 2, dy: pose.frame.height * (1 - scale) / 2)
+    let frame = pose.scaled(by: scale).frame
     // A repeat may land on either of the two moving pills.
     for slot in -1...1 {
       if slot != 0 && (pager?.scope != .tabs || (slot < 0 ? pager?.previous : pager?.next) == nil) {
@@ -126,12 +138,15 @@ final class Chrome: AddressBarInteraction {
 private struct Region: ViewModifier {
   let chrome: Chrome
   let key: String
+  var space: String? = nil
   func body(content: Content) -> some View {
     content.onGeometryChange(for: CGRect.self) {
       $0.frame(in: .named("stage"))
     } action: { frame in
-      chrome.regions[key] = frame
-    }.onDisappear { chrome.regions[key] = nil }
+      if space == nil || chrome.model?.activeSpaceId == space { chrome.regions[key] = frame }
+    }.onDisappear {
+      if space == nil || chrome.model?.activeSpaceId == space { chrome.regions[key] = nil }
+    }
   }
 }
 
@@ -144,9 +159,10 @@ private struct SpacePage: View {
         Text(space.name).font(.headline).lineLimit(1)
         Spacer()
         Button("New Tab", systemImage: "plus") { c.handle(.newTab) }
-          .labelStyle(.iconOnly).modifier(Region(chrome: c, key: "plus" + space.id))
+          .labelStyle(.iconOnly).modifier(
+            Region(chrome: c, key: "plus" + space.id, space: space.id))
       }.padding(.horizontal, 6)
-      if !space.pinnedTabs.isEmpty {
+      if c.wide && !space.pinnedTabs.isEmpty {
         LazyVGrid(columns: [.init(.adaptive(minimum: 54), spacing: 6)], spacing: 6) {
           ForEach(space.pinnedTabs) { tab in
             Button {
@@ -154,34 +170,46 @@ private struct SpacePage: View {
             } label: {
               Text(String(tab.title.prefix(2))).frame(maxWidth: .infinity, minHeight: 38)
                 .background(.quaternary, in: .rect(cornerRadius: 10))
-            }.help(tab.title).contextMenu { actions(tab) }
+            }.help(tab.title).modifier(tabMenu(tab))
           }
-        }.modifier(Region(chrome: c, key: "pins" + space.id))
+        }.modifier(Region(chrome: c, key: "pins" + space.id, space: space.id))
       }
-      ScrollView {
-        LazyVStack(spacing: 3) {
-          ForEach(space.treeTabs) { tab in
-            if c.wide || !tab.isActive || space.id != c.model?.activeSpaceId {
-              HStack(spacing: 8) {
-                Button {
-                  select(tab)
-                } label: {
-                  HStack {
-                    Image(systemName: tab.isLoading ? "clock" : "globe")
-                    Text(tab.title).lineLimit(1)
-                    Spacer(minLength: 0)
-                  }.contentShape(Rectangle())
+      ScrollViewReader { reader in
+        ScrollView {
+          LazyVStack(spacing: 3) {
+            ForEach(c.wide ? space.treeTabs : space.tabs) { tab in
+              if !c.wide && tab.id == c.model?.activeTabId {
+                Color.clear.frame(height: 40)
+                  .onGeometryChange(for: CGRect.self) {
+                    $0.frame(in: .named("sidebar"))
+                  } action: { frame in
+                    if tab.id == c.model?.activeTabId { c.activeRow = frame }
+                  }
+              } else {
+                HStack(spacing: 8) {
+                  Button {
+                    select(tab)
+                  } label: {
+                    HStack {
+                      Image(
+                        systemName: tab.isPinned ? "pin.fill" : tab.isLoading ? "clock" : "globe")
+                      Text(tab.title).lineLimit(1)
+                      Spacer(minLength: 0)
+                    }.contentShape(Rectangle())
+                  }
+                  Button("Close Tab", systemImage: "xmark") { c.owner?.closeTab(tab.id) }
+                    .labelStyle(.iconOnly).foregroundStyle(.secondary)
                 }
-                Button("Close Tab", systemImage: "xmark") { c.owner?.closeTab(tab.id) }
-                  .labelStyle(.iconOnly).foregroundStyle(.secondary)
+                .padding(.leading, CGFloat(tab.depth) * 12 + 10).padding(.trailing, 10)
+                .frame(height: 36)
+                .background(.primary.opacity(tab.isActive ? 0.10 : 0), in: .rect(cornerRadius: 10))
+                .modifier(tabMenu(tab))
+                .modifier(Region(chrome: c, key: "row" + tab.id, space: space.id))
               }
-              .padding(.leading, CGFloat(tab.depth) * 12 + 10).padding(.trailing, 10)
-              .frame(height: 36)
-              .background(.primary.opacity(tab.isActive ? 0.10 : 0), in: .rect(cornerRadius: 10))
-              .contextMenu { actions(tab) }
-              .modifier(Region(chrome: c, key: "row" + tab.id))
             }
           }
+        }.onChange(of: c.model?.activeTabId, initial: true) { _, id in
+          if !c.wide, let id { reader.scrollTo(id, anchor: .center) }
         }
       }
     }.buttonStyle(.plain).padding(.horizontal, 12)
@@ -190,9 +218,10 @@ private struct SpacePage: View {
     c.owner?.send(.activateTab(tab.id))
     c.owner?.dismissDrawer()
   }
-  @ViewBuilder private func actions(_ tab: TabNodeSnapshot) -> some View {
-    Button(tab.isPinned ? "Unpin" : "Pin") { c.owner?.send(.togglePinTab(tab.id)) }
-    Button("Close Tab") { c.owner?.closeTab(tab.id) }
+  private func tabMenu(_ tab: TabNodeSnapshot) -> TabMenu {
+    TabMenu(
+      tab, store: c.owner?.store, perform: { c.owner?.perform($0) }, report: { c.owner?.report($0) }
+    )
   }
 }
 
@@ -204,15 +233,17 @@ private struct Sidebar: View {
       if c.wide {
         HStack(spacing: 16) {
           Button("Toggle Sidebar", systemImage: "sidebar.left") { c.owner?.toggleSidebar() }
-          Button("Back", systemImage: "chevron.left") { c.owner?.pool.current?.web.goBack() }
-          Button("Forward", systemImage: "chevron.right") { c.owner?.pool.current?.web.goForward() }
+          Button("Back", systemImage: "chevron.left") {
+            if let page = c.owner?.pool.current { page.history.move(-1, in: page.web) }
+          }
+          Button("Forward", systemImage: "chevron.right") {
+            if let page = c.owner?.pool.current { page.history.move(1, in: page.web) }
+          }
           Button("Reload", systemImage: "arrow.clockwise") { c.owner?.pool.current?.web.reload() }
         }.labelStyle(.iconOnly).buttonStyle(.plain).frame(height: 32)
           .modifier(Region(chrome: c, key: "toolbar"))
           .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 20).padding(.top, 10)
           .padding(.bottom, 48)
-      } else {
-        Color.clear.frame(height: 54)
       }
       ZStack {
         ForEach([-1, 0, 1], id: \.self) { slot in
@@ -248,6 +279,7 @@ private struct Sidebar: View {
           .regular, in: .rect(cornerRadius: 24))
       }
     }
+    .coordinateSpace(name: "sidebar")
     .opacity(c.wide ? 1 : c.drawer.progress)
     .position(x: c.panel.midX, y: c.panel.midY)
   }
@@ -281,11 +313,6 @@ struct ChromeOverlay: View {
           pose: c.drawer.progress > 0 && !c.wide ? c.pose : nil, interaction: c
         )
         .offset(x: c.offset)
-        .opacity(c.wide && !c.sidebar && !c.focused ? 0 : 1)
-        if c.wide && !c.sidebar && !c.focused {
-          Button("Address", systemImage: "magnifyingglass") { c.handle(.focus) }
-            .labelStyle(.iconOnly).buttonStyle(.glass).position(x: c.bar.midX, y: c.bar.midY)
-        }
       }
       if let session = c.pane {
         InspectorPane(session: session) { c.owner?.closeInspector() }
@@ -319,22 +346,19 @@ struct ChromeOverlay: View {
           .transition(.move(edge: .top).combined(with: .opacity))
       }
     }.frame(width: c.bounds.width, height: c.bounds.height).coordinateSpace(name: "stage")
+      .sheet(isPresented: Bindable(c).settingsVisible) {
+        if let browser = c.owner {
+          BrowserSettings(store: browser.store) { browser.send($0) }.frame(width: 480, height: 560)
+        }
+      }
   }
 
   @ViewBuilder private func neighbor(_ id: String?, slot: Int) -> some View {
     if let tab = c.model?.selectedSpace?.tabs.first(where: { $0.id == id }) {
-      GlassChrome(radius: c.bar.height / 2) {
-        HStack(spacing: 0) {
-          Image(systemName: "shield").frame(width: 32)
-          Text(URL.web(tab.url)?.host ?? tab.title).lineLimit(1).frame(
-            maxWidth: .infinity, alignment: .leading)
-          Image(systemName: "square.on.square").frame(width: 32)
-          Image(systemName: "plus").frame(width: 32)
-          Image(systemName: "ellipsis").frame(width: 32)
-        }
-        .padding(.horizontal, 12).frame(width: c.bar.width, height: c.bar.height)
-      }
-      .position(x: c.bar.midX + c.offset + Double(slot) * c.tabGeometry.stride, y: c.bar.midY)
+      NeighborCapsule(text: URL.web(tab.url)?.host ?? tab.title, progress: c.scroll.progress)
+        .frame(width: c.bar.width, height: c.bar.height)
+        .scaleEffect(1 - 0.15 * c.scroll.progress)
+        .position(x: c.bar.midX + c.offset + Double(slot) * c.tabGeometry.stride, y: c.bar.midY)
     }
   }
 }

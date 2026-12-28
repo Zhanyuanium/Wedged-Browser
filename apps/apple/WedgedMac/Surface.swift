@@ -1,28 +1,9 @@
-import WebKit
 import ImageIO
 import UniformTypeIdentifiers
+import WebKit
 import WedgedContentBlocking
 import WedgedCoreBridge
 import WedgedMotion
-
-enum Profile: Hashable {
-  case primary
-  case persistent(UUID)
-  case ephemeral(UUID)
-  @MainActor var dataStore: WKWebsiteDataStore {
-    switch self {
-    case .primary: .default()
-    case .persistent(let id): WKWebsiteDataStore(forIdentifier: id)
-    case .ephemeral: .nonPersistent()
-    }
-  }
-  var isPrivate: Bool { if case .ephemeral = self { true } else { false } }
-}
-
-struct SurfaceKey: Hashable {
-  let profile: Profile
-  let tab: String
-}
 
 struct Checkpoint {
   let image: NSImage
@@ -52,6 +33,7 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
   let cover = Preview()
   private let welcome = NSTextField(labelWithString: "Wedged\n⌘L to search or enter an address")
   private var loaded = false
+  private var deferredPublication = false
   var image: NSImage?
   var scroll = ScrollFollower()
   var onScroll: (() -> Void)?
@@ -67,12 +49,21 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
   private var request = UUID()
   private var live = true
   private var restoreURL: URL?
-  private var fallbackY = 0.0
-  private var observedExtent = 0.0
+  let history = PageHistory()
+  let signals = PageSignals()
+  var projectOrigin: ProjectOrigin?
+  private var fallbackOffset = CGPoint.zero
+  private(set) var dirty = false
+  private var revision = 0
+  private var tracking: Bool { (superview as? SurfacePool)?.tracking == true }
+  private func logicalURL(_ url: URL) -> URL? {
+    guard let projectOrigin else { return url }
+    return projectOrigin.logicalURL(url)
+  }
 
   init(
     key: SurfaceKey, store: BrowserStore, blocker: ContentBlocker,
-    dataStore: WKWebsiteDataStore, extensions: Extensions
+    dataStore: WKWebsiteDataStore, extensions: WebExtensions
   ) {
     self.key = key
     self.store = store
@@ -81,12 +72,22 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
     let config = WKWebViewConfiguration()
     config.websiteDataStore = dataStore
     config.webExtensionController = extensions.controller
+    signals.install(config.userContentController)
     notifications.install(config.userContentController)
     #if DIRECT_DIST
       NativeInspector.enable(config.preferences)
     #endif
     web = WKWebView(frame: .zero, configuration: config)
     super.init(frame: .zero)
+    configureNotifications()
+    signals.changed = { [weak self] in self?.publish() }
+    signals.scrolled = { [weak self] offset, extent in
+      guard let self, clip == nil else { return }
+      fallbackOffset = offset
+      scroll.observe(scrollY: offset.y, maxScrollY: extent)
+      onScroll?()
+      refreshImage()
+    }
     web.isInspectable = true
     web.navigationDelegate = self
     web.uiDelegate = self
@@ -120,13 +121,16 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
         let saved = try? await store.checkpoint(for: token, url: tab.url)
         guard let self, live, token == self.token, !web.isLoading, web.url == nil else { return }
         guard let saved, let image = NSImage(data: saved.snapshot), image.isValid else {
-          web.load(URLRequest(url: url))
+          restoreHistory(url)
           return
         }
         cover.image = image
         cover.isHidden = false
         restoreURL = url
         web.interactionState = saved.state
+        if let item = web.backForwardList.currentItem, item.url == url, !web.isLoading {
+          web.go(to: item)
+        }
         Task { [weak self] in
           try? await Task.sleep(for: .seconds(2))
           guard let self, live, restoreURL == url, !web.isLoading else { return }
@@ -148,10 +152,19 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
     }
   }
 
+  private func restoreHistory(_ url: URL) {
+    Task { [weak self, store, token] in
+      let saved = try? await store.history(for: token)
+      guard let self, live, token == self.token, !web.isLoading else { return }
+      history.restore(saved, matching: url)
+      web.load(URLRequest(url: url))
+    }
+  }
+
   private func retryRestore() {
     if let restoreURL {
       self.restoreURL = nil
-      web.load(URLRequest(url: restoreURL))
+      restoreHistory(restoreURL)
     }
   }
 
@@ -159,13 +172,16 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
     -> WKNavigationActionPolicy
   {
     guard live, let url = action.request.url, !url.isFileURL else { return .cancel }
-    guard action.targetFrame?.isMainFrame == true, let host = url.host else { return .allow }
-    guard !host.hasSuffix(".local.wedged.invalid") else { return .cancel }
+    guard action.targetFrame?.isMainFrame == true else { return .allow }
+    guard url.isWebPage, let host = url.host, logicalURL(url) != nil else {
+      return url.scheme == "about" ? .allow : .cancel
+    }
     let generation = UUID()
     request = generation
     do {
       let filters =
-        host == "127.0.0.1" ? nil : try await store.cosmeticFilters(pageURL: url.absoluteString)
+        projectOrigin?.owns(url) == true
+        ? nil : try await store.cosmeticFilters(pageURL: url.absoluteString)
       guard request == generation, live else { return .cancel }
       try blocker.attach(web.configuration.userContentController, host: host, filters: filters) {
         [weak web] in
@@ -195,19 +211,22 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
     welcome.isHidden = true
     web.isHidden = false
     scroll = ScrollFollower()
-    fallbackY = 0
-    observedExtent = 0
+    fallbackOffset = .zero
+    history.didCommit(web)
+    signals.reset()
+    dirty = true
     scroll.observe(scrollY: 0, maxScrollY: 0)
     bindScrollView()
     publish()
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
-    if restoreURL != nil, URL.web(web.url?.absoluteString) == nil {
+    if let restoreURL, web.url != restoreURL {
       retryRestore()
       return
     }
     restoreURL = nil
+    history.didFinish(web)
     loaded = true
     cover.isHidden = true
     cover.image = nil
@@ -233,17 +252,31 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
     if live { webView.reload() }
   }
 
+  func flushPublication() {
+    if deferredPublication { publish() }
+  }
+
   private func publish() {
-    guard live, let url = URL.web(web.url?.absoluteString), url.host != "127.0.0.1" else { return }
+    deferredPublication = tracking
+    guard !deferredPublication else { return }
+    guard live, let actual = URL.web(web.url?.absoluteString), let url = logicalURL(actual) else {
+      return
+    }
     let value = Navigation(
       url: url.absoluteString, title: web.title ?? url.host ?? url.absoluteString,
-      isLoading: web.isLoading, canGoBack: web.canGoBack, canGoForward: web.canGoForward)
+      isLoading: web.isLoading, canGoBack: history.canMove(-1, in: web),
+      canGoForward: history.canMove(1, in: web), isAudible: signals.isAudible)
     Task { [weak self, store, token] in
+      guard let self, live, token == self.token else { return }
+      if tracking {
+        deferredPublication = true
+        return
+      }
       do {
         try await store.updateTabNavigation(token, value)
-        guard let self, live, self.token == token else { return }
+        guard live, self.token == token else { return }
         onChange?()
-      } catch { self?.report?(error) }
+      } catch { report?(error) }
     }
   }
 
@@ -274,23 +307,15 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
     refreshImage()
   }
 
-  // Some WebKit surfaces have no AppKit clip view. Never integrate both signals.
-  func wheel(_ event: NSEvent) {
-    if event.phase.contains(.began) { bindScrollView() }
-    guard clip == nil else { return }
-    fallbackY = max(
-      0, fallbackY - event.scrollingDeltaY * (event.hasPreciseScrollingDeltas ? 1 : 12))
-    observedExtent = max(observedExtent, fallbackY)
-    scroll.observe(scrollY: fallbackY, maxScrollY: observedExtent)
-    onScroll?()
-    refreshImage()
-  }
+  func pauseCapture() { capture?.cancel() }
 
-  func refreshImage(immediate: Bool = false) {
+  func refreshImage() {
+    dirty = true
+    revision &+= 1
     capture?.cancel()
-    guard loaded, !web.isLoading else { return }
+    guard loaded, !tracking, !web.isLoading else { return }
     capture = Task { [weak self, token] in
-      if !immediate { try? await Task.sleep(for: .milliseconds(180)) }
+      do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
       guard let self, live, loaded, !web.isLoading, !Task.isCancelled, !bounds.isEmpty,
         token == self.token,
         let image = try? await web.takeSnapshot(configuration: nil),
@@ -302,39 +327,50 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
   }
 
   func checkpoint(image: NSImage? = nil) async throws -> Checkpoint? {
-    let list = web.backForwardList
-    guard let item = list.currentItem, let url = URL.web(web.url?.absoluteString), item.url == url,
-      !web.isLoading, !bounds.isEmpty
+    let point = clip?.bounds.origin ?? fallbackOffset
+    guard !tracking, live, !Task.isCancelled, let url = web.url, !bounds.isEmpty,
+      let snapshotHistory = history.snapshot(in: web, offset: point),
+      snapshotHistory.entries.allSatisfy({ entry in
+        guard let actual = URL.web(entry.url) else { return false }
+        return logicalURL(actual) == actual
+      })
     else { return nil }
-    let items = list.backList + [item] + list.forwardList
-    guard items.allSatisfy({ URL.web($0.url.absoluteString) != nil && $0.url.host != "127.0.0.1" })
-    else { return nil }
-    let history = NavigationHistorySnapshot(
-      currentIndex: Int32(list.backList.count),
-      entries: items.map { .init(url: $0.url.absoluteString, title: $0.title ?? "") },
-      scrollX: Double(clip?.bounds.minX ?? 0),
-      scrollY: clip.map { Double($0.bounds.minY) } ?? fallbackY)
     let start = token
-    let snapshot: NSImage
-    if let image { snapshot = image } else { snapshot = try await web.takeSnapshot(configuration: nil) }
-    guard live, token == start, web.url == url, snapshot.isValid,
-      let state = web.interactionState as? Data, !state.isEmpty,
-      let cgImage = snapshot.cgImage(forProposedRect: nil, context: nil, hints: nil),
-      let pixels = await Self.encodePreview(cgImage), live, token == start, !Task.isCancelled
+    let version = revision
+    guard try await store.saveHistory(snapshotHistory, for: start), live, !tracking,
+      token == start, !Task.isCancelled, revision == version
     else { return nil }
-    // Only explicit eviction saves syncable history. Frequent image refreshes are device-local.
-    if image == nil {
-      guard try await store.saveHistory(history, for: start), token == start, live else { return nil }
+    let snapshot: NSImage
+    if let image {
+      snapshot = image
+    } else {
+      snapshot = try await web.takeSnapshot(configuration: nil)
     }
-    let data = WebKitCheckpoint(url: url.absoluteString, state: state, snapshot: pixels)
-    guard try await store.saveCheckpoint(data, for: start), token == start, live else { return nil }
+    func valid() -> Bool {
+      live && !tracking && !Task.isCancelled && token == start && revision == version && web.url == url
+    }
+    guard valid(), snapshot.isValid else { return nil }
+    if !history.portable, let state = web.interactionState as? Data, !state.isEmpty {
+      guard let cgImage = snapshot.cgImage(forProposedRect: nil, context: nil, hints: nil),
+        let pixels = await Self.encodePreview(cgImage), valid()
+      else { return nil }
+      let data = WebKitCheckpoint(url: url.absoluteString, state: state, snapshot: pixels)
+      guard try await store.saveCheckpoint(data, for: start) else { return nil }
+    } else {
+      // A partial native list must never shadow the complete portable history.
+      try await store.deleteTabNativeState(tabId: key.tab, kind: .interaction)
+    }
+    guard valid() else { return nil }
+    dirty = false
     return Checkpoint(image: snapshot, url: url)
   }
 
   @concurrent private static func encodePreview(_ image: CGImage) async -> Data? {
     let buffer = NSMutableData()
-    guard let destination = CGImageDestinationCreateWithData(
-      buffer, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+    guard
+      let destination = CGImageDestinationCreateWithData(
+        buffer, UTType.jpeg.identifier as CFString, 1, nil)
+    else { return nil }
     let options = [kCGImageDestinationLossyCompressionQuality: 0.82] as CFDictionary
     CGImageDestinationAddImage(destination, image, options)
     guard CGImageDestinationFinalize(destination) else { return nil }
@@ -351,6 +387,8 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
     notifications.invalidate(closing: true)
     let content = web.configuration.userContentController
     blocker.detach(content)
+    signals.detach(content)
+    content.removeAllScriptMessageHandlers(from: .world(name: "WedgedProject"))
     content.removeAllScriptMessageHandlers()
     content.removeAllUserScripts()
     web.stopLoading()

@@ -81,7 +81,7 @@ extension BrowserController: UIDocumentPickerDelegate {
         let types: [UTType]
         switch purpose {
         case .folder: types = [.folder]
-        case .rules: types = [.json]
+        case .rules: types = [.plainText, .init(filenameExtension: "adblock") ?? .text]
         #if DIRECT_DIST
             case .package: types = [.data]
         #endif
@@ -104,10 +104,11 @@ extension BrowserController: UIDocumentPickerDelegate {
                     banner.isHidden = true
                 case .rules:
                     let data = try await Self.read(url)
-                    guard let json = String(data: data, encoding: .utf8) else {
+                    guard let rules = String(data: data, encoding: .utf8) else {
                         throw CocoaError(.fileReadCorruptFile)
                     }
-                    try await pool.blocker.replace(revision: UUID().uuidString, batches: [json])
+                    try await store.importCustomFilterList(name: url.lastPathComponent, rawRules: rules)
+                    try await pool.blocker.sync(from: store)
                     active?.web.reload()
                 #if DIRECT_DIST
                     case .package: try await importPackage(Self.read(url))

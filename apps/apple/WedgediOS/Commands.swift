@@ -10,13 +10,24 @@ extension BrowserController: AddressBarInteraction {
     func send(_ command: BrowserCommand) async {
         do {
             try await store.send(command)
+            switch command {
+            case .refresh, .setAdblockEnabled, .toggleSiteAllowlist, .updateSetting:
+                try await store.getSettings()
+                if !store.sidebarCollapsible { sidebar = true }
+                do { try await pool.blocker.sync(from: store) } catch { report(error) }
+            default: break
+            }
             if store.model?.activeTabId == nil {
                 try await store.send(
                     .openTab(
-                        url: "wedged://start", spaceId: store.model?.activeSpaceId,
+                        url: "about:blank", spaceId: store.model?.activeSpaceId,
                         parentTabId: nil, activate: true, pinned: false))
             }
             guard let model = store.model, !busy else { return }
+            if pool.active?.tab != model.activeTabId {
+                chrome.activeRow = nil
+                closeInspector()
+            }
             pool.reconcile(model)
             for page in pool.live.values { page.flushPublication() }
             if let id = model.activeTabId {
@@ -26,7 +37,6 @@ extension BrowserController: AddressBarInteraction {
             bindSpaces()
             refreshChrome()
             positionChrome()
-            pool.trim(pressure: false)
         } catch { report(error) }
     }
 
@@ -52,8 +62,9 @@ extension BrowserController: AddressBarInteraction {
             editingAddress = true
             query(value)
         case .submit(let value):
-            // Return can arrive before SwiftUI redraws the last keystroke.
-            guard let url = Self.resolve(editingAddress ? draft : value) else { return }
+            guard let url = URL.address(value, search: store.searchTemplate) else {
+                return
+            }
             handle(.dismiss)
             active?.web.load(URLRequest(url: url))
         case .choose(let choice):
@@ -78,27 +89,13 @@ extension BrowserController: AddressBarInteraction {
         }
     }
 
-    static func resolve(_ raw: String) -> URL? {
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return nil }
-        if let url = URL(string: text), url.isWebPage { return url }
-        if !text.contains(where: \.isWhitespace), text.contains(".") || text.hasPrefix("localhost"),
-            let url = URL(string: "https://" + text), url.isWebPage
-        {
-            return url
-        }
-        var components = URLComponents(string: "https://duckduckgo.com/")
-        components?.queryItems = [.init(name: "q", value: text)]
-        return components?.url
-    }
-
     func newTab(_ url: URL? = nil, parent: String? = nil) {
         if let url, !allows(url) { return }
         if !wide && drawer.open { togglePanel() }
         Task {
             await send(
                 .openTab(
-                    url: url?.absoluteString ?? "wedged://start", spaceId: store.model?.activeSpaceId,
+                    url: url?.absoluteString ?? "about:blank", spaceId: store.model?.activeSpaceId,
                     parentTabId: parent, activate: true, pinned: false))
             if url == nil { handle(.focus) }
         }
@@ -115,14 +112,34 @@ extension BrowserController: AddressBarInteraction {
         }
     }
 
+    func perform(_ action: TabAction) {
+        switch action {
+        case .command(let command): self.command(command)
+        case .close(let id): command(.closeTab(id))
+        case .suspend(let id): Task { await pool.suspend(id) }
+        case .inspect(let id):
+            dismissChrome()
+            Task {
+                await send(.activateTab(id))
+                if active?.key.tab == id { inspect() }
+            }
+        }
+    }
+
     func menu() {
         let sheet = actions(isPrivate ? "Private Browsing" : "Wedged")
-        if let web = active?.web {
-            if web.canGoBack { sheet.item("Back") { web.goBack() } }
-            if web.canGoForward { sheet.item("Forward") { web.goForward() } }
+        if let page = active {
+            let web = page.web
+            if page.history.canMove(-1, in: web) { sheet.item("Back") { page.history.move(-1, in: web) } }
+            if page.history.canMove(1, in: web) { sheet.item("Forward") { page.history.move(1, in: web) } }
             sheet.item(web.isLoading ? "Stop" : "Reload") {
                 if web.isLoading { web.stopLoading() } else { web.reload() }
             }
+        }
+        sheet.item("Settings") { [weak self] in
+            guard let self else { return }
+            let settings = BrowserSettings(store: store) { [weak self] in self?.command($0) }
+            present(UIHostingController(rootView: settings), animated: true)
         }
         sheet.item("Inspect Page") { [weak self] in self?.inspect() }
         if isPrivate || project != nil {
@@ -151,13 +168,11 @@ extension BrowserController: AddressBarInteraction {
         let sheet = actions(blocker.revision == nil ? "Content Blocking · No lists loaded" : "Content Blocking")
         sheet.item(blocker.enabled ? "Disable Blocking" : "Enable Blocking") { [weak self] in
             let enabled = !blocker.enabled
-            blocker.setEnabled(enabled)
             self?.command(.setAdblockEnabled(enabled))
         }
         if let host = active?.lastURL?.host?.lowercased() {
             let allow = !blocker.allowlist.contains(host)
             sheet.item(allow ? "Allow \(host)" : "Block on \(host)") { [weak self] in
-                blocker.setAllowlisted(allow, host: host)
                 self?.command(.toggleSiteAllowlist(host: host))
             }
         }

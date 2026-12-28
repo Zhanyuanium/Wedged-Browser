@@ -24,12 +24,11 @@ final class BrowserController: UIViewController {
     private let focusTarget = UIButton()
     private var previousWidthClass: Bool?
     let panels = UIView()
-    let trigger = UIButton(type: .system)
     let dismissOverlay = UIButton()
     let banner = UIButton(type: .system)
     let driver = FrameDriver()
     let link: CADisplayLink
-    let neighbors = [-1, 1].map { _ in UIHostingController(rootView: Neighbor(text: "")) }
+    let neighbors = [-1, 1].map { _ in UIHostingController(rootView: NeighborCapsule(text: "", progress: 0)) }
     var spaceViews: [UIHostingController<SpacePanel>] = []
     var tabPager: Pager?
     var spacePager: Pager?
@@ -66,18 +65,23 @@ final class BrowserController: UIViewController {
         return CGRect(x: safe.midX - width / 2, y: safe.maxY - 66, width: max(1, width), height: 54)
     }
     var rowFrame: CGRect {
-        CGRect(x: panelFrame.minX + 12, y: panelFrame.minY + 58, width: panelFrame.width - 24, height: 48)
+        if !wide, let row = chrome.activeRow {
+            return row.offsetBy(dx: panelFrame.minX, dy: panelFrame.minY)
+        }
+        if wide && !sidebar { return CGRect(x: safe.minX + 16, y: safe.minY + 8, width: 268, height: 48) }
+        return CGRect(x: panelFrame.minX + 12, y: panelFrame.minY + 58, width: panelFrame.width - 24, height: 48)
     }
     var travel: CGFloat { max(1, barFrame.midY - rowFrame.midY) }
 
-    init(profile: Profile = .standard, store: BrowserStore = BrowserStore(factory: { try SessionFixture() })) {
+    init(profile: Profile = .primary, store supplied: BrowserStore? = nil) {
+        let store = supplied ?? BrowserStore(configuration: .init(dbPath: profile.database?.path ?? ":memory:"))
         self.store = store
         pool = SurfacePool(profile: profile, store: store)
         link = CADisplayLink(target: driver, selector: #selector(FrameDriver.step))
         super.init(nibName: nil, bundle: nil)
         driver.owner = self
         pool.host = self
-        pool.extensions.owner = self
+        configureExtensions()
         chrome.owner = self
     }
 
@@ -105,11 +109,6 @@ final class BrowserController: UIViewController {
             neighbor.view.isHidden = true
             neighbor.view.isUserInteractionEnabled = false
         }
-        trigger.configuration = .glass()
-        trigger.setImage(UIImage(systemName: "sidebar.left"), for: .normal)
-        trigger.accessibilityLabel = "Show sidebar"
-        trigger.addAction(UIAction { [weak self] _ in self?.togglePanel() }, for: .touchUpInside)
-        view.addSubview(trigger)
         banner.configuration = .prominentGlass()
         banner.isHidden = true
         banner.addAction(
@@ -135,7 +134,8 @@ final class BrowserController: UIViewController {
         center.addObserver(
             self, selector: #selector(background), name: UIApplication.didEnterBackgroundNotification, object: nil)
         center.addObserver(
-            self, selector: #selector(foreground), name: UIApplication.willEnterForegroundNotification, object: nil)
+            self, selector: #selector(foreground), name: UIApplication.willEnterForegroundNotification, object: nil
+        )
     }
 
     func mount<Content: View>(_ child: UIHostingController<Content>, in parent: UIView) {
@@ -173,7 +173,6 @@ final class BrowserController: UIViewController {
         dismissOverlay.frame = view.bounds
         bar.bounds = view.bounds
         bar.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
-        trigger.frame = CGRect(x: safe.minX + 24, y: safe.minY + 8, width: 48, height: 44)
         banner.frame = CGRect(x: safe.minX + 28, y: safe.minY + 8, width: safe.width - 56, height: 50)
         positionChrome()
         positionPages()
@@ -184,8 +183,7 @@ final class BrowserController: UIViewController {
         guard safe.width > 80, safe.height > 120 else { return }
         let focused = editingAddress
         let hidden = workspace != nil
-        bar.isHidden = hidden || (wide && !sidebar && !focused)
-        trigger.isHidden = hidden || !wide || sidebar || focused
+        bar.isHidden = hidden
         panels.isHidden = hidden || !exposed
         dismissOverlay.isHidden = hidden || !(focused || (!wide && exposed))
         panels.frame = panelFrame
@@ -234,13 +232,13 @@ final class BrowserController: UIViewController {
                 width: rect.width, height: chrome.panelHeight)
             if panel.contains(point) { return true }
         }
+        guard chrome.state == .narrowCapsule else { return rect.contains(point) }
         return pill(at: rect).acceptsStart(point, in: safe, viewport: view.bounds)
     }
 
     func pill(at rect: CGRect) -> CapsulePose {
-        let shrink = chrome.state == .narrowCapsule ? 0.075 * chrome.follower.progress : 0
-        let bounds = rect.insetBy(dx: rect.width * shrink, dy: rect.height * shrink)
-        return .init(frame: bounds, radius: chrome.pose?.radius ?? bounds.height / 2, elevation: 0)
+        let pose = CapsulePose(frame: rect, radius: chrome.pose?.radius ?? rect.height / 2, elevation: 0)
+        return pose.scaled(by: chrome.state == .narrowCapsule ? 1 - 0.15 * chrome.follower.progress : 1)
     }
 
     @objc private func focusAddress() { handle(.focus) }
@@ -287,7 +285,7 @@ final class BrowserController: UIViewController {
 
     override func didReceiveMemoryWarning() {
         super.didReceiveMemoryWarning()
-        pool.trim(pressure: true)
+        pool.trimForPressure()
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -296,6 +294,7 @@ final class BrowserController: UIViewController {
     }
 
     func close() {
+        closeInspector()
         link.invalidate()
         project?.suspend(nil)
         pool.close()

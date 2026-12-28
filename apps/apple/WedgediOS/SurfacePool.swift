@@ -19,18 +19,25 @@ final class SurfacePool: UIView {
     let dataStore: WKWebsiteDataStore
     let blocker: ContentBlocker
     let profile: Profile
-    let extensions: Extensions
-    private(set) var active: SurfaceID?
-    private(set) var live: [SurfaceID: Surface] = [:]
-    private var checkpoints: [SurfaceID: Checkpoint] = [:]
-    private var recent: [SurfaceID] = []
-    private var previewIDs: [String] = []
-    private var reboundSurface: Surface?
+    let extensions: WebExtensions
+    private(set) var active: SurfaceKey?
+    private(set) var live: [SurfaceKey: Surface] = [:]
+    private var checkpoints: [SurfaceKey: Checkpoint] = [:]
+    private var recent: [SurfaceKey] = []
+    private var policy: Task<Void, Never>?
+    private var pressureTask: Task<Void, Never>?
+    private var transitioning = Set<SurfaceKey>()
+    private var needsTrim = false
+    private var closed = false
+    private var slots: [String?] = []
+    private let motion: MotionFence
     private let previews = [Preview(), Preview(), Preview()]
     private var backgroundTasks: [Task<Void, Never>] = []
     private var deadline: ContinuousClock.Instant?
     private var budget: Task<Void, Never>?
-    var tracking = false
+    var tracking = false {
+        didSet { motion.setTracking(tracking, owner: self) }
+    }
     var keyboardAnimating = false {
         didSet { if !keyboardAnimating { live.values.forEach { $0.setNeedsLayout() } } }
     }
@@ -39,10 +46,17 @@ final class SurfacePool: UIView {
     init(profile: Profile, store: BrowserStore) {
         self.profile = profile
         self.store = store
-        dataStore = profile.dataStore()
+        motion = store.motion
+        dataStore = profile.dataStore
         blocker = ContentBlocker(profileID: String(describing: profile))
-        extensions = Extensions(profile: profile)
+        extensions = WebExtensions(profile: profile, dataStore: dataStore)
         super.init(frame: .zero)
+        policy = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(15)) } catch { return }
+                await self?.policyTick()
+            }
+        }
         clipsToBounds = true
         backgroundColor = .secondarySystemBackground
         for preview in previews {
@@ -65,7 +79,7 @@ final class SurfacePool: UIView {
         }
     }
 
-    func key(_ id: String) -> SurfaceID { .init(profile: profile, tab: id) }
+    func key(_ id: String) -> SurfaceKey { .init(profile: profile, tab: id) }
 
     func reconcile(_ model: BrowserViewModel) {
         let ids = Set(model.tabs.map { key($0.id) })
@@ -73,8 +87,10 @@ final class SurfacePool: UIView {
         checkpoints = checkpoints.filter { ids.contains($0.key) }
         recent.removeAll { !ids.contains($0) }
         if let id = model.activeTabId { select(id, in: model) }
-        extensions.sync(tabs: model.tabs, selected: model.activeTabId, pool: self)
-        extensions.reconcile(model.extensions)
+        extensions.update(tabs: model.tabs, active: model.activeTabId) { live[key($0)]?.web }
+        #if DIRECT_DIST
+            extensions.reconcile(model.extensions) { [weak self] in self?.host?.report($0) }
+        #endif
     }
 
     func select(_ id: String, in model: BrowserViewModel) {
@@ -113,39 +129,37 @@ final class SurfacePool: UIView {
 
     /// Rebind existing surfaces only. A cold neighbor stays a preview until settlement.
     func translate(_ pager: Pager, geometry: PageGeometry) {
-        let ids = [pager.previous, pager.current, pager.next]
-        let rebound = ids.map { $0 ?? "" }
-        if rebound != previewIDs {
-            previewIDs = rebound
-            // Re-grabs move the locally rebound live surface too. Keep the
-            // original visible and mounted until the entire sequence ends.
-            if reboundSurface !== current { reboundSurface?.isHidden = true }
-            reboundSurface = live[key(pager.current)]
-            reboundSurface?.isHidden = false
+        if slots.isEmpty || slots[1] != pager.current {
+            let ids = pager.slots
+            for case let id? in slots where !ids.contains(id) { live[key(id)]?.isHidden = true }
+            slots = ids
             for (index, id) in ids.enumerated() {
+                let page = id.flatMap { live[key($0)] }
+                page?.isHidden = false
                 let preview = previews[index]
-                preview.image = id.flatMap { live[key($0)]?.preview ?? checkpoints[key($0)]?.image }
-                preview.isHidden = id == nil || id == active?.tab || id == reboundSurface?.key.tab
+                preview.image = id.flatMap { checkpoints[key($0)]?.image }
+                preview.isHidden = id == nil || page != nil
             }
         }
-        for index in ids.indices {
+        for (index, id) in slots.enumerated() {
+            guard let id else { continue }
             let delta = geometry.offset(slot: index - 1, progress: pager.progress)
-            let transform = CGAffineTransform(translationX: delta, y: 0)
-            previews[index].transform = transform
-            if ids[index] == active?.tab { current?.transform = transform }
-            if ids[index] == reboundSurface?.key.tab { reboundSurface?.transform = transform }
-        }
-        if !ids.contains(active?.tab) {
-            current?.transform = CGAffineTransform(translationX: -2 * geometry.stride, y: 0)
+            let target: UIView = live[key(id)] ?? previews[index]
+            target.transform = CGAffineTransform(translationX: delta, y: 0)
         }
     }
 
     func finishTracking() {
         tracking = false
-        if reboundSurface !== current { reboundSurface?.isHidden = true }
-        reboundSurface = nil
+        if needsTrim { trimForPressure() }
+        for case let id? in slots {
+            live[key(id)]?.isHidden = id != active?.tab
+            live[key(id)]?.transform = .identity
+        }
         current?.transform = .identity
-        previewIDs = []
+        current?.isHidden = false
+        for page in live.values { page.flushPublication() }
+        slots.removeAll()
         for preview in previews {
             preview.isHidden = true
             preview.image = nil
@@ -173,54 +187,77 @@ final class SurfacePool: UIView {
             guard valid(), url == view.url, view.scrollView.contentOffset == offset else { return false }
             // A preview is useful even for a new tab or an incomplete history.
             page.preview = image
-            let list = view.backForwardList
-            guard let url, url.isWebPage, url == page.lastURL,
-                let state = view.interactionState as? Data, !state.isEmpty,
-                let item = list.currentItem, item.url == url
+            guard let url, url == page.lastURL, host?.project == nil,
+                let history = page.history.snapshot(
+                    in: view, offset: offset, skipWelcome: page.startedWithWelcome),
+                try await store.saveHistory(history, for: token), valid()
             else { return false }
-            // WKWebView may include the synthetic welcome document. Never
-            // persist it as a visited URL or drop real entries to fix a gap.
-            var back = list.backList
-            if page.startedWithWelcome && back.first?.url.absoluteString == "about:blank" { back.removeFirst() }
-            let entries = (back + [item] + list.forwardList).map {
-                NavigationHistoryEntry(url: $0.url.absoluteString, title: $0.title ?? "")
+            if !page.history.portable, let state = view.interactionState as? Data, !state.isEmpty {
+                checkpoints[page.key] = Checkpoint(url: url, state: state, image: image, offset: offset)
+            } else {
+                checkpoints[page.key] = nil
             }
-            let history = NavigationHistorySnapshot(
-                currentIndex: Int32(back.count), entries: entries,
-                scrollX: offset.x, scrollY: offset.y)
-            // Local project capabilities and private navigation never leave their session.
-            guard history.isRestorable else { return false }
-            if page.eligibleForPersistence {
-                guard try await store.saveHistory(history, for: token), valid() else { return false }
-            }
-            checkpoints[page.key] = Checkpoint(url: url, state: state, image: image, offset: offset)
             page.dirty = false
             return true
         } catch { return false }
     }
 
-    // The scaffold has no policy tick. Accept individual recommendations and
-    // use memory pressure as the local trigger until the engine exports it.
-    func trim(pressure: Bool) {
-        guard !tracking, deadline == nil else { return }
-        for (index, id) in recent.enumerated() where index > 0 {
-            guard let page = live[id] else { continue }
-            let requested = store.model?.tabs.first { $0.id == id.tab }?.memoryTier ?? .active
-            let tier: TabMemoryTier = pressure || index > 5 ? .disposed : (index > 2 ? .suspended : requested)
-            guard tier != .active else { continue }
-            Task { [weak self, weak page] in
-                if let page { await self?.apply(tier, to: page) }
+    private func policyTick() async {
+        guard !closed, !tracking, deadline == nil, pressureTask == nil, host?.isBackground == false else { return }
+        do {
+            let changes = try await store.evaluateMemoryPolicyTick(
+                nowUnixMs: Int64(Date.now.timeIntervalSince1970 * 1000))
+            for change in changes {
+                if let page = live[key(change.tabId)] { await apply(change.tier, to: page) }
             }
+        } catch { if !Task.isCancelled { host?.report(error) } }
+    }
+
+    func suspend(_ tab: String) async {
+        if let page = live[key(tab)] { await apply(.suspended, to: page) }
+    }
+
+    // Release image buffers synchronously. Two workers save only portable
+    // history, never starting a new snapshot or retaining a queue of views.
+    func trimForPressure() {
+        guard !closed else { return }
+        checkpoints.removeAll()
+        for page in live.values {
+            page.capture?.cancel()
+            page.preview = nil
+        }
+        needsTrim = tracking || deadline != nil
+        guard !needsTrim, pressureTask == nil else { return }
+        let candidates = recent.reversed().filter { $0 != active && live[$0] != nil }
+        pressureTask = Task { [weak self] in
+            guard let self else { return }
+            defer { pressureTask = nil }
+            let limit = ContinuousClock.now.advanced(by: .milliseconds(120))
+            let workers = (0..<2).map { lane in
+                Task { @MainActor in
+                    for index in stride(from: lane, to: candidates.count, by: 2) {
+                        guard !Task.isCancelled, !closed, !tracking, .now < limit else { return }
+                        if let page = live[candidates[index]] { await apply(.disposed, to: page, until: limit) }
+                    }
+                }
+            }
+            defer { workers.forEach { $0.cancel() } }
+            try? await Task.sleep(until: limit, clock: .continuous)
         }
     }
 
-    private func apply(_ tier: TabMemoryTier, to page: Surface) async {
+    private func apply(_ tier: TabMemoryTier, to page: Surface, until limit: ContinuousClock.Instant? = nil) async
+    {
         let id = page.key
         func protected() -> Bool {
-            active == id || live[id] !== page || tracking || deadline != nil
+            closed || active == id || live[id] !== page || tracking || deadline != nil
+                || Task.isCancelled || (limit.map { .now >= $0 } ?? false)
+                || page.signals.isAudible || page.web.isLoading
                 || store.model?.tabs.first(where: { $0.id == id.tab })?.isAudible != false
         }
-        guard !protected(), await page.web.requestMediaPlaybackState() != .playing, !protected() else { return }
+        guard !protected(), transitioning.insert(id).inserted else { return }
+        defer { transitioning.remove(id) }
+        guard await page.web.requestMediaPlaybackState() != .playing, !protected() else { return }
         switch tier {
         case .active: return
         case .suspended:
@@ -229,22 +266,35 @@ final class SurfacePool: UIView {
             await page.web.setAllMediaPlaybackSuspended(true)
             guard !protected(), page.suspended else { return }
         case .disposed:
-            guard await checkpoint(page), !protected(), await page.web.requestMediaPlaybackState() != .playing,
-                !protected(), !page.dirty
-            else { return }
+            if limit != nil {
+                let revision = page.revision
+                if page.dirty && page.web.url?.isWebPage == true {
+                    guard host?.project == nil,
+                        let history = page.history.snapshot(
+                            in: page.web, offset: page.web.scrollView.contentOffset,
+                            skipWelcome: page.startedWithWelcome),
+                        (try? await store.saveHistory(history, for: page.token)) == true,
+                        revision == page.revision, !protected()
+                    else { return }
+                }
+            } else {
+                guard await checkpoint(page), !protected(), await page.web.requestMediaPlaybackState() != .playing,
+                    !protected(), !page.dirty
+                else { return }
+            }
             remove(id)
         }
         acknowledge(id, tier)
     }
 
-    private func acknowledge(_ id: SurfaceID, _ tier: TabMemoryTier) {
+    private func acknowledge(_ id: SurfaceKey, _ tier: TabMemoryTier) {
         Task { [weak self] in
             guard let self, (tier == .active) == (id == active) else { return }
             try? await store.send(.setTabMemoryTier(id: id.tab, tier: tier))
         }
     }
 
-    private func remove(_ id: SurfaceID) {
+    private func remove(_ id: SurfaceKey) {
         if active == id { active = nil }
         live.removeValue(forKey: id)?.teardown()
         extensions.unbind(id.tab)
@@ -277,11 +327,16 @@ final class SurfacePool: UIView {
     func foreground() {
         cancelBackground()
         deadline = nil
+        if needsTrim { trimForPressure() }
     }
     func close() {
+        closed = true
+        policy?.cancel()
+        pressureTask?.cancel()
         cancelBackground()
         finishTracking()
         for id in live.keys { remove(id) }
+        extensions.close()
         checkpoints.removeAll()
     }
 }

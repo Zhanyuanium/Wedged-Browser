@@ -100,6 +100,8 @@
         dnsEnd: entry.domainLookupEnd - entry.startTime,
         connectStart: entry.connectStart - entry.startTime,
         connectEnd: entry.connectEnd - entry.startTime,
+        sslStart: entry.secureConnectionStart > 0 ? entry.secureConnectionStart - entry.startTime : -1,
+        sslEnd: entry.connectEnd - entry.startTime,
         sendStart: entry.requestStart - entry.startTime,
         sendEnd: entry.requestStart - entry.startTime,
         proxyEnd: -1

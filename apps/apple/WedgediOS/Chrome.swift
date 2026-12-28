@@ -8,6 +8,7 @@ final class Chrome: AddressBarInteraction {
     weak var owner: BrowserController?
     var state = AddressBarState.narrowCapsule
     var anchor = CGRect.zero
+    var activeRow: CGRect?
     var pose: CapsulePose?
     var follower = ScrollFollower()
     var text = ""
@@ -28,16 +29,6 @@ struct CurrentBar: View {
         .autocorrectionDisabled()
         .submitLabel(.go)
         .ignoresSafeArea()
-    }
-}
-
-struct Neighbor: View {
-    let text: String
-    var body: some View {
-        GlassChrome(radius: 28) {
-            Label(text, systemImage: "globe").lineLimit(1).padding(.horizontal)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
     }
 }
 
@@ -72,23 +63,37 @@ struct SpacePanel: View {
                         control.handle(.tabs)
                     }.labelStyle(.iconOnly)
                 }.frame(height: 34)
-                // The persistent address bar occupies this slot, including during a pull.
-                Color.clear.frame(height: 48)
-                ScrollView {
-                    LazyVStack(spacing: 5) {
-                        if !space.pinnedTabs.isEmpty {
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 70))]) {
-                                ForEach(space.pinnedTabs) { tab in
-                                    tabButton(tab, pin: true)
+                if !narrow { Color.clear.frame(height: 48) }
+                ScrollViewReader { reader in
+                    ScrollView {
+                        LazyVStack(spacing: 5) {
+                            if !narrow && !space.pinnedTabs.isEmpty {
+                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 70))]) {
+                                    ForEach(space.pinnedTabs) { tab in
+                                        tabButton(tab, pin: true)
+                                    }
+                                }
+                                Divider().padding(.vertical, 6)
+                            }
+                            ForEach(narrow ? space.tabs : space.treeTabs) { tab in
+                                if narrow && tab.id == selected {
+                                    Color.clear.frame(height: 48)
+                                        .onGeometryChange(for: CGRect.self) {
+                                            $0.frame(in: .named("panel"))
+                                        } action: { frame in
+                                            guard let owner = control.owner, owner.pool.active?.tab == tab.id,
+                                                owner.spacePager?.current == space.id
+                                            else { return }
+                                            control.activeRow = frame
+                                            owner.positionChrome()
+                                        }
+                                } else {
+                                    tabButton(tab, pin: tab.isPinned)
                                 }
                             }
-                            Divider().padding(.vertical, 6)
                         }
-                        ForEach(space.treeTabs) { tab in
-                            if !narrow || tab.id != selected {
-                                tabButton(tab, pin: false)
-                            }
-                        }
+                    }.onChange(of: selected, initial: true) { _, id in
+                        if narrow, let id { reader.scrollTo(id, anchor: .center) }
                     }
                 }
                 HStack {
@@ -103,6 +108,7 @@ struct SpacePanel: View {
             }
             .padding(14)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .coordinateSpace(name: "panel")
             .foregroundStyle(.primary)
         }
     }
@@ -126,13 +132,9 @@ struct SpacePanel: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .contextMenu {
-            Button(tab.isPinned ? "Unpin" : "Pin", systemImage: "pin") {
-                control.owner?.command(.togglePinTab(tab.id))
-            }
-            Button("Close Tab", systemImage: "xmark", role: .destructive) {
-                control.owner?.command(.closeTab(tab.id))
-            }
-        }
+        .modifier(
+            TabMenu(
+                tab, store: control.owner?.store, perform: { control.owner?.perform($0) },
+                report: { control.owner?.report($0) }))
     }
 }

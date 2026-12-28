@@ -52,6 +52,7 @@ public struct Pager: Sendable {
     public var progress: Double { spring.value }
     public var velocity: Double { spring.velocity }
     public var flying: Bool { lastFrame != nil }
+    public var slots: [String?] { [previous, current, next] }
     public var current: String { ids[index] }
     public var previous: String? { index > 0 ? ids[index - 1] : nil }
     public var next: String? { index + 1 < ids.count ? ids[index + 1] : nil }
