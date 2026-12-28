@@ -6,6 +6,92 @@
 
   // Run the Debug executable with --wedged-smoke. Uses only loopback HTTP and in-process events.
   @MainActor enum MacSmoke {
+    // Run seed and verify in separate processes with the same disposable WEDGED_DB_PATH.
+    static func persistence(_ browser: Browser, seed: Bool) async {
+      do {
+        guard let path = ProcessInfo.processInfo.environment["WEDGED_DB_PATH"], !path.isEmpty
+        else { throw CocoaError(.fileNoSuchFile) }
+        for _ in 0..<200 where browser.c.model == nil {
+          try await Task.sleep(for: .milliseconds(25))
+        }
+        guard let window = browser.window, browser.pool.blocker.revision != nil else {
+          throw CocoaError(.coderInvalidValue)
+        }
+        if seed {
+          let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+          try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+          defer { try? FileManager.default.removeItem(at: root) }
+          try "<title>Blocked</title><script src='probe.js'></script>".write(
+            to: root.appending(path: "index.html"), atomically: true, encoding: .utf8)
+          try "document.title='Allowed'".write(
+            to: root.appending(path: "probe.js"), atomically: true, encoding: .utf8)
+          let server = ProjectServer(projectID: "smoke", folder: root)
+          let base = try await server.start()
+          guard let web = browser.pool.current?.web else { throw URLError(.badURL) }
+          try await browser.store.importCustomFilterList(name: "Probe", rawRules: "/probe.js$script")
+          try await browser.pool.reloadRules()
+          web.load(URLRequest(url: base))
+          for _ in 0..<200 {
+            if web.title == "Blocked" && !web.isLoading { break }
+            try await Task.sleep(for: .milliseconds(25))
+          }
+          guard web.title == "Blocked", !web.isLoading else { throw URLError(.cannotLoadFromNetwork) }
+          try await browser.store.send(.toggleSiteAllowlist(host: "127.0.0.1"))
+          try await browser.pool.reloadRules()
+          for _ in 0..<200 where web.title != "Allowed" {
+            try await Task.sleep(for: .milliseconds(25))
+          }
+          guard web.title == "Allowed" else { throw URLError(.cannotLoadFromNetwork) }
+          print("PASS Rust filter import, WebKit blocking and allowlist")
+          try await browser.store.send(.createSpace(name: "Persistence", iconGlyph: "circle", accentHex: "#458582"))
+          try await browser.store.send(.openTab(
+            url: "about:blank", spaceId: nil, parentTabId: nil, activate: true, pinned: false))
+          browser.refresh()
+          // A local listener rejects the localhost Host header with a real HTTP page.
+          // Neither the project capability nor a remote service is needed for this navigation.
+          let url = URL(string: "http://localhost:\(base.port!)/persistence")!
+          guard let surface = browser.pool.current else { throw URLError(.badURL) }
+          surface.web.load(URLRequest(url: url))
+          for _ in 0..<200 {
+            if browser.c.model?.selected?.url == url.absoluteString, !surface.web.isLoading,
+              try await browser.store.checkpoint(for: surface.token, url: url.absoluteString) != nil { break }
+            try await Task.sleep(for: .milliseconds(25))
+          }
+          let manifest = try await browser.manifest()
+          guard manifest.startUrl == url.absoluteString else { throw URLError(.badURL) }
+          #if DIRECT_DIST
+            let app = try await browser.register(manifest)
+            let output = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: output) }
+            try await verifyLauncher(browser, app: app, root: output)
+          #endif
+          await server.stop()
+        } else {
+          // Require WebKit to recover the actual list before the network fallback can run.
+          for _ in 0..<60 {
+            if browser.pool.current?.web.backForwardList.currentItem?.url.absoluteString
+              == browser.c.model?.selected?.url { break }
+            try await Task.sleep(for: .milliseconds(20))
+          }
+        }
+        guard let model = browser.c.model, let tab = model.selected,
+          model.selectedSpace?.name == "Persistence", URL.web(tab.url)?.path == "/persistence",
+          let surface = browser.pool.current, surface.key.tab == tab.id,
+          surface.web.backForwardList.currentItem?.url.absoluteString == tab.url,
+          let saved = try await browser.store.checkpoint(for: surface.token, url: tab.url),
+          NSImage(data: saved.snapshot)?.isValid == true
+        else { throw CocoaError(.coderInvalidValue) }
+        print("RESTORE", model.activeSpaceId, tab.id, tab.url)
+        print("CLOSING", Date.now.timeIntervalSince1970)
+        fflush(nil)
+        window.close()
+      } catch {
+        print("FAIL persistence", error, browser.c.banner ?? "", browser.c.model?.selected?.url ?? "")
+        fflush(nil)
+        Darwin._exit(1)
+      }
+    }
+
     static func run(_ browser: Browser) async {
       func check(_ ok: Bool, _ label: String) {
         print(ok ? "PASS" : "FAIL", label)
@@ -52,7 +138,7 @@
         c.pill(at: .init(x: c.bar.midX, y: c.bar.midY)) && !c.pill(at: .zero), "physical capsule")
       let first = original.key.tab
       browser.send(
-        .openTab(url: "wedged:start", spaceId: nil, parentTabId: nil, activate: true, pinned: false)
+        .openTab(url: "about:blank", spaceId: nil, parentTabId: nil, activate: true, pinned: false)
       )
       await wait { c.model?.tabs.count == 2 }
       let second = browser.pool.current?.key.tab
@@ -120,7 +206,7 @@
       for count in 3...4 {
         browser.send(
           .openTab(
-            url: "wedged:start", spaceId: nil, parentTabId: nil, activate: true, pinned: false))
+            url: "about:blank", spaceId: nil, parentTabId: nil, activate: true, pinned: false))
         await wait { c.model?.tabs.count == count }
       }
       let fourth = c.model?.activeTabId
@@ -201,15 +287,13 @@
         await wait { tools.log.contains("42") }
         check(tools.log.contains("42"), "Chobitsu console")
         tools.close()
-        try await browser.pool.blocker.replace(
-          revision: "smoke",
-          batches: [
-            #"[{"trigger":{"url-filter":"probe[.]mjs"},"action":{"type":"block"}}]"#
-          ])
+        try await browser.store.importCustomFilterList(name: "Probe", rawRules: "/probe.mjs$script")
+        try await browser.pool.reloadRules()
         web.reload()
         await wait { web.title == "Local" && !web.isLoading }
         check(web.title == "Local", "WebKit blocking")
-        browser.pool.blocker.setAllowlisted(true, host: "127.0.0.1")
+        try await browser.store.send(.toggleSiteAllowlist(host: "127.0.0.1"))
+        try await browser.pool.reloadRules()
         await wait { web.title == "Secure Module" }
         check(web.title == "Secure Module", "allowlist")
         guard let second else { return }

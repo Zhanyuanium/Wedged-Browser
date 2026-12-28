@@ -11,8 +11,8 @@ final class SurfacePool: NSView {
   lazy var extensions = Extensions(anchor: self, profile: profile, dataStore: dataStore)
   lazy var blocker = ContentBlocker(profileID: String(describing: profile))
   private var surfaces: [SurfaceKey: Surface] = [:]
-  // These checkpoints belong only to the in-memory fixture, never to a persistent engine.
-  private var checkpoints: [SurfaceKey: Checkpoint] = [:]
+  private var previewsByTab: [SurfaceKey: NSImage] = [:]
+  private var ruleGeneration = UUID()
   private let previews = [Preview(), Preview()]
   private(set) var current: Surface?
   private var protected = Set<String>()
@@ -38,7 +38,8 @@ final class SurfacePool: NSView {
     policy = Task { [weak self] in
       while !Task.isCancelled {
         try? await Task.sleep(for: .seconds(15))
-        self?.fixtureTick()
+        guard !Task.isCancelled else { return }
+        await self?.policyTick()
       }
     }
   }
@@ -53,7 +54,7 @@ final class SurfacePool: NSView {
       surface.close()
       surfaces[key] = nil
     }
-    checkpoints = checkpoints.filter { ids.contains($0.key.tab) }
+    previewsByTab = previewsByTab.filter { ids.contains($0.key.tab) }
     if !tracking {
       if current?.key.tab != model.activeTabId || !protected.isEmpty { present(model.selected) }
       if let selected = model.selected, selected.memoryTier != .active {
@@ -85,7 +86,8 @@ final class SurfacePool: NSView {
     }
     addSubview(surface, positioned: .below, relativeTo: previews.first)
     surface.layoutSubtreeIfNeeded()
-    surface.hydrate(tab, checkpoint: checkpoints.removeValue(forKey: id))
+    previewsByTab[id] = nil
+    surface.hydrate(tab)
     return surface
   }
 
@@ -93,7 +95,6 @@ final class SurfacePool: NSView {
     let next = tab.map(obtain)
     if current !== next {
       current?.refreshImage(immediate: true)
-      current?.idleSince = .now
       current = next
       if let next, next.tier == .suspended {
         next.tier = .active
@@ -123,7 +124,7 @@ final class SurfacePool: NSView {
       let id = key(neighbor)
       let rect = bounds.offsetBy(
         dx: geometry.offset(slot: i == 0 ? -1 : 1, progress: pager.progress), dy: 0)
-      let image = surfaces[id]?.image ?? checkpoints[id]?.image
+      let image = surfaces[id]?.image ?? previewsByTab[id]
       if let image {
         if preview.image !== image { preview.image = image }
         preview.frame = rect
@@ -154,16 +155,29 @@ final class SurfacePool: NSView {
     }
   }
 
-  // The scaffold has no evaluate_memory_policy_tick export.
-  private func fixtureTick() {
-    for surface in surfaces.values where !surface.transitioning && surface !== current {
-      let idle = surface.idleSince.duration(to: .now)
-      if idle >= .seconds(600) {
-        apply(.disposed, to: surface)
-      } else if idle >= .seconds(90), surface.tier == .active {
-        apply(.suspended, to: surface)
-      }
+  func reloadRules() async throws {
+    let generation = UUID()
+    ruleGeneration = generation
+    let export = try await store.exportSafariContentBlockerBatches()
+    guard !closed, generation == ruleGeneration else { return }
+    if blocker.revision != export.revision {
+      try await blocker.replace(revision: export.revision, batches: export.batches)
     }
+    guard !closed, generation == ruleGeneration else { return }
+    let hosts = Set(export.allowlist)
+    for host in blocker.allowlist.subtracting(hosts) { blocker.setAllowlisted(false, host: host) }
+    for host in hosts.subtracting(blocker.allowlist) { blocker.setAllowlisted(true, host: host) }
+    blocker.setEnabled(export.enabled)
+  }
+
+  private func policyTick() async {
+    do {
+      let changes = try await store.evaluateMemoryPolicyTick(
+        nowUnixMs: Int64(Date.now.timeIntervalSince1970 * 1000))
+      for change in changes {
+        if let surface = surfaces[key(change.tabId)] { apply(change.tier, to: surface) }
+      }
+    } catch { report?(error) }
   }
 
   func apply(_ tier: TabMemoryTier, to surface: Surface) {
@@ -193,7 +207,7 @@ final class SurfacePool: NSView {
             await surface.web.requestMediaPlaybackState() != .playing, eligible(),
             surface.web.url == saved.url
           else { return }
-          checkpoints[id] = saved
+          previewsByTab[id] = saved.image
           surface.close()
           surfaces[id] = nil
         } catch {
@@ -212,6 +226,6 @@ final class SurfacePool: NSView {
     current = nil
     for surface in surfaces.values { surface.close() }
     surfaces.removeAll()
-    checkpoints.removeAll()
+    previewsByTab.removeAll()
   }
 }

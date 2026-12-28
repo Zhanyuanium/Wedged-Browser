@@ -26,9 +26,11 @@ fi
 
 cd "$(dirname "$0")/.."
 target_dir=${CARGO_TARGET_DIR:-"$PWD/target"}
+[[ $target_dir == /* ]] || target_dir="$PWD/$target_dir"
+export MACOSX_DEPLOYMENT_TARGET=27.0 IPHONEOS_DEPLOYMENT_TARGET=27.0
 package="$PWD/apps/apple/Packages/WedgedAppleCore"
 artifacts="$package/Artifacts"
-sources="$package/Sources/WedgedFFI"
+sources="$package/Sources/WedgedFFI/Generated"
 mkdir -p "$artifacts"
 stage=$(mktemp -d "$artifacts/.wedged-ffi.XXXXXX")
 trap 'rm -rf "$stage"' EXIT
@@ -55,7 +57,7 @@ mv "$stage/WedgedFFI_C.h" "$headers/"
 mv "$stage/WedgedFFI_C.modulemap" "$headers/module.modulemap"
 
 # Verify the generated Swift wrapper can import the packaged Clang module.
-xcrun --sdk macosx swiftc -typecheck -module-name WedgedFFI -I "$headers" "$stage/WedgedFFI.swift"
+xcrun --sdk macosx swiftc -swift-version 6 -strict-concurrency=complete -typecheck -module-name WedgedFFI -I "$headers" "$stage/WedgedFFI.swift"
 xcodebuild -create-xcframework "${libraries[@]}" -output "$stage/WedgedFFI.xcframework"
 mkdir -p "$sources"
 if [[ -d "$artifacts/WedgedFFI.xcframework" ]]; then

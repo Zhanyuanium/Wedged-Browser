@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import WebKit
 import WedgedCoreBridge
 import WedgedDesignSystem
@@ -35,10 +36,12 @@ final class Browser: NSWindowController, NSWindowDelegate {
   var onClose: ((Browser) -> Void)?
   var standalone: Bool { c.standalone }
 
-  init(start: URL? = nil, profile: Profile = .primary, standalone: Bool = false) {
+  private let initialURL: URL?
+
+  init(store: BrowserStore, start: URL? = nil, profile: Profile = .primary, standalone: Bool = false) {
     self.profile = profile
-    let address = start?.absoluteString ?? "wedged:start"
-    store = BrowserStore { SessionClient(start: address) }
+    self.store = store
+    initialURL = start
     let window = BrowserWindow(
       contentRect: NSRect(x: 0, y: 0, width: 1100, height: 740),
       styleMask: [.borderless, .resizable, .closable, .miniaturizable],
@@ -75,7 +78,19 @@ final class Browser: NSWindowController, NSWindowDelegate {
     ready = true
     (window as? BrowserWindow)?.browser = self
     layout()
-    send(.refresh)
+    Task {
+      do {
+        try await store.send(.refresh)
+        if initialURL != nil || store.model?.activeTabId == nil {
+          try await store.send(.openTab(
+            url: initialURL?.absoluteString ?? "about:blank", spaceId: nil,
+            parentTabId: nil, activate: true, pinned: false))
+        }
+        guard !closed else { return }
+        do { try await pool.reloadRules() } catch { report(error) }
+        refresh()
+      } catch { report(error) }
+    }
   }
 
   func layout() {
@@ -118,7 +133,16 @@ final class Browser: NSWindowController, NSWindowDelegate {
       guard self?.closed == false else { return }
       do {
         try await store.send(command)
-        self?.refresh()
+        guard let self, !closed else { return }
+        if case .createSpace = command, store.model?.activeTabId == nil {
+          try await store.send(.openTab(
+            url: "about:blank", spaceId: nil, parentTabId: nil, activate: true, pinned: false))
+        }
+        refresh()
+        switch command {
+        case .toggleSiteAllowlist, .setAdblockEnabled: try await pool.reloadRules()
+        default: break
+        }
         completion?()
       } catch {
         self?.report(error)
@@ -204,7 +228,10 @@ final class Browser: NSWindowController, NSWindowDelegate {
         pool.current?.web.load(URLRequest(url: url))
       }
     case .choose(let item):
-      if let id = item.tabId {
+      if item.kind == .localProject {
+        handle(.dismiss)
+        openRegisteredProject(item.urlOrAction)
+      } else if let id = item.tabId {
         handle(.dismiss)
         send(.activateTab(id))
       } else {
@@ -219,7 +246,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
       }
       dismissDrawer()
       send(
-        .openTab(url: "wedged:start", spaceId: nil, parentTabId: nil, activate: true, pinned: false)
+        .openTab(url: "about:blank", spaceId: nil, parentTabId: nil, activate: true, pinned: false)
       ) {
         [weak self] in self?.handle(.focus)
       }
@@ -249,9 +276,12 @@ final class Browser: NSWindowController, NSWindowDelegate {
     if let host = pool.current?.web.url?.host {
       add("Allow \(host)", #selector(toggleHost), checked: pool.blocker.allowlist.contains(host))
     }
-    add("Import WebKit Rule List…", #selector(importRules))
+    add("Import Filter List…", #selector(importRules))
     menu.addItem(.separator())
     add("Load Safari Web Extension…", #selector(loadExtension))
+    #if DIRECT_DIST
+      if !profile.isPrivate && !standalone { add("Install CRX or ZIP…", #selector(importExtension)) }
+    #endif
     for (id, name) in pool.extensions.native.sorted(by: { $0.key < $1.key }) {
       add(name, #selector(extensionAction), value: id)
     }
@@ -264,7 +294,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
     #if DIRECT_DIST
       add("Detached Inspector", #selector(detach))
     #endif
-    if !profile.isPrivate && project == nil {
+    if !standalone && !profile.isPrivate && project == nil {
       add("Open as Web App", #selector(webApp))
       #if DIRECT_DIST
         add("Install Web App…", #selector(install))
@@ -293,13 +323,21 @@ final class Browser: NSWindowController, NSWindowDelegate {
   @objc func importRules() {
     guard let window else { return }
     let panel = NSOpenPanel()
-    panel.allowedContentTypes = [.json]
+    panel.allowedContentTypes = [.plainText, .json, .init(filenameExtension: "adblock") ?? .text]
     panel.beginSheetModal(for: window) { [weak self] response in
       guard response == .OK, let url = panel.url, let self else { return }
       Task {
         do {
-          let json = try await Task.detached { try String(contentsOf: url, encoding: .utf8) }.value
-          try await pool.blocker.replace(revision: UUID().uuidString, batches: [json])
+          let granted = url.startAccessingSecurityScopedResource()
+          defer { if granted { url.stopAccessingSecurityScopedResource() } }
+          let rules = try await Task.detached { try String(contentsOf: url, encoding: .utf8) }.value
+          if url.pathExtension.lowercased() == "json" {
+            try await pool.blocker.replace(revision: UUID().uuidString, batches: [rules])
+          } else {
+            try await store.importCustomFilterList(name: url.lastPathComponent, rawRules: rules)
+            refresh()
+            try await pool.reloadRules()
+          }
           pool.current?.web.reload()
         } catch { report(error) }
       }
@@ -329,11 +367,39 @@ final class Browser: NSWindowController, NSWindowDelegate {
     layout()
   }
 
+  func manifest() async throws -> WebAppManifest {
+    guard let web = pool.current?.web, let url = URL.web(web.url?.absoluteString),
+      !profile.isPrivate, project == nil else { throw URLError(.badURL) }
+    let script = """
+      const link = document.querySelector('link[rel~="manifest"]');
+      if (!link) return JSON.stringify({name: document.title});
+      const response = await fetch(link.href, {signal: AbortSignal.timeout(5000)});
+      if (!response.ok) throw Error("Cannot load web app manifest");
+      return await response.text();
+      """
+    let json = try await web.callAsyncJavaScript(script, arguments: [:], contentWorld: .defaultClient)
+    guard let json = json as? String, web === pool.current?.web, web.url == url, !closed
+    else { throw CancellationError() }
+    return try await store.parsePwaManifest(manifestJson: json, pageUrl: url.absoluteString)
+  }
+
+  func register(_ manifest: WebAppManifest) async throws -> PwaAppInfo {
+    guard let root = profile.database?.deletingLastPathComponent() else { throw URLError(.badURL) }
+    let record = try await store.preparePwaInstallForPlatform(
+      candidate: manifest, iconsRootDir: root.appending(path: "Icons").path, platform: .macos)
+    refresh()
+    return record
+  }
+
   @objc func webApp() {
-    guard !profile.isPrivate, project == nil,
-      let url = URL.web(pool.current?.web.url?.absoluteString)
-    else { return }
-    (NSApp.delegate as? WedgedMacApp)?.open(start: url, standalone: true)
+    Task {
+      do {
+        let candidate = try await manifest()
+        let app = try await register(candidate)
+        guard !closed, let url = URL.web(app.startUrl) else { return }
+        (NSApp.delegate as? WedgedMacApp)?.open(start: url, standalone: true)
+      } catch { report(error) }
+    }
   }
   @objc func openProject() { authorize(parentOf: nil) }
 }

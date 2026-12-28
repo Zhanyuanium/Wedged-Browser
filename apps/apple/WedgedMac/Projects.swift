@@ -44,9 +44,9 @@ struct LocalProject: Sendable {
       scratch: nil)
   }
 
-  static func reopen() throws -> LocalProject {
+  static func reopen(identity: String? = nil) throws -> LocalProject {
     let defaults = UserDefaults.standard
-    guard let id = defaults.string(forKey: "lastProject"),
+    guard let id = identity ?? defaults.string(forKey: "lastProject"),
       let data = defaults.data(forKey: "bookmark." + id)
     else { throw CocoaError(.fileReadNoPermission) }
     let grant = try ProjectGrant(bookmark: data)
@@ -161,12 +161,26 @@ extension Browser {
   @objc func reopenProject() {
     loadProject(entry: "index.html", replace: false) { try LocalProject.reopen() }
   }
+  func openRegisteredProject(_ entryURL: String) {
+    guard !profile.isPrivate, let url = URL(string: entryURL), url.scheme == "wedged-project",
+      let id = url.host, let identity = UserDefaults.standard.string(forKey: "project.identity." + id)
+    else { authorize(parentOf: nil); return }
+    let entry = String(url.path(percentEncoded: false).dropFirst())
+    loadProject(entry: entry, replace: false) { try LocalProject.reopen(identity: identity) }
+  }
+
   private func loadProject(
     entry: String, replace: Bool, factory: @Sendable @escaping () throws -> LocalProject
   ) {
     Task {
       do {
         let local = try await Task.detached(operation: factory).value
+        let record = try await store.registerLocalProjectWithIdentity(
+          folderIdentity: local.server.projectID, displayName: local.title, entryRelativePath: entry)
+        if !profile.isPrivate {
+          UserDefaults.standard.set(local.server.projectID, forKey: "project.identity." + record.id)
+        }
+        refresh()
         let url = try await local.start(entry)
         guard !closed else {
           local.stop()

@@ -1,4 +1,6 @@
 import WebKit
+import ImageIO
+import UniformTypeIdentifiers
 import WedgedContentBlocking
 import WedgedCoreBridge
 import WedgedMotion
@@ -23,7 +25,6 @@ struct SurfaceKey: Hashable {
 }
 
 struct Checkpoint {
-  let state: Data
   let image: NSImage
   let url: URL
 }
@@ -59,7 +60,6 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
   var report: ((Error) -> Void)?
   var token: NavigationToken
   var tier = TabMemoryTier.active
-  var idleSince = ContinuousClock.now
   var transitioning = false
   private weak var clip: NSClipView?
   private var observation: NSKeyValueObservation?
@@ -114,19 +114,25 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
     }
   }
 
-  func hydrate(_ tab: TabNodeSnapshot, checkpoint: Checkpoint?) {
-    if let checkpoint, checkpoint.url == URL.web(tab.url), !checkpoint.state.isEmpty {
-      cover.image = checkpoint.image
-      cover.isHidden = false
-      restoreURL = checkpoint.url
-      web.interactionState = checkpoint.state
-      Task { [weak self] in
-        try? await Task.sleep(for: .seconds(2))
-        guard let self, live, restoreURL != nil, !web.isLoading else { return }
-        retryRestore()
+  func hydrate(_ tab: TabNodeSnapshot) {
+    if let url = URL.web(tab.url) {
+      Task { [weak self, store, token] in
+        let saved = try? await store.checkpoint(for: token, url: tab.url)
+        guard let self, live, token == self.token, !web.isLoading, web.url == nil else { return }
+        guard let saved, let image = NSImage(data: saved.snapshot), image.isValid else {
+          web.load(URLRequest(url: url))
+          return
+        }
+        cover.image = image
+        cover.isHidden = false
+        restoreURL = url
+        web.interactionState = saved.state
+        Task { [weak self] in
+          try? await Task.sleep(for: .seconds(2))
+          guard let self, live, restoreURL == url, !web.isLoading else { return }
+          retryRestore()
+        }
       }
-    } else if let url = URL.web(tab.url) {
-      web.load(URLRequest(url: url))
     } else {
       web.isHidden = true
       welcome.isHidden = false
@@ -291,10 +297,11 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
         !Task.isCancelled, live, token == self.token, image.isValid
       else { return }
       self.image = image
+      do { _ = try await checkpoint(image: image) } catch { report?(error) }
     }
   }
 
-  func checkpoint() async throws -> Checkpoint? {
+  func checkpoint(image: NSImage? = nil) async throws -> Checkpoint? {
     let list = web.backForwardList
     guard let item = list.currentItem, let url = URL.web(web.url?.absoluteString), item.url == url,
       !web.isLoading, !bounds.isEmpty
@@ -308,12 +315,30 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
       scrollX: Double(clip?.bounds.minX ?? 0),
       scrollY: clip.map { Double($0.bounds.minY) } ?? fallbackY)
     let start = token
-    let snapshot = try await web.takeSnapshot(configuration: nil)
+    let snapshot: NSImage
+    if let image { snapshot = image } else { snapshot = try await web.takeSnapshot(configuration: nil) }
     guard live, token == start, web.url == url, snapshot.isValid,
       let state = web.interactionState as? Data, !state.isEmpty,
-      try await store.saveHistory(history, for: start), token == start, live
+      let cgImage = snapshot.cgImage(forProposedRect: nil, context: nil, hints: nil),
+      let pixels = await Self.encodePreview(cgImage), live, token == start, !Task.isCancelled
     else { return nil }
-    return Checkpoint(state: state, image: snapshot, url: url)
+    // Only explicit eviction saves syncable history. Frequent image refreshes are device-local.
+    if image == nil {
+      guard try await store.saveHistory(history, for: start), token == start, live else { return nil }
+    }
+    let data = WebKitCheckpoint(url: url.absoluteString, state: state, snapshot: pixels)
+    guard try await store.saveCheckpoint(data, for: start), token == start, live else { return nil }
+    return Checkpoint(image: snapshot, url: url)
+  }
+
+  @concurrent private static func encodePreview(_ image: CGImage) async -> Data? {
+    let buffer = NSMutableData()
+    guard let destination = CGImageDestinationCreateWithData(
+      buffer, UTType.jpeg.identifier as CFString, 1, nil) else { return nil }
+    let options = [kCGImageDestinationLossyCompressionQuality: 0.82] as CFDictionary
+    CGImageDestinationAddImage(destination, image, options)
+    guard CGImageDestinationFinalize(destination) else { return nil }
+    return buffer as Data
   }
 
   func close() {

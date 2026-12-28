@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import Synchronization
 import WedgedFFI
 
 public typealias ProfileConfiguration = EngineConfiguration
@@ -47,6 +48,7 @@ public enum BrowserCommand: Sendable {
     case toggleSiteAllowlist(host: String)
     case setExtensionEnabled(id: String, enabled: Bool)
     case removeExtension(String)
+    case updatePwaShortcutPath(id: String, path: String)
 }
 
 extension NavigationHistorySnapshot {
@@ -65,6 +67,21 @@ public protocol WedgedEngineClient: AnyObject {
     func cosmeticFilters(pageURL: String) throws -> CosmeticFilterResult
     func saveHistory(tabId: String, snapshot: NavigationHistorySnapshot) throws
     func history(tabId: String) throws -> NavigationHistorySnapshot?
+    func installExtensionPackageForTarget(sourcePath: String, extensionsRootDir: String) throws -> InstalledExtensionInfo
+    func registerLocalProjectWithIdentity(
+        folderIdentity: String, displayName: String, entryRelativePath: String
+    ) throws -> LocalProjectInfo
+    func parsePwaManifest(manifestJson: String, pageUrl: String) throws -> WebAppManifest
+    func preparePwaInstallForPlatform(
+        candidate: WebAppManifest, iconsRootDir: String, platform: ApplePlatform
+    ) throws -> PwaAppInfo
+    func exportSafariContentBlockerBatches(maxRulesPerBatch: UInt32) throws -> SafariExport
+    func importCustomFilterList(name: String, rawRules: String) throws -> BrowserViewModel
+    func saveTabNativeState(tabId: String, kind: TabNativeStateKind, payload: Data) throws
+    func getTabNativeState(tabId: String, kind: TabNativeStateKind) throws -> Data?
+    func deleteTabNativeState(tabId: String, kind: TabNativeStateKind) throws
+    func evaluateMemoryPolicyTick(nowUnixMs: Int64) throws -> [MemoryRecommendation]
+    func closeWithTimeoutMs(_ timeout: UInt64) -> Bool
 }
 
 /// The client never escapes its serial queue. Even the last reference to the
@@ -77,6 +94,27 @@ private final class ProfileWorker: @unchecked Sendable {
         var client: (any WedgedEngineClient)?
     }
     private let slot = Slot()
+    private let closing = Mutex(false)
+
+    // Race the queue against a wall-clock deadline. An in-flight synchronous call
+    // cannot be interrupted. Leave its engine on the queue for eventual teardown.
+    func close(timeoutMs: UInt64) async -> Bool {
+        closing.withLock { $0 = true }
+        let (results, sink) = AsyncStream<Bool>.makeStream()
+        let deadline = DispatchTime.now() + .milliseconds(Int(clamping: timeoutMs))
+        DispatchQueue.global().asyncAfter(deadline: deadline) {
+            sink.yield(false)
+            sink.finish()
+        }
+        queue.async { [slot] in
+            let done = slot.client?.closeWithTimeoutMs(timeoutMs) ?? true
+            if done { slot.client = nil }
+            sink.yield(done)
+            sink.finish()
+        }
+        for await done in results { return done }
+        return false
+    }
 
     init(_ factory: @escaping Factory) { self.factory = factory }
 
@@ -89,12 +127,16 @@ private final class ProfileWorker: @unchecked Sendable {
         completion: @escaping @MainActor @Sendable (Result<T, Error>) -> Void
     ) {
         queue.async { [self] in
-            let result = Result {
+            let result = Result<T, Error> {
+                guard !closing.withLock({ $0 }) else { throw CancellationError() }
                 let client = try slot.client ?? factory()
                 slot.client = client
+                guard !closing.withLock({ $0 }) else { throw CancellationError() }
                 return try operation(client)
             }
-            DispatchQueue.main.async { completion(result) }
+            DispatchQueue.main.async { [self] in
+                completion(closing.withLock { $0 } ? .failure(CancellationError()) : result)
+            }
         }
     }
 }
@@ -114,6 +156,14 @@ public final class BrowserStore {
 
     public init(factory: @escaping @Sendable () throws -> any WedgedEngineClient = { MemoryEngineClient() }) {
         worker = ProfileWorker(factory)
+    }
+
+    public convenience init(configuration: ProfileConfiguration) {
+        self.init { try RustEngineClient(configuration: configuration) }
+    }
+
+    public func closeWithTimeoutMs(_ timeout: UInt64 = 500) async -> Bool {
+        await worker.close(timeoutMs: timeout)
     }
 
     public func send(_ command: BrowserCommand) async throws {
@@ -177,21 +227,95 @@ public final class BrowserStore {
         return navigations[token.id] == token.generation ? snapshot : nil
     }
 
-    private func read<T: Sendable>(
+    // Refresh partial mutations on the same queue turn and publish in commit order.
+    private func mutate<T: Sendable>(
         _ operation: @escaping @Sendable (any WedgedEngineClient) throws -> T
     ) async throws -> T {
-        try await withCheckedThrowingContinuation { continuation in
-            worker.submit(operation) {
-                continuation.resume(with: $0)
-            }
+        try await run({ engine in
+            let value = try operation(engine)
+            return (value, try engine.execute(.refresh))
+        }) { value, model in
+            self.model = model
+            return value
         }
     }
 
+    public func installExtensionPackageForTarget(
+        sourcePath: String, extensionsRootDir: String
+    ) async throws -> InstalledExtensionInfo {
+        try await mutate {
+            try $0.installExtensionPackageForTarget(sourcePath: sourcePath, extensionsRootDir: extensionsRootDir)
+        }
+    }
+
+    public func registerLocalProjectWithIdentity(
+        folderIdentity: String, displayName: String, entryRelativePath: String
+    ) async throws -> LocalProjectInfo {
+        try await mutate {
+            try $0.registerLocalProjectWithIdentity(
+                folderIdentity: folderIdentity, displayName: displayName, entryRelativePath: entryRelativePath)
+        }
+    }
+
+    public func parsePwaManifest(manifestJson: String, pageUrl: String) async throws -> WebAppManifest {
+        try await read { try $0.parsePwaManifest(manifestJson: manifestJson, pageUrl: pageUrl) }
+    }
+
+    public func preparePwaInstallForPlatform(
+        candidate: WebAppManifest, iconsRootDir: String, platform: ApplePlatform
+    ) async throws -> PwaAppInfo {
+        try await mutate {
+            try $0.preparePwaInstallForPlatform(candidate: candidate, iconsRootDir: iconsRootDir, platform: platform)
+        }
+    }
+
+    public func exportSafariContentBlockerBatches(maxRulesPerBatch: UInt32 = 150_000) async throws -> SafariExport {
+        try await read { try $0.exportSafariContentBlockerBatches(maxRulesPerBatch: maxRulesPerBatch) }
+    }
+
+    public func importCustomFilterList(name: String, rawRules: String) async throws {
+        try await run({ try $0.importCustomFilterList(name: name, rawRules: rawRules) }) { self.model = $0 }
+    }
+
+    public func saveTabNativeState(tabId: String, kind: TabNativeStateKind, payload: Data) async throws {
+        try await read { try $0.saveTabNativeState(tabId: tabId, kind: kind, payload: payload) }
+    }
+
+    public func getTabNativeState(tabId: String, kind: TabNativeStateKind) async throws -> Data? {
+        try await read { try $0.getTabNativeState(tabId: tabId, kind: kind) }
+    }
+
+    public func deleteTabNativeState(tabId: String, kind: TabNativeStateKind) async throws {
+        try await read { try $0.deleteTabNativeState(tabId: tabId, kind: kind) }
+    }
+
+    public func saveCheckpoint(_ checkpoint: WebKitCheckpoint, for token: NavigationToken) async throws -> Bool {
+        guard navigations[token.id] == token.generation, !checkpoint.state.isEmpty, !checkpoint.snapshot.isEmpty
+        else { return false }
+        try await read { try checkpoint.save(to: $0, tabId: token.id) }
+        return navigations[token.id] == token.generation
+    }
+
+    public func checkpoint(for token: NavigationToken, url: String) async throws -> WebKitCheckpoint? {
+        let result = try await read { try WebKitCheckpoint.load(from: $0, tabId: token.id, url: url) }
+        return navigations[token.id] == token.generation ? result : nil
+    }
+
+    public func evaluateMemoryPolicyTick(nowUnixMs: Int64) async throws -> [MemoryRecommendation] {
+        try await read { try $0.evaluateMemoryPolicyTick(nowUnixMs: nowUnixMs) }
+    }
+
+    private func read<T: Sendable>(
+        _ operation: @escaping @Sendable (any WedgedEngineClient) throws -> T
+    ) async throws -> T {
+        try await run(operation) { $0 }
+    }
+
     // Publish in queue order, before waking callers whose tasks may resume out of order.
-    private func run<T: Sendable>(
+    private func run<T: Sendable, Output: Sendable>(
         _ operation: @escaping @Sendable (any WedgedEngineClient) throws -> T,
-        publish: @escaping @MainActor (T) -> Void
-    ) async throws {
+        publish: @escaping @MainActor (T) -> Output
+    ) async throws -> Output {
         try await withCheckedThrowingContinuation { continuation in
             worker.submit(operation) { result in
                 continuation.resume(with: result.map(publish))
