@@ -52,7 +52,8 @@ extension BrowserController: AddressBarInteraction {
             editingAddress = true
             query(value)
         case .submit(let value):
-            guard let url = Self.resolve(value) else { return }
+            // Return can arrive before SwiftUI redraws the last keystroke.
+            guard let url = Self.resolve(editingAddress ? draft : value) else { return }
             handle(.dismiss)
             active?.web.load(URLRequest(url: url))
         case .choose(let choice):

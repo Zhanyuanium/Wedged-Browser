@@ -72,8 +72,14 @@
             listener.newConnectionHandler = { connection in
                 connection.start(queue: .global())
                 connection.receive(minimumIncompleteLength: 9, maximumLength: 4096) { bytes, _, _, _ in
-                    let path =
-                        String(decoding: bytes ?? Data(), as: UTF8.self).hasPrefix("GET /one ") ? "one" : "two"
+                    let request = String(decoding: bytes ?? Data(), as: UTF8.self)
+                    let path: String
+                    if request.hasPrefix("GET /one ") { path = "one" }
+                    else if request.hasPrefix("GET /two ") { path = "two" }
+                    else {
+                        connection.cancel()
+                        return
+                    }
                     let rows = (0..<100).map { "<div>Row \($0)</div>" }.joined()
                     let html = """
                         <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
