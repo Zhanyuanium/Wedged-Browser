@@ -1,0 +1,13 @@
+/Wedged.xcodeproj/
+/DerivedData/
+/Config/LocalSigning.xcconfig
+.build/
+.swiftpm/
+Artifacts/
+Generated/
+*.xcframework/
+*.xcresult/
+*.xcarchive/
+*.ipa
+xcuserdata/
+.DS_Store

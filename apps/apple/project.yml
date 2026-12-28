@@ -1,0 +1,61 @@
+name: Wedged
+options:
+  settingPresets: none
+  deploymentTarget:
+    macOS: "27.0"
+    iOS: "27.0"
+configs:
+  Debug: debug
+  Release: release
+  Store: release
+packages:
+  WedgedAppleCore:
+    path: Packages/WedgedAppleCore
+targetTemplates:
+  Shell:
+    type: application
+    productName: Wedged
+    sources:
+      - path: ${target_name}
+    configFiles:
+      Debug: Config/Debug.xcconfig
+      Release: Config/Release.xcconfig
+      Store: Config/Store.xcconfig
+    dependencies:
+      - package: WedgedAppleCore
+        products: [WedgedCoreBridge, WedgedMotion, WedgedDesignSystem, WedgedLocalServer, WedgedContentBlocking]
+    settings:
+      base:
+        INFOPLIST_FILE: ${target_name}/Info.plist
+targets:
+  WedgedMac:
+    templates: [Shell]
+    platform: macOS
+    settings:
+      base:
+        SDKROOT: macosx
+  WedgediOS:
+    templates: [Shell]
+    platform: iOS
+    settings:
+      base:
+        SDKROOT: iphoneos
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: YES
+schemes:
+  WedgedMac:
+    build:
+      targets:
+        WedgedMac: all
+    run:
+      config: Debug
+    archive:
+      config: Release
+  WedgediOS:
+    build:
+      targets:
+        WedgediOS: all
+    run:
+      config: Debug
+    archive:
+      config: Release

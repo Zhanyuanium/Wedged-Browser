@@ -1,0 +1,128 @@
+import Foundation
+
+/// Exact solution of x'' + 2ωx' + ω²(x - target) = 0 for a constant target.
+struct Spring: Sendable {
+    var value = 0.0
+    var velocity = 0.0
+
+    mutating func advance(by dt: Double, toward target: Double, frequency: Double) {
+        guard dt > 0 else { return }
+        let displacement = value - target
+        let slope = velocity + frequency * displacement
+        let decay = exp(-frequency * dt)
+        value = target + (displacement + slope * dt) * decay
+        velocity = (velocity - frequency * slope * dt) * decay
+    }
+}
+
+public struct PageGeometry: Sendable {
+    public let stride: Double
+
+    public init(viewportWidth: Double, gap: Double) {
+        precondition(viewportWidth > 0 && gap >= 0)
+        stride = viewportWidth + gap
+    }
+
+    /// Use the same translation for each live page and its capsule.
+    public func offset(slot: Int, progress: Double) -> Double {
+        (Double(slot) - progress) * stride
+    }
+}
+
+public enum PagingInput: Sendable { case touch, mouseDrag, precisionTrackpad }
+public enum PagingScope: Sendable { case tabs, spaces }
+
+public struct CommitEvent: Sendable, Equatable {
+    public let scope: PagingScope
+    public let id: String
+}
+
+/// One instance per tab strip or Space strip. Keep the ID order fixed for a
+/// gesture sequence. Hosts send only direct manipulation, never OS momentum.
+public struct Pager: Sendable {
+    public let scope: PagingScope
+    private let ids: [String]
+    private var index: Int
+    private var committedIndex: Int
+    private var spring = Spring()
+    private var lastFrame: TimeInterval?
+    private var pendingCatch: Int = 0
+    public private(set) var input: PagingInput?
+    public private(set) var flightTarget = 0
+    public var progress: Double { spring.value }
+    public var velocity: Double { spring.velocity }
+    public var flying: Bool { lastFrame != nil }
+    public var current: String { ids[index] }
+    public var previous: String? { index > 0 ? ids[index - 1] : nil }
+    public var next: String? { index + 1 < ids.count ? ids[index + 1] : nil }
+
+    public init?(scope: PagingScope, ids: [String], selected: String) {
+        guard let initial = ids.firstIndex(of: selected) else { return nil }
+        self.scope = scope
+        self.ids = ids
+        index = initial
+        committedIndex = initial
+    }
+
+    /// Freeze the displayed sample until the first directional delta. A down
+    /// event alone cannot distinguish a repeat from an in-flight reversal.
+    public mutating func begin(_ source: PagingInput) {
+        guard input == nil else { return }
+        input = source
+        pendingCatch = flightTarget
+        lastFrame = nil
+        flightTarget = 0
+        spring.velocity = 0
+    }
+
+    /// Incremental stationary-stage X, in points. Leftward travel reveals Next.
+    @discardableResult
+    public mutating func drag(_ source: PagingInput, stageDeltaX: Double, geometry: PageGeometry) -> Bool {
+        guard input == source, stageDeltaX.isFinite, stageDeltaX != 0 else { return false }
+        let delta = -stageDeltaX / geometry.stride
+        let rebind = Double(pendingCatch) * delta > 0
+        if rebind {
+            index += pendingCatch
+            spring.value -= Double(pendingCatch)
+        }
+        pendingCatch = 0
+        spring.value += delta
+        return rebind
+    }
+
+    /// Release, cancellation and lost capture all enter the same solver.
+    public mutating func end(
+        _ source: PagingInput, stageVelocityX: Double, geometry: PageGeometry, at time: TimeInterval
+    ) {
+        guard input == source else { return }
+        input = nil
+        pendingCatch = 0
+        spring.velocity = stageVelocityX.isFinite ? -stageVelocityX / geometry.stride : 0
+        let projected = progress + velocity * 0.18
+        if projected >= 0.5 && next != nil {
+            flightTarget = 1
+        } else if projected <= -0.5 && previous != nil {
+            flightTarget = -1
+        } else {
+            flightTarget = 0
+        }
+        lastFrame = time
+    }
+
+    /// Supply monotonic display timestamps in seconds. Only final settlement
+    /// can produce an engine command, including after multiple local rebinds.
+    public mutating func frame(at time: TimeInterval) -> CommitEvent? {
+        guard let lastFrame, time > lastFrame else { return nil }
+        self.lastFrame = time
+        let target = Double(flightTarget)
+        spring.advance(by: time - lastFrame, toward: target, frequency: 24)
+        guard abs(progress - target) < 0.0001, abs(velocity) < 0.002 else { return nil }
+        index += flightTarget
+        flightTarget = 0
+        self.lastFrame = nil
+        spring = Spring()
+        guard committedIndex != index else { return nil }
+        committedIndex = index
+        return CommitEvent(scope: scope, id: current)
+    }
+}
