@@ -1,5 +1,6 @@
 package app.doubao.wedged.ui
 
+import android.net.Uri
 import android.window.BackEvent
 import android.window.OnBackAnimationCallback
 import android.window.OnBackInvokedDispatcher
@@ -36,6 +37,8 @@ fun BrowserScreen(
     modifier: Modifier = Modifier,
     parentEntry: String? = null,
     pwaCandidate: PwaManifestCandidate? = null,
+    externalHtml: Uri? = null,
+    onExternalHtmlConsumed: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val colors = if (isSystemInDarkTheme()) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
@@ -49,6 +52,12 @@ fun BrowserScreen(
         }
         val projection = services.core.viewModel.collectAsState()
         val session = remember { BrowserSession(services, profile, motion, scope, projection) }
+        LaunchedEffect(session, externalHtml) {
+            if (externalHtml != null) {
+                session.openExternalHtml(externalHtml)
+                onExternalHtmlConsumed()
+            }
+        }
         MaterialTheme(colorScheme = colors, motionScheme = expressive) {
             Surface(modifier.fillMaxSize().preferredFrameRate(120f)) {
                 session.Window(parentEntry, pwaCandidate)
@@ -71,7 +80,7 @@ private fun BrowserSession.Window(parentEntry: String?, candidate: PwaManifestCa
     val tabs = remember(space) { space?.tabs.orEmpty().map { it.id } }
     val spaces = remember(model.spaces) { model.spaces.map { it.id } }
     val drawerVisible by remember(motion) { derivedStateOf { motion.drawerProgress > 0f } }
-    val stiffness = (MaterialTheme.motionScheme.defaultSpatialSpec<Float>() as? SpringSpec)?.stiffness
+    val spatialSpec = MaterialTheme.motionScheme.defaultSpatialSpec<Float>() as? SpringSpec<Float>
     val screen = this
     LaunchedEffect(screen) { requester.requestFocus() }
     LaunchedEffect(motion) { motion.runFrames() }
@@ -120,7 +129,10 @@ private fun BrowserSession.Window(parentEntry: String?, candidate: PwaManifestCa
         val selectedTab = model.activeTabId
         val selectedSpaceId = model.activeSpaceId
         SideEffect {
-            if (stiffness != null) motion.stiffness = stiffness
+            if (spatialSpec != null) {
+                motion.stiffness = spatialSpec.stiffness
+                motion.dampingRatio = spatialSpec.dampingRatio
+            }
             motion.density = density.density
             motion.bind(tabs, selectedTab, spaces, selectedSpaceId)
             motion.updateChrome(stage.wide, editing, handlesBack)

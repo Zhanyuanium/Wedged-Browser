@@ -13,8 +13,7 @@ import java.io.IOException
 import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -34,9 +33,7 @@ fun folderPicker(initial: Uri? = null): Intent = Intent(Intent.ACTION_OPEN_DOCUM
     .addFlags(READ or Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION)
     .apply { if (initial != null && initial != Uri.EMPTY) putExtra(DocumentsContract.EXTRA_INITIAL_URI, initial) }
 
-data class FolderPrompt(val lease: WebViewLease, val entry: String, val initial: Uri) {
-    fun picker() = folderPicker(initial)
-}
+fun FolderPrompt.picker(): Intent = folderPicker(initial)
 
 private fun identity(uri: Uri) = MessageDigest.getInstance("SHA-256")
     .digest(uri.toString().toByteArray()).take(24).joinToString("") { "%02x".format(it) }
@@ -55,42 +52,45 @@ class SafLocalProjectService(
     private data class Mount(val tree: Uri, val index: ProjectIndex)
     private val mounts = ConcurrentHashMap<String, Mount>()
     private val lock = Mutex()
-    private val pending = MutableStateFlow<FolderPrompt?>(null)
-    val folderPrompt = pending.asStateFlow()
+    private val state = LocalProjectStateTracker<FolderPrompt> { it.lease }
+
+    override val folderPrompt: StateFlow<FolderPrompt?> get() = state.folderPrompt
+    override val revokedProjectIds: StateFlow<Set<String>> get() = state.revokedProjectIds
 
     private fun index(tree: Uri): Mount {
-        val files = HashMap<String, Document>()
-        val queue = ArrayDeque<Pair<String, String>>()
-        val visited = HashSet<String>()
-        queue.add("" to DocumentsContract.getTreeDocumentId(tree))
-        val columns = arrayOf(Columns.COLUMN_DOCUMENT_ID, Columns.COLUMN_DISPLAY_NAME,
-            Columns.COLUMN_MIME_TYPE, Columns.COLUMN_SIZE)
-        while (queue.isNotEmpty()) {
-            val (prefix, parent) = queue.removeFirst()
-            if (!visited.add(parent)) continue
+        val columns = arrayOf(
+            Columns.COLUMN_DOCUMENT_ID,
+            Columns.COLUMN_DISPLAY_NAME,
+            Columns.COLUMN_MIME_TYPE,
+            Columns.COLUMN_SIZE,
+        )
+        val projectIndex = buildProjectIndex(DocumentsContract.getTreeDocumentId(tree)) { parent ->
             val children = DocumentsContract.buildChildDocumentsUriUsingTree(tree, parent)
+            val entries = ArrayList<ChildEntry>()
             checkNotNull(resolver.query(children, columns, null, null, null)).use { rows ->
                 while (rows.moveToNext()) {
                     val name = rows.getString(1) ?: continue
-                    if (!validSegment(name)) continue
                     val id = rows.getString(0) ?: continue
-                    val path = prefix + name
                     val mime = rows.getString(2)
-                    if (mime == Columns.MIME_TYPE_DIR) {
-                        queue.add("$path/" to id)
-                    } else {
-                        val size = if (rows.isNull(3)) null else rows.getLong(3).takeIf { it >= 0 }
-                        require(files.put(path, Document(id, mime, size)) == null) { "Ambiguous document path" }
-                    }
+                    val size = if (rows.isNull(3)) null else rows.getLong(3).takeIf { it >= 0 }
+                    entries.add(ChildEntry(id, name, mime, size, mime == Columns.MIME_TYPE_DIR))
                 }
             }
+            entries
         }
-        return Mount(tree, ProjectIndex(files))
+        return Mount(tree, projectIndex)
     }
 
     private fun granted(tree: Uri) = resolver.persistedUriPermissions.any { it.uri == tree && it.isReadPermission }
 
-    override suspend fun authorize(tree: Uri, entryRelativePath: String) = withContext(Dispatchers.IO) {
+    override suspend fun authorize(tree: Uri, entryRelativePath: String): LocalProjectInfo =
+        authorizeInternal(tree, entryRelativePath, activePrompt = null)
+
+    private suspend fun authorizeInternal(
+        tree: Uri,
+        entryRelativePath: String,
+        activePrompt: FolderPrompt?,
+    ): LocalProjectInfo = withContext(Dispatchers.IO) {
         lock.withLock {
             require(tree.scheme == "content" && DocumentsContract.isTreeUri(tree))
             val existing = granted(tree)
@@ -103,6 +103,7 @@ class SafLocalProjectService(
                 require(project.validatedEntry() == entryRelativePath)
                 check(grants.edit().putString(project.id, tree.toString()).commit())
                 mounts[project.id] = mount
+                state.onAuthorized(project.id, activePrompt)
                 project
             } catch (failure: Exception) {
                 if (!existing) runCatching { resolver.releasePersistableUriPermission(tree, READ) }
@@ -118,13 +119,23 @@ class SafLocalProjectService(
             checkNotNull(it.getString(0))
         }
 
-    override suspend fun revoke(projectId: String) = withContext(Dispatchers.IO) {
-        lock.withLock {
-            mounts.remove(projectId)
-            val tree = grants.getString(projectId, null)?.let(Uri::parse)
-            check(grants.edit().remove(projectId).commit())
-            if (tree != null && granted(tree) && tree.toString() !in grants.all.values) {
-                resolver.releasePersistableUriPermission(tree, READ)
+    override suspend fun revoke(projectId: String) {
+        val activeHandles = withContext(Dispatchers.IO) {
+            lock.withLock {
+                val removedMount = mounts.remove(projectId)
+                val tree = grants.getString(projectId, null)?.let(Uri::parse) ?: removedMount?.tree
+                check(grants.edit().remove(projectId).commit())
+                if (tree != null && granted(tree) && tree.toString() !in grants.all.values) {
+                    resolver.releasePersistableUriPermission(tree, READ)
+                }
+                state.revoke(projectId) { prompt ->
+                    tree != null && prompt.initial == tree
+                }
+            }
+        }
+        if (activeHandles.isNotEmpty()) {
+            withContext(Dispatchers.Main.immediate) {
+                activeHandles.forEach { runCatching { it.close() } }
             }
         }
     }
@@ -135,30 +146,37 @@ class SafLocalProjectService(
         val mount = withContext(Dispatchers.IO) {
             lock.withLock {
                 val tree = grants.getString(projectId, null)?.let(Uri::parse)
-                if (tree == null || !granted(tree)) {
+                if (projectId in state.revokedProjectIds.value || tree == null || !granted(tree)) {
                     mounts.remove(projectId)
-                    if (host.isCurrent(lease)) pending.value = FolderPrompt(lease, entry, tree ?: Uri.EMPTY)
+                    if (host.isCurrent(lease)) {
+                        state.showPrompt(FolderPrompt(lease, entry, tree ?: Uri.EMPTY), projectId)
+                    }
                     throw SecurityException("Authorize local project folder")
                 }
                 try {
                     mounts.getOrPut(projectId) { index(tree) }
                 } catch (e: SecurityException) {
-                    if (host.isCurrent(lease)) pending.value = FolderPrompt(lease, entry, tree)
+                    if (host.isCurrent(lease)) {
+                        state.showPrompt(FolderPrompt(lease, entry, tree), projectId)
+                    }
                     throw e
                 }
             }
         }
-        return register(lease, project.virtualHost, { path, range ->
+        val rawRegistration = register(lease, project.virtualHost, { path, range ->
             if (mounts[projectId] !== mount) return@register error(403, "Forbidden")
             val doc = mount.index[path] ?: return@register error(404, "Not Found")
             serve(DocumentsContract.buildDocumentUriUsingTree(mount.tree, doc.id), path, doc, range)
         }) {
-            if (mounts.remove(projectId, mount)) pending.value = FolderPrompt(lease, entry, mount.tree)
+            if (mounts.remove(projectId, mount) && projectId !in state.revokedProjectIds.value) {
+                state.showPrompt(FolderPrompt(lease, entry, mount.tree), projectId)
+            }
         }
+        return state.trackHandle(projectId, lease, rawRegistration)
     }
 
     /** The UI observes folderPrompt and launches its picker only after a banner tap. */
-    suspend fun openExternalHtml(file: Uri, lease: WebViewLease): AutoCloseable {
+    override suspend fun openExternalHtml(file: Uri, lease: WebViewLease): AutoCloseable {
         require(file.scheme == "content")
         val entry = withContext(Dispatchers.IO) { displayName(file) }
         require(validSegment(entry) && entry.substringAfterLast('.').lowercase() in setOf("html", "htm"))
@@ -167,26 +185,32 @@ class SafLocalProjectService(
         val registration = register(lease, domain, { path, range ->
             if (path == entry) serve(file, path, Document("", "text/html", null), range)
             else {
-                if (path != "favicon.ico") pending.value = prompt
+                if (path != "favicon.ico") state.showPrompt(prompt)
                 error(404, "Not Found")
             }
-        }) { pending.value = prompt }
+        }) { state.showPrompt(prompt) }
         withContext(Dispatchers.Main.immediate) {
             if (host.isCurrent(lease)) host.load(lease, "https://$domain/${Uri.encode(entry)}")
         }
         return registration
     }
 
-    fun dismiss(prompt: FolderPrompt) { pending.compareAndSet(prompt, null) }
+    override fun dismissPrompt(prompt: FolderPrompt) {
+        state.dismissPrompt(prompt)
+    }
 
-    suspend fun authorizeAndReload(prompt: FolderPrompt, tree: Uri): AutoCloseable {
-        require(pending.value == prompt && host.isCurrent(prompt.lease))
-        val project = authorize(tree, prompt.entry)
+    fun dismiss(prompt: FolderPrompt) = dismissPrompt(prompt)
+
+    override suspend fun authorizeAndReload(prompt: FolderPrompt, tree: Uri): AutoCloseable {
+        require(state.folderPrompt.value == prompt && host.isCurrent(prompt.lease))
+        val project = authorizeInternal(tree, prompt.entry, activePrompt = prompt)
         val registration = attach(project.id, prompt.lease)
         withContext(Dispatchers.Main.immediate) {
-            if (pending.compareAndSet(prompt, null) && host.isCurrent(prompt.lease)) {
+            if (state.dismissPrompt(prompt) && host.isCurrent(prompt.lease)) {
                 host.load(prompt.lease, project.entryUrl)
-            } else registration.close()
+            } else {
+                registration.close()
+            }
         }
         return registration
     }
@@ -239,7 +263,12 @@ class SafLocalProjectService(
                     headers["Content-Range"] = "bytes ${bounds.first}-${bounds.last}/$size"
                     headers["Content-Length"] = length.toString()
                     val stream = descriptor.createInputStream()
-                    stream.skipNBytes(bounds.first)
+                    try {
+                        seekInputStream(stream, bounds.first)
+                    } catch (failure: Exception) {
+                        runCatching { stream.close() }
+                        throw failure
+                    }
                     return WebResourceResponse(mime, null, 206, "Partial Content", headers, Slice(stream, length))
                 }
             }

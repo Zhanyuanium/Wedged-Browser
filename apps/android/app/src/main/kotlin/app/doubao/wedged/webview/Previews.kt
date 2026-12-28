@@ -16,6 +16,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import app.doubao.wedged.core.SurfaceOwner
 import java.io.File
+import java.io.OutputStream
 import java.security.MessageDigest
 import java.time.Duration
 import kotlin.math.roundToInt
@@ -84,6 +85,46 @@ private fun capture(view: NestedScrollWebView): CompletableDeferred<Bitmap?> {
     return result
 }
 
+/**
+ * Hardware-backed bitmaps from [Bitmap.wrapHardwareBuffer] cannot be passed directly to
+ * [Bitmap.compress]. Copy to a temporary software bitmap on the worker thread and always recycle
+ * only that temporary copy, leaving the cached source bitmap intact.
+ */
+internal inline fun <T : Any, C : Any> encodeCompressibleBitmap(
+    bitmap: T,
+    hardwareConfig: C,
+    softwareConfig: C,
+    configOf: (T) -> C?,
+    copy: (T, C, Boolean) -> T?,
+    recycle: (T) -> Unit,
+    compress: (T) -> Boolean,
+): Boolean {
+    val needsSoftwareCopy = configOf(bitmap) == hardwareConfig
+    val target = if (needsSoftwareCopy) {
+        copy(bitmap, softwareConfig, false) ?: return false
+    } else {
+        bitmap
+    }
+    return try {
+        compress(target)
+    } finally {
+        if (needsSoftwareCopy && target !== bitmap) {
+            recycle(target)
+        }
+    }
+}
+
+internal fun encodePreviewBitmap(bitmap: Bitmap, output: OutputStream): Boolean =
+    encodeCompressibleBitmap(
+        bitmap = bitmap,
+        hardwareConfig = Bitmap.Config.HARDWARE,
+        softwareConfig = Bitmap.Config.ARGB_8888,
+        configOf = { it.config },
+        copy = { src, config, mutable -> src.copy(config, mutable) },
+        recycle = { it.recycle() },
+        compress = { it.compress(Bitmap.CompressFormat.WEBP_LOSSY, 85, output) },
+    )
+
 internal class Previews(private val context: Context, private val scope: CoroutineScope) {
     private val bitmaps = mutableStateMapOf<SurfaceOwner, Bitmap?>()
     private val order = LinkedHashSet<SurfaceOwner>()
@@ -132,12 +173,14 @@ internal class Previews(private val context: Context, private val scope: Corouti
                 withContext(disk) {
                     val file = file(owner)
                     val output = file.startWrite()
+                    var committed = false
                     try {
-                        check(bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, 85, output))
-                        file.finishWrite(output)
-                    } catch (failure: Throwable) {
-                        file.failWrite(output)
-                        throw failure
+                        if (encodePreviewBitmap(bitmap, output)) {
+                            file.finishWrite(output)
+                            committed = true
+                        }
+                    } finally {
+                        if (!committed) file.failWrite(output)
                     }
                 }
             } finally {

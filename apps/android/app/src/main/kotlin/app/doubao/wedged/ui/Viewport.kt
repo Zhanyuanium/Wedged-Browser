@@ -1,5 +1,6 @@
 package app.doubao.wedged.ui
 
+import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -50,65 +51,140 @@ private class ViewportScroll(val motion: BrowserMotionController) : NestedScroll
 
 @Composable
 private fun BrowserSession.BindSurface(host: WebViewHost) {
+    val projects = services.localProjects
+    if (projects != null) {
+        LaunchedEffect(this, projects) {
+            projects.revokedProjectIds.collect { revoked ->
+                if (revoked.isNotEmpty()) clearRevokedGrants(revoked)
+            }
+        }
+    }
     // Keep document listeners alive with their pooled WebView. Replacing a listener on a
     // live document can crash Chromium when the old page posts its pagehide message.
     LaunchedEffect(this, host) {
         val mounted = mutableMapOf<String, WebViewLease>()
-        snapshotFlow { model.activeTabId to retry }.collectLatest { (id, _) ->
+        val mountedExternal = mutableMapOf<WebViewLease, Uri>()
+        snapshotFlow {
+            val activeId = model.activeTabId
+            Triple(activeId, retry, activeId?.let(externalHtmlTabs::get))
+        }.collectLatest { (id, _, rawExternalUri) ->
             lease = null
             motion.resetScroll()
             val tab = model.tab ?: return@collectLatest
             if (id != tab.id) return@collectLatest
-            mounted[id]?.takeIf(host::isCurrent)?.let {
-                lease = it
+            val pendingExternalUri = if (
+                rawExternalUri != null &&
+                tab.url != "about:blank" &&
+                !tab.url.contains(".local.androidplatform.net/")
+            ) {
+                externalHtmlTabs.remove(id)
+                null
+            } else {
+                rawExternalUri
+            }
+            mounted[id]?.takeIf(host::isCurrent)?.let { existing ->
+                if (pendingExternalUri != null && mountedExternal[existing] != pendingExternalUri) {
+                    val localService = services.localProjects
+                    if (localService == null) {
+                        report(IllegalStateException("Local projects unavailable"))
+                        return@collectLatest
+                    }
+                    try {
+                        val extGrant = localService.openExternalHtml(pendingExternalUri, existing)
+                        if (!host.isCurrent(existing) || id != model.activeTabId) {
+                            runCatching { extGrant.close() }
+                            return@collectLatest
+                        }
+                        replaceExternalGrant(existing, extGrant)
+                        mountedExternal[existing] = pendingExternalUri
+                    } catch (e: Exception) {
+                        report(e)
+                    }
+                }
+                lease = existing
                 return@collectLatest
             }
             val owner = SurfaceOwner(profile, id, SurfaceRole.Tab)
             val target = try {
-                host.acquire(owner) ?: error("All browser surfaces are in use")
+                acquireTabSurface(host, owner) ?: return@collectLatest
             } catch (e: Exception) {
                 report(e)
                 return@collectLatest
             }
             var retained = false
             var local: AutoCloseable? = null
+            var attachedProjectId: String? = null
             suspend fun dispose() = withContext(NonCancellable) {
                 mounted.remove(id, target)
+                mountedExternal.remove(target)
                 if (lease == target) lease = null
-                if (parentGrant?.first == target) {
-                    parentGrant?.second?.close()
-                    parentGrant = null
-                }
-                local?.close()
+                releaseAllGrants(target)
+                runCatching { local?.close() }
+                local = null
                 try { services.extensions?.detach(target) } catch (e: Exception) { report(e) }
                 if (host.isCurrent(target)) host.release(target)
             }
             try {
                 if (target.owner != owner || !host.isCurrent(target)) return@collectLatest
                 var authorized = true
+                var loadedExternal = false
                 if (tab.isLocalProject) {
                     val project = model.localProjects.find {
                         tab.localOrigin == "https://" + it.virtualHost || tab.url.startsWith("https://" + it.virtualHost + "/")
                     } ?: error("Authorize this project folder again")
-                    try {
-                        local = services.localProjects?.attach(project.id, target) ?: error("Local projects unavailable")
-                    } catch (_: SecurityException) {
-                        authorized = false // Keep the lease for SAF reauthorization.
+                    attachedProjectId = project.id
+                    val localService = services.localProjects ?: error("Local projects unavailable")
+                    if (project.id in localService.revokedProjectIds.value) {
+                        authorized = false
+                        try { localService.attach(project.id, target).close() } catch (_: SecurityException) {}
+                    } else {
+                        try {
+                            local = localService.attach(project.id, target)
+                        } catch (_: SecurityException) {
+                            authorized = false // Keep the lease for SAF reauthorization.
+                        }
                     }
                 }
                 try { services.extensions?.attach(target) } catch (e: Exception) { report(e) }
                 if (!host.isCurrent(target) || id != model.activeTabId) return@collectLatest
-                if (authorized) host.restoreTab(target)
+                if (pendingExternalUri != null && !tab.isLocalProject) {
+                    val localService = services.localProjects ?: error("Local projects unavailable")
+                    val extGrant = localService.openExternalHtml(pendingExternalUri, target)
+                    if (!host.isCurrent(target) || id != model.activeTabId) {
+                        runCatching { extGrant.close() }
+                        return@collectLatest
+                    }
+                    replaceExternalGrant(target, extGrant)
+                    mountedExternal[target] = pendingExternalUri
+                    loadedExternal = true
+                }
+                if (authorized && !loadedExternal) host.restoreTab(target)
                 mounted[id] = target
                 lease = target
                 retained = true
+                val revocationJob = if (attachedProjectId != null && services.localProjects != null) {
+                    val pid = attachedProjectId
+                    launch {
+                        services.localProjects.revokedProjectIds.collect { revoked ->
+                            if (pid in revoked && local != null) {
+                                runCatching { local?.close() }
+                                local = null
+                                if (parentDismissed?.first == target) parentDismissed = null
+                                try { services.localProjects.attach(pid, target).close() } catch (_: SecurityException) {}
+                            }
+                        }
+                    }
+                } else null
                 // This job belongs to the window and survives active-tab selection changes.
                 launch(start = CoroutineStart.UNDISPATCHED) {
                     try {
                         combine(host.leases, core.viewModel) { live, state ->
-                            target !in live || state.spaces.none { space -> space.tabs.any { it.id == id } }
+                            val tabGone = state.spaces.none { space -> space.tabs.any { it.id == id } }
+                            if (tabGone) externalHtmlTabs.remove(id)
+                            target !in live || tabGone
                         }.first { it }
                     } finally {
+                        revocationJob?.cancel()
                         dispose()
                     }
                     if (id == core.viewModel.value.activeTabId) retry++

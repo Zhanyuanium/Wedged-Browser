@@ -1,7 +1,12 @@
 package app.doubao.wedged.extensions
 
-import org.json.JSONArray
-import org.json.JSONObject
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonPrimitive
+
+private fun quoteJs(value: String): String = JsonPrimitive(value).toString()
+
+private fun quoteJsArray(values: Collection<String>): String =
+    JsonArray(values.map(::JsonPrimitive)).toString()
 
 internal fun guardedScript(plan: ScriptPlan, api: String): String = """
 (() => {
@@ -17,14 +22,14 @@ internal fun guardedScript(plan: ScriptPlan, api: String): String = """
     const path = parts[3].split('*').map(RegExp.escape).join('.*');
     return new RegExp('^'+path+'$').test(location.pathname+location.search);
   };
-  const user = ${JSONArray(plan.userMatches)};
-  if (!${JSONArray(plan.matches)}.some(matches) || ${JSONArray(plan.excludes)}.some(matches) ||
+  const user = ${quoteJsArray(plan.userMatches)};
+  if (!${quoteJsArray(plan.matches)}.some(matches) || ${quoteJsArray(plan.excludes)}.some(matches) ||
       (user.length && !user.some(matches))) return;
   $api
   const run=()=>{
     ${plan.code}
   };
-  switch (${JSONObject.quote(plan.timing)}) {
+  switch (${quoteJs(plan.timing)}) {
     case 'document_start': run(); break;
     case 'document_end': document.addEventListener('DOMContentLoaded',run,{once:true}); break;
     default: document.addEventListener('DOMContentLoaded',()=>requestIdleCallback(run,{timeout:500}),{once:true});
@@ -42,7 +47,10 @@ internal fun auxiliaryRelay(name: String) = """
 """
 
 internal fun runtimeApi(
-    pkg: ExtensionPackage, name: String, plan: ScriptPlan?, storage: String,
+    pkg: ExtensionPackage,
+    name: String,
+    plan: ScriptPlan?,
+    storage: String,
 ): String {
     val pipe = if (plan == null) """
         const send=s=>document.dispatchEvent(new CustomEvent('wedged-out',{detail:s}));
@@ -104,7 +112,7 @@ internal fun runtimeApi(
       const base='${pkg.origin}/';
       const chrome={
         runtime:{id:'${pkg.id}',getURL:p=>new URL(p,base).href,
-          getManifest:()=>({manifest_version:3,name:${JSONObject.quote(pkg.info.name)},version:${JSONObject.quote(pkg.info.version)}}),
+          getManifest:()=>({manifest_version:${pkg.manifestVersion},name:${quoteJs(pkg.name)},version:${quoteJs(pkg.version)}}),
           onMessage:event(handlers),sendMessage:(v,cb)=>call('send',{value:v},cb),
           onInstalled:event(new Set()),onStartup:event(new Set()),
           getPlatformInfo:cb=>{const info={os:'android'};return cb?cb(info):Promise.resolve(info)}},
@@ -137,7 +145,7 @@ internal fun runtimeApi(
         const fetch=loadResource;
         Object.assign(globalThis.chrome ||= {},chrome);
         globalThis.browser=browser;
-        values=JSON.parse(${JSONObject.quote(storage)});
+        values=JSON.parse(${quoteJs(storage)});
         const functions={
           GM_getValue:(key,d)=>Object.hasOwn(values,key)?values[key]:d,
           GM_setValue:(key,v)=>{const old=values[key];values[key]=v;
@@ -157,13 +165,13 @@ internal fun runtimeApi(
             document.documentElement.append(e);return e},
           GM_openInTab:url=>call('tab',{url:new URL(url,location.href).href}),
           GM_log:console.log.bind(console),
-          GM_info:{script:{name:${JSONObject.quote(pkg.info.name)},version:${JSONObject.quote(pkg.info.version)}}},
+          GM_info:{script:{name:${quoteJs(pkg.name)},version:${quoteJs(pkg.version)}}},
           GM_xmlhttpRequest:d=>call('xhr',{...d,url:new URL(d.url,location.href).href}).then(r=>{
             d.onload?.(r);return r
           },e=>{d.onerror?.(e);throw e})
         };
         const GM={};
-        for(const grant of ${JSONArray(grants)}) {
+        for(const grant of ${quoteJsArray(grants)}) {
           const key=grant.replace('GM.','GM_').replace('xmlHttpRequest','xmlhttpRequest');
           if(!Object.hasOwn(functions,key))continue;
           if(grant.startsWith('GM.'))GM[grant.slice(3)]=typeof functions[key]==='function'

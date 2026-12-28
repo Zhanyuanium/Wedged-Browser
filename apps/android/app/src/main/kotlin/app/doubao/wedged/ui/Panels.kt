@@ -18,14 +18,12 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import app.doubao.wedged.core.*
-import app.doubao.wedged.extensions.AndroidExtensionHost
-import app.doubao.wedged.extensions.ExtensionAcquisition
-import app.doubao.wedged.localfiles.SafLocalProjectService
 
 @Composable
 internal fun BrowserSession.Panels(stage: Stage, parentEntry: String?, candidate: PwaManifestCandidate?) {
     val projects = services.localProjects
-    val prompt = (projects as? SafLocalProjectService)?.folderPrompt?.collectAsState()?.value
+    val prompt = projects?.folderPrompt?.collectAsState()?.value
+    val revokedIds = projects?.revokedProjectIds?.collectAsState()?.value.orEmpty()
     var entry by remember { mutableStateOf("index.html") }
     var requested by remember { mutableStateOf<Pair<WebViewLease?, String>?>(null) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
@@ -34,9 +32,18 @@ internal fun BrowserSession.Panels(stage: Stage, parentEntry: String?, candidate
         if (projects != null && request != null && uri != null) perform {
             val (target, path) = request
             if (target != null && target != current()) return@perform
-            if (target != null && prompt?.lease == target) {
-                parentGrant?.second?.close()
-                parentGrant = target to projects.authorizeAndReload(prompt, uri)
+            val activePrompt = projects.folderPrompt.value
+            if (target != null && activePrompt?.lease == target) {
+                val registration = projects.authorizeAndReload(activePrompt, uri)
+                if (target != current()) {
+                    runCatching { registration.close() }
+                    return@perform
+                }
+                val matchedProject = core.viewModel.value.localProjects.find {
+                    it.entryRelativePathOrDefault(activePrompt.entry) == activePrompt.entry
+                }
+                replaceParentGrant(target, registration, matchedProject?.id)
+                externalHtmlTabs.remove(target.owner.id)
                 return@perform
             }
             val project = projects.authorize(uri, path)
@@ -46,31 +53,37 @@ internal fun BrowserSession.Panels(stage: Stage, parentEntry: String?, candidate
             } else if (target == current()) {
                 val registration = projects.attach(project.id, target)
                 if (target != current()) {
-                    registration.close()
+                    runCatching { registration.close() }
                     return@perform
                 }
-                parentGrant?.second?.close()
-                parentGrant = target to registration
+                replaceParentGrant(target, registration, project.id)
+                externalHtmlTabs.remove(target.owner.id)
                 parentDismissed = target to path
                 services.webViewHost?.load(target, project.entryUrl)
             }
         }
     }
-    fun authorize(path: String, target: WebViewLease?) {
+    fun authorize(path: String, target: WebViewLease?, initial: Uri? = null) {
         requested = target to path
-        picker.launch(null)
+        picker.launch(initial?.takeIf { it != Uri.EMPTY })
     }
     val selected = panel
     Box(Modifier.fillMaxSize()) {
         if (selected == null) {
             val page = current()
-            val grantEntry = prompt?.takeIf { it.lease == page }?.entry ?: parentEntry
+            val activePrompt = prompt?.takeIf { it.lease == page }
+            val grantEntry = activePrompt?.entry ?: parentEntry
             if (projects != null && grantEntry != null && page != null && parentDismissed != (page to grantEntry)) {
                 Surface(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(12.dp),
                     shape = RoundedCornerShape(20.dp), tonalElevation = 8.dp) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton({ authorize(grantEntry, page) }) { Text("Grant parent folder and reload") }
-                        IconButton({ parentDismissed = page to grantEntry }) { Text("×") }
+                        TextButton({
+                            authorize(grantEntry, page, activePrompt?.initial?.takeIf { it != Uri.EMPTY })
+                        }) { Text("Grant parent folder and reload") }
+                        IconButton({
+                            parentDismissed = page to grantEntry
+                            activePrompt?.let(projects::dismissPrompt)
+                        }) { Text("×") }
                     }
                 }
             }
@@ -112,13 +125,32 @@ internal fun BrowserSession.Panels(stage: Stage, parentEntry: String?, candidate
                                 Button({ authorize(entry, null) }, enabled = projects != null && entry.isNotBlank()) {
                                     Text("Authorize local project folder")
                                 }
-                                for (project in model.localProjects) {
+                                for (project in model.localProjects) key(project.id) {
+                                    val revoked = project.id in revokedIds
                                     Row(verticalAlignment = Alignment.CenterVertically) {
-                                        TextButton({ closePanel(); open(project.entryUrl) }, Modifier.weight(1f)) {
-                                            Text(project.displayName)
-                                        }
-                                        TextButton({ perform { projects?.revoke(project.id) } }, enabled = projects != null) {
-                                            Text("Revoke")
+                                        if (revoked) {
+                                            Text(
+                                                "${project.displayName} (Revoked)",
+                                                Modifier.weight(1f).padding(horizontal = 12.dp, vertical = 8.dp),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                            TextButton(
+                                                onClick = {
+                                                    val projectEntry = project.entryRelativePathOrDefault(entry)
+                                                    val activePage = current()?.takeIf {
+                                                        model.tab?.url?.startsWith("https://${project.virtualHost}/") == true
+                                                    }
+                                                    authorize(projectEntry, activePage)
+                                                },
+                                                enabled = projects != null,
+                                            ) { Text("Reauthorize") }
+                                        } else {
+                                            TextButton({ closePanel(); open(project.entryUrl) }, Modifier.weight(1f)) {
+                                                Text(project.displayName)
+                                            }
+                                            TextButton({ perform { projects?.revoke(project.id) } }, enabled = projects != null) {
+                                                Text("Revoke")
+                                            }
                                         }
                                     }
                                 }
@@ -228,12 +260,28 @@ private fun BrowserSession.Extensions() {
             perform { runtime.importPackage(uri) }
     }
     if (runtime == null) Text("Extension service unavailable")
-    Button({ import.launch(ExtensionAcquisition.picker()) }, enabled = runtime != null) { Text("Import .crx or .zip") }
-    if (runtime is AndroidExtensionHost) ExtensionAcquisition.AdditionalSources(runtime) { perform(it) }
+    Button(
+        onClick = { runtime?.let { import.launch(it.packagePickerIntent()) } },
+        enabled = runtime != null,
+    ) { Text("Import .crx or .zip") }
+    if (runtime?.supportsRemotePackageInstall == true) {
+        var packageId by remember { mutableStateOf("") }
+        OutlinedTextField(
+            value = packageId,
+            onValueChange = { packageId = it.trim() },
+            singleLine = true,
+            label = { Text("Extension ID") },
+        )
+        Button(
+            enabled = isValidExtensionPackageId(packageId),
+            onClick = {
+                val requested = packageId
+                perform { runtime.installRemotePackage(requested) }
+            },
+        ) { Text("Install by extension ID") }
+    }
     val page = current()
-    if (runtime is AndroidExtensionHost && page != null && model.tab?.url?.startsWith("https://") == true &&
-        model.tab?.isLocalProject == false && model.extensions.any { it.enabled && it.name.contains("Ruffle", true) }
-    ) {
+    if (runtime != null && page != null && isEligibleForRuffle(model.tab, model.extensions)) {
         TextButton({ perform {
             runtime.setRuffleEnabled(page, true)
             if (current() == page) navigate(Navigation.Reload)

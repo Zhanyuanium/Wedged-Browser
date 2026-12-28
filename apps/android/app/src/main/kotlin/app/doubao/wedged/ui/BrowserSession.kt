@@ -1,13 +1,81 @@
 package app.doubao.wedged.ui
 
+import android.net.Uri
 import androidx.compose.runtime.*
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import app.doubao.wedged.core.*
 import app.doubao.wedged.motion.BrowserMotionController
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.yield
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+
+internal const val SURFACE_EXHAUSTED_MESSAGE =
+    "All browser surfaces are occupied by active/audible tabs or standalone apps. Close a panel or tab and retry."
+
+private val EXTENSION_ID_PATTERN = Regex("[a-p]{32}")
+
+internal fun isValidExtensionPackageId(id: String): Boolean = EXTENSION_ID_PATTERN.matches(id)
+
+internal fun isStandardHttpsWebUrl(url: String): Boolean {
+    val parsed = url.toHttpUrlOrNull() ?: return false
+    if (!parsed.isHttps) return false
+    val host = parsed.host.lowercase()
+    return host != "wedged.local" &&
+        !host.endsWith(".wedged.local") &&
+        host != "androidplatform.net" &&
+        !host.endsWith(".androidplatform.net") &&
+        !host.endsWith(".invalid")
+}
+
+internal fun isEligibleForRuffle(
+    tab: TabNode?,
+    extensions: List<InstalledExtensionInfo>,
+): Boolean = tab != null &&
+    !tab.isLocalProject &&
+    isStandardHttpsWebUrl(tab.url) &&
+    extensions.any { it.enabled && it.name.contains("Ruffle", ignoreCase = true) }
+
+internal fun LocalProjectInfo.entryRelativePathOrDefault(defaultEntry: String = "index.html"): String {
+    val encodedPath = entryUrl.toHttpUrlOrNull()?.encodedPath?.removePrefix("/").orEmpty()
+    if (encodedPath.isBlank()) return defaultEntry
+    return runCatching {
+        encodedPath.split('/')
+            .joinToString("/") { URLDecoder.decode(it.replace("+", "%2B"), StandardCharsets.UTF_8) }
+            .ifBlank { defaultEntry }
+    }.getOrDefault(defaultEntry)
+}
+
+internal suspend fun acquireTabWithFallback(
+    acquire: suspend () -> WebViewLease?,
+    hasPopup: () -> Boolean,
+    closePopup: suspend () -> Unit,
+    hasDevTools: () -> Boolean,
+    closeDevTools: suspend () -> Unit,
+    onExhausted: (String) -> Unit,
+): WebViewLease? {
+    acquire()?.let { return it }
+    if (hasPopup()) {
+        closePopup()
+        acquire()?.let { return it }
+    }
+    if (hasDevTools()) {
+        closeDevTools()
+        acquire()?.let { return it }
+    }
+    onExhausted(SURFACE_EXHAUSTED_MESSAGE)
+    return null
+}
+
+internal data class ScopedGrant(
+    val lease: WebViewLease,
+    val registration: AutoCloseable,
+    val projectId: String? = null,
+)
 
 internal val Space.tabs get() = pinnedTabs + treeTabs
 internal fun Space.hero(selected: String?): TabNode? = tabs.let { all ->
@@ -38,9 +106,86 @@ internal class BrowserSession(
     var query by mutableStateOf(TextFieldValue())
     var retry by mutableIntStateOf(0)
     var parentDismissed by mutableStateOf<Pair<WebViewLease, String>?>(null)
-    var parentGrant: Pair<WebViewLease, AutoCloseable>? = null
+    private val parentGrants = mutableMapOf<WebViewLease, ScopedGrant>()
+    private val externalGrants = mutableMapOf<WebViewLease, AutoCloseable>()
+    val externalHtmlTabs = mutableStateMapOf<String, Uri>()
     var popupTarget by mutableStateOf<WebViewLease?>(null)
     val zones = HitZones()
+
+    fun replaceParentGrant(target: WebViewLease, registration: AutoCloseable, projectId: String? = null) {
+        releaseExternalGrant(target)
+        parentGrants.put(target, ScopedGrant(target, registration, projectId))?.let {
+            runCatching { it.registration.close() }
+        }
+    }
+
+    fun releaseParentGrant(target: WebViewLease) {
+        parentGrants.remove(target)?.let { runCatching { it.registration.close() } }
+    }
+
+    fun replaceExternalGrant(target: WebViewLease, registration: AutoCloseable) {
+        externalGrants.put(target, registration)?.let { runCatching { it.close() } }
+    }
+
+    fun releaseExternalGrant(target: WebViewLease) {
+        externalGrants.remove(target)?.let { runCatching { it.close() } }
+    }
+
+    fun clearRevokedGrants(revokedIds: Set<String>): Set<WebViewLease> {
+        if (revokedIds.isEmpty()) return emptySet()
+        val affected = mutableSetOf<WebViewLease>()
+        val iterator = parentGrants.entries.iterator()
+        while (iterator.hasNext()) {
+            val (_, grant) = iterator.next()
+            if (grant.projectId != null && grant.projectId in revokedIds) {
+                iterator.remove()
+                runCatching { grant.registration.close() }
+                if (parentDismissed?.first == grant.lease) parentDismissed = null
+                affected += grant.lease
+            }
+        }
+        return affected
+    }
+
+    fun releaseAllGrants(target: WebViewLease) {
+        releaseExternalGrant(target)
+        releaseParentGrant(target)
+        if (parentDismissed?.first == target) parentDismissed = null
+        services.localProjects?.folderPrompt?.value?.takeIf { it.lease == target }?.let {
+            services.localProjects.dismissPrompt(it)
+        }
+    }
+
+    suspend fun acquireTabSurface(host: WebViewHost, owner: SurfaceOwner): WebViewLease? =
+        acquireTabWithFallback(
+            acquire = { host.acquire(owner) },
+            hasPopup = { panel == Panel.Popup || services.extensions?.popup?.value != null },
+            closePopup = {
+                if (panel == Panel.Popup) {
+                    popupTarget = null
+                    panel = null
+                }
+                services.extensions?.closePopup()
+            },
+            hasDevTools = { panel == Panel.Inspector || services.devTools?.frontend?.value != null },
+            closeDevTools = {
+                if (panel == Panel.Inspector) panel = null
+                services.devTools?.close()
+                yield()
+            },
+            onExhausted = { message -> report(IllegalStateException(message)) },
+        )
+
+    fun openExternalHtml(uri: Uri) {
+        focused = false
+        if (panel != null) closePanel()
+        motion.settleDrawer(open = false)
+        val space = model.activeSpaceId
+        perform {
+            val tab = core.openTab("about:blank", space, null, true, false)
+            externalHtmlTabs[tab.id] = uri
+        }
+    }
 
     fun report(e: Exception) {
         if (e is CancellationException) throw e
@@ -117,7 +262,14 @@ internal class BrowserSession(
             else -> {
                 val target = current()
                 if (target == null) open(item.urlOrAction)
-                else services.webViewHost?.load(target, item.urlOrAction)
+                else {
+                    externalHtmlTabs.remove(target.owner.id)
+                    releaseExternalGrant(target)
+                    services.localProjects?.folderPrompt?.value?.takeIf { it.lease == target }?.let {
+                        services.localProjects.dismissPrompt(it)
+                    }
+                    services.webViewHost?.load(target, item.urlOrAction)
+                }
             }
         }
     }
