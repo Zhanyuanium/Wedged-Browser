@@ -9,13 +9,20 @@ import app.doubao.wedged.localfiles.relativePath
 import java.io.File
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
 /** Chromium publishes compiled frontend resources by revision, including lazy panel chunks. */
 internal class InspectorAssets(root: File, private val hash: String) {
     private val dir = File(root, "inspector/$hash")
-    private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).build()
+    internal val client = OkHttpClient.Builder()
+        .callTimeout(30, TimeUnit.SECONDS)
+        .connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .build()
 
     fun asset(path: String): File {
         require(relativePath("/$path") == path && path.matches(Regex("[a-zA-Z0-9_./@+-]+")))

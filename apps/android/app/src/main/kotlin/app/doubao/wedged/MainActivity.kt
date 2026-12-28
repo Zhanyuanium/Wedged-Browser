@@ -1,5 +1,7 @@
 package app.doubao.wedged
 
+import android.content.Intent
+import android.net.Uri
 import android.os.Bundle
 import android.util.Log
 import androidx.activity.ComponentActivity
@@ -18,11 +20,31 @@ import app.doubao.wedged.motion.BrowserMotionController
 import app.doubao.wedged.ui.BrowserScreen
 import kotlinx.coroutines.CancellationException
 
+internal fun isExternalHtmlViewIntent(action: String?, scheme: String?, mimeType: String?): Boolean {
+    if (action != Intent.ACTION_VIEW) return false
+    if (!scheme.equals("content", ignoreCase = true)) return false
+    val baseMime = mimeType?.substringBefore(';')?.trim()
+    return baseMime == null || baseMime.equals("text/html", ignoreCase = true)
+}
+
+internal fun extractExternalHtmlUri(intent: Intent?, resolvedMimeType: String? = intent?.type): Uri? {
+    val data = intent?.data ?: return null
+    return data.takeIf { isExternalHtmlViewIntent(intent.action, data.scheme, resolvedMimeType) }
+}
+
 class MainActivity : ComponentActivity() {
     private val app get() = application as WedgedApplication
+    private var pendingExternalHtml by mutableStateOf<Uri?>(null)
+
+    private fun handleIncomingIntent(incoming: Intent?) {
+        val mime = incoming?.type
+            ?: incoming?.data?.let { runCatching { contentResolver.getType(it) }.getOrNull() }
+        extractExternalHtmlUri(incoming, mime)?.let { pendingExternalHtml = it }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null) handleIncomingIntent(intent)
         enableEdgeToEdge()
         setContent {
             var services by remember { mutableStateOf<PlatformServices?>(null) }
@@ -44,11 +66,23 @@ class MainActivity : ComponentActivity() {
                 }
             }
             val ready = services
-            if (ready != null) BrowserScreen(ready, PROFILE)
-            else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            if (ready != null) {
+                BrowserScreen(
+                    services = ready,
+                    profile = PROFILE,
+                    externalHtml = pendingExternalHtml,
+                    onExternalHtmlConsumed = { pendingExternalHtml = null },
+                )
+            } else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 failure?.let { Text(it) } ?: CircularProgressIndicator()
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
     }
 
     override fun onStop() {

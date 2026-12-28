@@ -1,8 +1,25 @@
 package app.doubao.wedged.webview
 
+import android.os.Bundle
 import android.webkit.WebResourceRequest
+import app.doubao.wedged.core.AdblockSummary
+import app.doubao.wedged.core.BrowserViewModel
+import app.doubao.wedged.core.CoreService
 import app.doubao.wedged.core.CosmeticFilterResult
 import app.doubao.wedged.core.NavigationHistoryEntry
+import app.doubao.wedged.core.NavigationHistorySnapshot
+import app.doubao.wedged.core.Space
+import app.doubao.wedged.core.SurfaceOwner
+import app.doubao.wedged.core.SurfaceRole
+import app.doubao.wedged.core.TabMemoryTier
+import app.doubao.wedged.core.TabNode
+import java.lang.reflect.Proxy
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -75,5 +92,372 @@ class WebViewContractTest {
         assertTrue(source.contains("\\\"ad\\\""))
         assertTrue(source.endsWith("run();"))
         assertEquals(source, CosmeticFilterResult(listOf(".ad"), source).source())
+    }
+
+    private enum class FakeBitmapConfig { HARDWARE, ARGB_8888 }
+
+    private class FakeBitmap(
+        val id: String,
+        val config: FakeBitmapConfig,
+        var recycled: Boolean = false,
+    )
+
+    @Test fun hardwareBitmapCopiesToArgb8888AndRecyclesOnlyTemporaryCopyOnSuccessAndFailure() {
+        // 1. HARDWARE bitmap succeeds: copies to immutable ARGB_8888, compresses copy, recycles copy, keeps original.
+        val cachedHw = FakeBitmap("cached-hw", FakeBitmapConfig.HARDWARE)
+        var createdCopy: FakeBitmap? = null
+        val steps = mutableListOf<String>()
+        val encoded = encodeCompressibleBitmap(
+            bitmap = cachedHw,
+            hardwareConfig = FakeBitmapConfig.HARDWARE,
+            softwareConfig = FakeBitmapConfig.ARGB_8888,
+            configOf = { it.config },
+            copy = { src, targetConfig, mutable ->
+                assertSame(cachedHw, src)
+                assertEquals(FakeBitmapConfig.ARGB_8888, targetConfig)
+                assertFalse(mutable)
+                steps += "copy:${targetConfig.name}"
+                FakeBitmap("temp-sw", targetConfig).also { createdCopy = it }
+            },
+            recycle = { bmp ->
+                steps += "recycle:${bmp.id}"
+                bmp.recycled = true
+            },
+            compress = { bmp ->
+                steps += "compress:${bmp.id}"
+                assertNotSame("Must never call compress directly on HARDWARE bitmap", cachedHw, bmp)
+                true
+            },
+        )
+        assertTrue(encoded)
+        assertEquals(listOf("copy:ARGB_8888", "compress:temp-sw", "recycle:temp-sw"), steps)
+        assertTrue(checkNotNull(createdCopy).recycled)
+        assertFalse("Cached HARDWARE bitmap must never be recycled", cachedHw.recycled)
+
+        // 2. HARDWARE bitmap compression throws: finally block still recycles temp copy and spares original.
+        val throwingHw = FakeBitmap("cached-hw-2", FakeBitmapConfig.HARDWARE)
+        var throwingCopy: FakeBitmap? = null
+        assertThrows(IllegalStateException::class.java) {
+            encodeCompressibleBitmap(
+                bitmap = throwingHw,
+                hardwareConfig = FakeBitmapConfig.HARDWARE,
+                softwareConfig = FakeBitmapConfig.ARGB_8888,
+                configOf = { it.config },
+                copy = { _, targetConfig, mutable ->
+                    assertFalse(mutable)
+                    FakeBitmap("temp-sw-2", targetConfig).also { throwingCopy = it }
+                },
+                recycle = { it.recycled = true },
+                compress = { error("encode failure") },
+            )
+        }
+        assertTrue("Temporary software copy must be recycled even when compress throws", checkNotNull(throwingCopy).recycled)
+        assertFalse("Original cached bitmap must not be recycled on failure", throwingHw.recycled)
+
+        // 3. HARDWARE bitmap copy returns null: skips compression gracefully without recycling original.
+        var compressCalled = false
+        val uncopyableHw = FakeBitmap("cached-hw-3", FakeBitmapConfig.HARDWARE)
+        val skipped = encodeCompressibleBitmap(
+            bitmap = uncopyableHw,
+            hardwareConfig = FakeBitmapConfig.HARDWARE,
+            softwareConfig = FakeBitmapConfig.ARGB_8888,
+            configOf = { it.config },
+            copy = { _, _, _ -> null },
+            recycle = { it.recycled = true },
+            compress = { compressCalled = true; true },
+        )
+        assertFalse(skipped)
+        assertFalse(compressCalled)
+        assertFalse(uncopyableHw.recycled)
+
+        // 4. Already-software ARGB_8888 bitmap: compresses directly without copying or recycling cached bitmap.
+        val cachedSw = FakeBitmap("cached-sw", FakeBitmapConfig.ARGB_8888)
+        var copyInvoked = false
+        assertTrue(
+            encodeCompressibleBitmap(
+                bitmap = cachedSw,
+                hardwareConfig = FakeBitmapConfig.HARDWARE,
+                softwareConfig = FakeBitmapConfig.ARGB_8888,
+                configOf = { it.config },
+                copy = { _, _, _ -> copyInvoked = true; null },
+                recycle = { it.recycled = true },
+                compress = { assertSame(cachedSw, it); true },
+            ),
+        )
+        assertFalse(copyInvoked)
+        assertFalse(cachedSw.recycled)
+    }
+
+    @Test fun scrollSettleRefreshesPreviewOnlyWhileEvictionAndCheckpointRunFullSaveState() {
+        val tab = TabNode(
+            id = "tab-1",
+            spaceId = "space-1",
+            parentTabId = null,
+            orderKey = "a",
+            title = "Article",
+            url = "https://example.org/article",
+            faviconUrl = null,
+            isPinned = false,
+            isActive = true,
+            isLoading = false,
+            canGoBack = false,
+            canGoForward = false,
+            isMuted = false,
+            isAudible = false,
+            memoryTier = TabMemoryTier.Active,
+            blockedCount = 0,
+            isLocalProject = false,
+            localOrigin = null,
+            lastActiveUnixMs = 1L,
+            depth = 0,
+        )
+        val vm = MutableStateFlow(
+            BrowserViewModel(
+                activeSpaceId = "space-1",
+                activeTabId = "tab-1",
+                spaces = listOf(Space("space-1", "Main", "globe", "#000000", "a", emptyList(), listOf(tab))),
+                adblock = AdblockSummary(true, 0L, 0, false),
+                extensions = emptyList(),
+                pwaApps = emptyList(),
+                localProjects = emptyList(),
+                syncPendingOpCount = 0L,
+                deviceNodeId = "node-1",
+            ),
+        )
+        val savedHistories = mutableListOf<Pair<String, NavigationHistorySnapshot>>()
+        val coreService = Proxy.newProxyInstance(
+            CoreService::class.java.classLoader,
+            arrayOf(CoreService::class.java),
+        ) { _, method, args ->
+            when (method.name) {
+                "getViewModel" -> vm
+                "saveTabHistorySnapshot" -> {
+                    savedHistories += (args[0] as String) to (args[1] as NavigationHistorySnapshot)
+                    Unit
+                }
+                "saveTabNativeState" -> Unit
+                else -> error("Unexpected CoreService call: ${method.name}")
+            }
+        } as CoreService
+
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val checkpoints = Checkpoints(
+                scope = scope,
+                previewsOrNull = null,
+                missing = emptySet(),
+                mainDispatcher = Dispatchers.Unconfined,
+                ioDispatcher = Dispatchers.Unconfined,
+                versionProvider = { "1/test" },
+            )
+            var previewRefreshes = 0
+            var historyCaptures = 0
+            var nativeStateCaptures = 0
+            var liveUrl: String? = null
+            val snapshot = NavigationHistorySnapshot(
+                currentIndex = 0,
+                entries = listOf(NavigationHistoryEntry("https://example.org/article", "Article")),
+                scrollX = 0.0,
+                scrollY = 480.0,
+            )
+            val target = object : CheckpointTarget {
+                override val owner = SurfaceOwner("personal", "tab-1", SurfaceRole.Tab)
+                override val core: CoreService = coreService
+                override val currentPageUrl: String? get() = liveUrl
+                override fun refreshPreview(): Job {
+                    previewRefreshes++
+                    return Job().apply { complete() }
+                }
+                override fun captureHistory(): NavigationHistorySnapshot {
+                    historyCaptures++
+                    return snapshot
+                }
+                override fun captureNativeState(): Bundle? {
+                    nativeStateCaptures++
+                    return null
+                }
+            }
+
+            // Blank / unnavigated WebView does not overwrite a good cached preview.
+            assertNull(checkpoints.capturePreview(target))
+            assertEquals(0, previewRefreshes)
+            assertEquals(0, nativeStateCaptures)
+
+            // Scroll settle (120ms debounce) path: lightweight preview refresh ONLY, zero saveState/Parcel.
+            liveUrl = "https://example.org/article"
+            assertNotNull(checkpoints.capturePreview(target))
+            assertNotNull(checkpoints.capturePreview(target))
+            assertEquals(2, previewRefreshes)
+            assertEquals(0, historyCaptures)
+            assertEquals("Scroll settle must never invoke WebViewCompat.saveState()", 0, nativeStateCaptures)
+            assertTrue(savedHistories.isEmpty())
+
+            // Zero remaining cleanup budget skips work immediately.
+            assertTrue(checkpoints.capture(target, CleanupBudget(10L) { 50L }).isEmpty())
+            assertEquals(0, nativeStateCaptures)
+
+            // Eviction / background checkpoint path: runs full history + saveState capture and persists snapshot.
+            val jobs = checkpoints.capture(target, CleanupBudget(Long.MAX_VALUE) { 100L })
+            assertEquals(2, jobs.size)
+            assertEquals(3, previewRefreshes)
+            assertEquals(1, historyCaptures)
+            assertEquals(1, nativeStateCaptures)
+            assertEquals(listOf("tab-1" to snapshot), savedHistories)
+            assertEquals(snapshot, checkpoints.acquired(target.owner)?.history)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun restoringAndLoadingAlwaysResetAcrossErrorsCancellationsInterceptsAndRedirects() {
+        var observedRestoring = false
+        val state = SurfaceLoadState { observedRestoring = it }
+
+        // 1. restoreTab() early-exit preconditions and aborted/cancelled coroutine before load launches.
+        assertFalse(state.beginRestore(targetUrl = "about:blank", currentViewUrl = null))
+        assertFalse(observedRestoring)
+        assertFalse(state.beginRestore(targetUrl = "https://example.org", currentViewUrl = "https://live.org"))
+        assertFalse(observedRestoring)
+        assertTrue(state.beginRestore(targetUrl = "https://example.org", currentViewUrl = null))
+        assertTrue(observedRestoring)
+        state.onRestoreAborted()
+        assertFalse(state.restoring)
+        assertFalse(observedRestoring)
+
+        // 2. prepareDocument() with non-http(s) URL or cancelled/failed coroutine clears pending, restoring & loading.
+        assertTrue(state.beginRestore("https://example.org", null))
+        state.onPageStarted()
+        assertNull(state.beginPrepare("javascript:alert(1)") {})
+        assertNull(state.pending)
+        assertFalse(state.restoring)
+        assertFalse(state.loading)
+
+        assertTrue(state.beginRestore("https://example.org", null))
+        state.onPageStarted()
+        assertNotNull(state.beginPrepare("https://example.org") {})
+        assertNotNull(state.pending)
+        state.abortPrepare()
+        assertNull(state.pending)
+        assertFalse(state.restoring)
+        assertFalse(state.loading)
+
+        // 3. Subframe errors do not clear main-frame state; main-frame errors (network & HTTP) reset immediately.
+        assertTrue(state.beginRestore("https://example.org", null))
+        state.onPageStarted()
+        assertFalse(state.onReceivedError(isForMainFrame = false))
+        assertFalse(state.onReceivedHttpError(isForMainFrame = false))
+        assertTrue(state.restoring)
+        assertTrue(state.loading)
+
+        assertTrue(state.onReceivedError(isForMainFrame = true))
+        assertFalse(state.restoring)
+        assertFalse(state.loading)
+
+        assertTrue(state.beginRestore("https://example.org", null))
+        state.onPageStarted()
+        assertTrue(state.onReceivedHttpError(isForMainFrame = true))
+        assertFalse(state.restoring)
+        assertFalse(state.loading)
+
+        // 4. shouldOverrideUrlLoading intercepting main-frame navigation resets pending, restoring & loading.
+        assertTrue(state.beginRestore("https://example.org", null))
+        state.onPageStarted()
+        state.beginPrepare("https://example.org/next") {}
+        state.onMainFrameOverrideIntercepted()
+        assertNull(state.pending)
+        assertFalse(state.restoring)
+        assertFalse(state.loading)
+
+        // 5. onPageFinished redirect / SPA replaceState URL mismatch or error URL resets loading & restoring immediately.
+        assertTrue(state.beginRestore("https://example.org/login", null))
+        state.onPageStarted()
+        assertFalse(
+            state.onPageFinished(
+                finishedUrl = "https://example.org/login",
+                sourceUrl = "https://example.org/dashboard",
+                viewUrl = "https://example.org/dashboard",
+            ),
+        )
+        assertFalse(state.loading)
+        assertFalse(state.restoring)
+
+        assertTrue(state.beginRestore("https://example.org", null))
+        state.onPageStarted()
+        assertFalse(state.onPageFinished("chrome-error://chromewebdata/", "https://example.org", "chrome-error://chromewebdata/"))
+        assertFalse(state.loading)
+        assertFalse(state.restoring)
+
+        // 6. Matching onPageFinished clears loading and visual commit / fallback timeout clears restoring.
+        assertTrue(state.beginRestore("https://example.org", null))
+        val doc = state.onPageStarted()
+        assertTrue(state.onPageFinished("https://example.org", "https://example.org", "https://example.org"))
+        assertFalse(state.loading)
+        assertTrue(state.restoring)
+        state.onVisualCommitComplete(doc - 1) // stale generation ignored
+        assertTrue(state.restoring)
+        state.onVisualCommitComplete(doc)
+        assertFalse(state.restoring)
+
+        assertTrue(state.beginRestore("https://example.org", null))
+        val doc2 = state.onPageStarted()
+        assertTrue(state.onPageFinished("https://example.org", "https://example.org", "https://example.org"))
+        state.onRestoreFallbackTimeout(doc2 - 1)
+        assertTrue(state.restoring)
+        state.onRestoreFallbackTimeout(doc2)
+        assertFalse(state.restoring)
+    }
+
+    @Test fun registerAndDocumentProbeEnforceIdenticalStrictHttpsContract() {
+        // Valid strict-HTTPS origins and main-frame non-virtual document probes.
+        for ((host, port, raw) in listOf(
+            Triple("example.org", -1, "https://example.org"),
+            Triple("EXAMPLE.ORG", 443, "https://EXAMPLE.ORG:443/"),
+        )) {
+            assertTrue(isStrictHttpsEndpoint("https", host, port, userInfo = null))
+            assertTrue(isValidHttpsOrigin("https", host, port, null, "/", null, null, raw))
+            assertTrue(isDocumentProbeCandidate(isForMainFrame = true, "https", host, port, userInfo = null))
+        }
+
+        // Scheme, port, userInfo, and host violations must be rejected identically by register and documentProbe.
+        data class Case(val scheme: String?, val host: String?, val port: Int, val userInfo: String?, val raw: String)
+        val rejected = listOf(
+            Case("http", "example.org", -1, null, "http://example.org"),
+            Case("http", "example.org", 80, null, "http://example.org:80"),
+            Case("HTTPS", "example.org", -1, null, "HTTPS://example.org"),
+            Case("ftp", "example.org", -1, null, "ftp://example.org"),
+            Case(null, "example.org", -1, null, "example.org"),
+            Case("https", "example.org", 8443, null, "https://example.org:8443"),
+            Case("https", "example.org", 80, null, "https://example.org:80"),
+            Case("https", "example.org", 0, null, "https://example.org:0"),
+            Case("https", "example.org", -1, "user:pass", "https://user:pass@example.org"),
+            Case("https", "example.org", 443, "user", "https://user@example.org:443"),
+            Case("https", "example.org", -1, "", "https://@example.org"),
+            Case("https", "example.org.", -1, null, "https://example.org."),
+            Case("https", "", -1, null, "https://"),
+            Case("https", null, -1, null, "https://"),
+        )
+        for (c in rejected) {
+            assertFalse("Endpoint should be rejected: $c", isStrictHttpsEndpoint(c.scheme, c.host, c.port, c.userInfo))
+            assertFalse(
+                "Origin register should be rejected: $c",
+                isValidHttpsOrigin(c.scheme, c.host, c.port, c.userInfo, "", null, null, c.raw),
+            )
+            assertFalse(
+                "Document probe should be rejected: $c",
+                isDocumentProbeCandidate(isForMainFrame = true, c.scheme, c.host, c.port, c.userInfo),
+            )
+        }
+
+        // Subframe requests and virtual hosts are never eligible for documentProbe.
+        assertFalse(isDocumentProbeCandidate(isForMainFrame = false, "https", "example.org", -1, null))
+        for (virtualHost in listOf("background.wedged.local", "abc.ext.wedged.local", "proj.local.androidplatform.net")) {
+            assertTrue(isValidHttpsOrigin("https", virtualHost, -1, null, "", null, null, "https://$virtualHost"))
+            assertFalse(isDocumentProbeCandidate(isForMainFrame = true, "https", virtualHost, -1, null))
+        }
+
+        // Non-root path, query, or fragment are rejected for origin registration.
+        assertFalse(isValidHttpsOrigin("https", "example.org", -1, null, "/app", null, null, "https://example.org/app"))
+        assertFalse(isValidHttpsOrigin("https", "example.org", -1, null, "/", "a=1", null, "https://example.org/?a=1"))
+        assertFalse(isValidHttpsOrigin("https", "example.org", -1, null, "/", null, "top", "https://example.org/#top"))
     }
 }

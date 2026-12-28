@@ -69,6 +69,60 @@ private fun denied() = WebResourceResponse(
 
 internal fun String.isVirtual() = endsWith(".wedged.local") || endsWith(".local.androidplatform.net")
 
+private val STRICT_HTTPS_PORTS = setOf(-1, 443)
+private val ROOT_ORIGIN_PATHS = setOf("", "/")
+
+/**
+ * Shared strict-HTTPS contract for route registration, virtual hosts, and document probes:
+ * `https` scheme, default/443 port, no `userInfo`, and a non-empty canonical host without a
+ * trailing dot.
+ */
+internal fun isStrictHttpsEndpoint(
+    scheme: String?,
+    rawHost: String?,
+    port: Int,
+    userInfo: String?,
+): Boolean {
+    val host = rawHost?.lowercase() ?: return false
+    return scheme == "https" &&
+        userInfo == null &&
+        port in STRICT_HTTPS_PORTS &&
+        host.isNotEmpty() &&
+        !host.endsWith('.')
+}
+
+internal fun isValidHttpsOrigin(
+    scheme: String?,
+    rawHost: String?,
+    port: Int,
+    userInfo: String?,
+    path: String?,
+    query: String?,
+    fragment: String?,
+    rawUri: String,
+): Boolean = isStrictHttpsEndpoint(scheme, rawHost, port, userInfo) &&
+    query == null &&
+    fragment == null &&
+    path.orEmpty() in ROOT_ORIGIN_PATHS &&
+    rawUri.toHttpUrlOrNull() != null
+
+internal fun isDocumentProbeCandidate(
+    isForMainFrame: Boolean,
+    scheme: String?,
+    rawHost: String?,
+    port: Int,
+    userInfo: String?,
+): Boolean {
+    if (!isForMainFrame || !isStrictHttpsEndpoint(scheme, rawHost, port, userInfo)) return false
+    return !rawHost!!.lowercase().isVirtual()
+}
+
+internal fun Uri.isStrictHttpsEndpoint(): Boolean =
+    isStrictHttpsEndpoint(scheme, host, port, userInfo)
+
+internal fun Uri.isValidHttpsOrigin(): Boolean =
+    isValidHttpsOrigin(scheme, host, port, userInfo, path, query, fragment, toString())
+
 /** Only immutable lease data and concurrent/volatile fields are read by Chromium's IO thread. */
 internal class Requests(
     private val lease: WebViewLease,
@@ -81,8 +135,7 @@ internal class Requests(
     @Volatile var source: String? = null
 
     fun register(origin: Uri, handler: GetHandler): AutoCloseable {
-        require(origin.scheme == "https" && origin.userInfo == null && origin.query == null &&
-            origin.fragment == null && origin.path.orEmpty() in setOf("", "/") && origin.port in setOf(-1, 443))
+        require(origin.isValidHttpsOrigin())
         val host = requireNotNull(origin.toString().toHttpUrlOrNull()).host
         val route = Route(handler)
         check(routes.putIfAbsent(host, route) == null) { "Origin already registered" }
@@ -91,12 +144,11 @@ internal class Requests(
 
     fun get(request: WebResourceRequest): WebResourceResponse? {
         val uri = request.url
+        val rawHost = uri.host
         if (uri.scheme != "https" && uri.scheme != "http") return null
-        val host = uri.host?.lowercase()?.trimEnd('.') ?: return null
+        val host = rawHost?.lowercase()?.trimEnd('.') ?: return null
         if (host.isVirtual()) {
-            if (!valid() || uri.scheme != "https" || uri.userInfo != null ||
-                (uri.port != -1 && uri.port != 443) || uri.host?.endsWith('.') == true
-            ) return denied()
+            if (!valid() || !uri.isStrictHttpsEndpoint()) return denied()
             val route = routes[host] ?: return denied()
             val response = runCatching { route.handler.handle(request) }.getOrNull() ?: return denied()
             if (valid() && routes[host] === route) return response
@@ -111,7 +163,9 @@ internal class Requests(
         val url = uri.toString()
         val page = if (request.isForMainFrame) url else source ?: url
         fun documentProbe(): WebResourceResponse? {
-            if (!request.isForMainFrame || uri.scheme != "https" || uri.port !in setOf(-1, 443)) return null
+            if (!isDocumentProbeCandidate(request.isForMainFrame, uri.scheme, rawHost, uri.port, uri.userInfo)) {
+                return null
+            }
             val route = routes[host] ?: return null
             return runCatching { route.handler.handle(request) }.getOrNull()
         }

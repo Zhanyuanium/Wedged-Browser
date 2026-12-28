@@ -5,6 +5,7 @@ import android.os.SystemClock
 import android.util.Log
 import app.doubao.wedged.core.PlatformServices
 import app.doubao.wedged.core.WebViewHost
+import app.doubao.wedged.core.WebViewLease
 import app.doubao.wedged.extensions.AndroidExtensionHost
 import app.doubao.wedged.ffi.EngineCoreService
 import app.doubao.wedged.ffi.RustWedgedEngineClient
@@ -48,5 +49,20 @@ class WedgedApplication : Application() {
         if (!graph.isCompleted || graph.isCancelled) return
         val deadline = SystemClock.uptimeMillis() + WebViewHost.BACKGROUND_BUDGET_MS
         process.launch { graph.await().webViewHost?.checkpoint(deadline) }
+    }
+
+    internal fun releaseLease(lease: WebViewLease) {
+        if (!graph.isCompleted || graph.isCancelled) return
+        process.launch {
+            runCatching { graph.await().webViewHost?.release(lease) }
+                .onFailure { Log.w("Wedged", "Failed to release lease (${it.javaClass.simpleName})") }
+        }
+    }
+
+    internal fun launchProcessCleanup(block: suspend () -> Unit) {
+        process.launch {
+            runCatching { block() }
+                .onFailure { Log.w("Wedged", "Process cleanup failed (${it.javaClass.simpleName})") }
+        }
     }
 }

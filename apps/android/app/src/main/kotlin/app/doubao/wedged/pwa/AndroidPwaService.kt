@@ -10,6 +10,7 @@ import androidx.core.content.pm.ShortcutManagerCompat
 import androidx.core.graphics.drawable.IconCompat
 import app.doubao.wedged.core.*
 import java.io.File
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -33,9 +34,11 @@ internal fun withinScope(start: String, scope: String, url: String): Boolean {
     return target.encodedPath == path || target.encodedPath.startsWith(path.trimEnd('/') + "/")
 }
 
+internal fun expectedLaunchDataString(id: String): String = "wedged://pwa/${shortcutId(id)}"
+
 internal fun launchIntent(context: Context, id: String) = Intent(context, PwaStandaloneActivity::class.java)
     .setAction(Intent.ACTION_VIEW)
-    .setData(Uri.parse("wedged://pwa/${shortcutId(id)}"))
+    .setData(Uri.parse(expectedLaunchDataString(id)))
     .putExtra(PwaStandaloneActivity.EXTRA_ID, id)
     .addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_MULTIPLE_TASK)
 
@@ -43,7 +46,15 @@ class AndroidPwaService(context: Context, private val core: CoreService, interna
     private val app = context.applicationContext
     private val icons = File(app.filesDir, "pwa-icons")
     private val requests = app.getSharedPreferences("pin-requests", Context.MODE_PRIVATE)
-    private val client by lazy { OkHttpClient.Builder().followRedirects(false).followSslRedirects(false).build() }
+    private val client by lazy {
+        OkHttpClient.Builder()
+            .callTimeout(15, TimeUnit.SECONDS)
+            .connectTimeout(10, TimeUnit.SECONDS)
+            .readTimeout(15, TimeUnit.SECONDS)
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .build()
+    }
 
     override suspend fun discover(pageUrl: String, manifestUrl: String) = withContext(Dispatchers.IO) {
         val page = pageUrl.toHttpUrlOrNull() ?: return@withContext null

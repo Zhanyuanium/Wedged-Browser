@@ -1,6 +1,6 @@
 package app.doubao.wedged.core
 
-// [STORE-GATE: ANDROID-PLAY] D adds remote acquisition only under src/directDist/extensions.
+// [STORE-GATE: ANDROID-PLAY] Remote extension acquisition exists only under src/directDist.
 internal object Distribution {
     const val localImportsOnly = false
 }

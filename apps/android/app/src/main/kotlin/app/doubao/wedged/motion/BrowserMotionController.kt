@@ -11,6 +11,11 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.sign
 
+internal const val MAX_FRAME_DELTA_SECONDS = 0.05f
+
+internal fun clampFrameDeltaSeconds(previousFrameNanos: Long, frameTimeNanos: Long): Float =
+    ((frameTimeNanos - previousFrameNanos).coerceAtLeast(0L) * 1e-9f).coerceAtMost(MAX_FRAME_DELTA_SECONDS)
+
 internal data class CommitEvent(val track: MotionTrack, val id: String, val generation: Long)
 
 /** Main-thread, window-local. Positive drag and release velocity travel towards Next. */
@@ -38,12 +43,15 @@ class BrowserMotionController : MotionController {
     private var reversalFrom = 0
     private var dragging = false
     private var flying = false
+    internal val isDragging: Boolean get() = dragging
+    internal val isFlying: Boolean get() = flying
     private val page = Spring()
     private val scroll = ScrollShrink()
     private val drawer = Spring()
     private val prediction = Spring()
     internal var density = 1f
     internal var stiffness = 500f
+    internal var dampingRatio = 1f
     // Publish identity and position in the same Compose snapshot. No per-frame
     // flow collector/recomposition is needed to move the three layers.
     internal var center by mutableStateOf<Pair<MotionTrack, String>?>(null)
@@ -219,27 +227,31 @@ class BrowserMotionController : MotionController {
     }
 
     internal fun advance(seconds: Float): Boolean {
+        if (!seconds.isFinite()) return flying || scroll.follower.moving || drawer.moving || prediction.moving
+        val dt = seconds.coerceIn(0f, MAX_FRAME_DELTA_SECONDS)
         if (flying) {
             val current = checkNotNull(state.value)
-            progress = page.advance(seconds, stiffness).coerceIn(
+            progress = page.advance(dt, stiffness, dampingRatio).coerceIn(
                 if (current.previousId == null) 0f else -1f,
                 if (current.nextId == null) 0f else 1f,
             )
             if (page.moving) state.value = current.copy(progress = progress) else arrive(current)
         }
-        shrink = scroll.follower.advance(seconds, stiffness)
-        drawerProgress = drawer.advance(seconds, stiffness).coerceIn(0f, 1f)
-        backProgress = prediction.advance(seconds, stiffness)
+        // Keep the scroll-shrink follower critically damped for monotonic capsule scaling.
+        shrink = scroll.follower.advance(dt, stiffness, 1f)
+        drawerProgress = drawer.advance(dt, stiffness, dampingRatio).coerceIn(0f, 1f)
+        backProgress = prediction.advance(dt, stiffness, dampingRatio).coerceIn(0f, 1f)
         return flying || scroll.follower.moving || drawer.moving || prediction.moving
     }
 
     internal suspend fun runFrames() {
         for (request in frames) {
-            var last = System.nanoTime()
+            var lastFrameNanos = Long.MIN_VALUE
             do {
                 val now = withFrameNanos { it }
-                val more = advance((now - last).coerceAtLeast(0) * 1e-9f)
-                last = now
+                val dt = if (lastFrameNanos == Long.MIN_VALUE) 0f else clampFrameDeltaSeconds(lastFrameNanos, now)
+                lastFrameNanos = now
+                val more = advance(dt)
             } while (more)
         }
     }

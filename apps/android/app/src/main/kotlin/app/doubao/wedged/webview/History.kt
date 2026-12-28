@@ -4,6 +4,7 @@ import android.os.Bundle
 import android.os.Build
 import android.os.Parcel
 import android.webkit.WebView
+import androidx.annotation.MainThread
 import androidx.webkit.WebViewCompat
 import app.doubao.wedged.core.NavigationHistoryEntry
 import app.doubao.wedged.core.NavigationHistorySnapshot
@@ -78,7 +79,11 @@ internal fun ByteArray.decodeState(version: String, url: String): Bundle? {
     }
 }
 
-/** Measure the bundle before caching. Never put it in Activity state. */
+/**
+ * Measure the bundle before caching. Never put it in Activity state, and invoke only during
+ * eviction/teardown or background checkpointing—never from scroll-settle callbacks.
+ */
+@MainThread
 internal fun WebView.boundedState(): Bundle? {
     for (forward in listOf(true, false)) {
         val bundle = Bundle()

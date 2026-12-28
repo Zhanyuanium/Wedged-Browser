@@ -2,8 +2,10 @@ package app.doubao.wedged.motion
 
 import app.doubao.wedged.core.ScrollDelta
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.sign
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 // Batched input can leave VelocityTracker with too few samples during a fast re-grab.
@@ -17,7 +19,7 @@ internal data class TrackGeometry(val viewportWidth: Float, val gap: Float) {
     fun offset(index: Int, progress: Float) = center(index, progress) - viewportWidth / 2
 }
 
-/** Exact critical solution. Retargeting changes only the destination, including during resize. */
+/** Exact analytical damped harmonic oscillator solution. Retargeting preserves velocity. */
 internal class Spring(initial: Float = 0f) {
     var value = initial
         private set
@@ -37,14 +39,45 @@ internal class Spring(initial: Float = 0f) {
         velocity = speed
     }
 
-    fun advance(seconds: Float, stiffness: Float, epsilon: Float = .0001f): Float {
-        if (!moving) return value
-        val omega = sqrt(stiffness)
+    fun advance(
+        seconds: Float,
+        stiffness: Float,
+        dampingRatio: Float = 1f,
+        epsilon: Float = .0001f,
+    ): Float {
+        if (!moving || seconds <= 0f || !seconds.isFinite()) return value
+        val omega = sqrt(stiffness.coerceAtLeast(1e-3f))
+        val zeta = dampingRatio.coerceAtLeast(0f)
         val error = value - target
-        val b = velocity + omega * error
-        val decay = exp(-omega * seconds)
-        value = target + (error + b * seconds) * decay
-        velocity = (velocity - b * omega * seconds) * decay
+        val v0 = velocity
+        when {
+            zeta < 1f - 1e-4f -> {
+                val omegaD = omega * sqrt(1f - zeta * zeta)
+                val decay = exp(-zeta * omega * seconds)
+                val b = (v0 + zeta * omega * error) / omegaD
+                val c = cos(omegaD * seconds)
+                val s = sin(omegaD * seconds)
+                value = target + (error * c + b * s) * decay
+                velocity = (v0 * c - (error * omegaD + zeta * omega * b) * s) * decay
+            }
+            zeta > 1f + 1e-4f -> {
+                val omegaH = omega * sqrt(zeta * zeta - 1f)
+                val r1 = -zeta * omega + omegaH
+                val r2 = -zeta * omega - omegaH
+                val c1 = (v0 - r2 * error) / (2f * omegaH)
+                val c2 = error - c1
+                val e1 = exp(r1 * seconds)
+                val e2 = exp(r2 * seconds)
+                value = target + c1 * e1 + c2 * e2
+                velocity = c1 * r1 * e1 + c2 * r2 * e2
+            }
+            else -> {
+                val b = v0 + omega * error
+                val decay = exp(-omega * seconds)
+                value = target + (error + b * seconds) * decay
+                velocity = (v0 - b * omega * seconds) * decay
+            }
+        }
         if (abs(value - target) < epsilon && abs(velocity) < epsilon * omega) snap(target)
         return value
     }

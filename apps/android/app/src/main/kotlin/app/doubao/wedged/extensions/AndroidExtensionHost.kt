@@ -1,17 +1,29 @@
 package app.doubao.wedged.extensions
 
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.webkit.WebViewFeature
-import app.doubao.wedged.core.*
+import app.doubao.wedged.core.CoreService
+import app.doubao.wedged.core.DocumentScript
+import app.doubao.wedged.core.ExtensionHost
+import app.doubao.wedged.core.GetHandler
+import app.doubao.wedged.core.InstalledExtensionInfo
+import app.doubao.wedged.core.SurfaceOwner
+import app.doubao.wedged.core.SurfaceRole
+import app.doubao.wedged.core.WebViewHost
+import app.doubao.wedged.core.WebViewLease
 import java.io.File
 import java.io.InputStream
-import kotlinx.coroutines.*
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 
 class AndroidExtensionHost(
     context: Context,
@@ -28,11 +40,18 @@ class AndroidExtensionHost(
     private val app = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private val client = restrictedClient()
-    private val router = ExtensionRouter(core, client,
-        app.getSharedPreferences("extensions-$profile", Context.MODE_PRIVATE), scope)
+    private val router = ExtensionRouter(
+        core,
+        client,
+        app.getSharedPreferences("extensions-$profile", Context.MODE_PRIVATE),
+        scope,
+    )
     private val lock = Mutex()
     private val popupView = MutableStateFlow<WebViewLease?>(null)
     override val popup = popupView.asStateFlow()
+    override val supportsRemotePackageInstall: Boolean
+        get() = ExtensionAcquisition.supportsRemoteInstall
+
     private val attached = mutableMapOf<WebViewLease, Binding>()
     private var background: Binding? = null
     private var popupBinding: Binding? = null
@@ -54,6 +73,11 @@ class AndroidExtensionHost(
 
     private suspend fun <T> serialized(block: suspend () -> T) =
         withContext(Dispatchers.Main.immediate) { lock.withLock { block() } }
+
+    override fun packagePickerIntent(): Intent = ExtensionAcquisition.picker()
+
+    override suspend fun installRemotePackage(packageId: String): InstalledExtensionInfo =
+        ExtensionAcquisition.installRemote(packageId, ::stage)
 
     override suspend fun importPackage(document: Uri) = withContext(Dispatchers.IO) {
         require(document.scheme == "content")
@@ -123,14 +147,30 @@ class AndroidExtensionHost(
                 pkg.scripts.forEachIndexed { i, plan ->
                     val rules = originRules(plan.matches)
                     val name = "Wedged_${pkg.id}_$i"
-                    val api = if (plan.pageWorld) "" else {
+                    val api = if (plan.pageWorld) {
+                        ""
+                    } else {
                         bridge(binding, pkg, plan, name, rules)
-                        val snapshot = if (plan.granted("getValue") || plan.granted("listValues"))
-                            router.snapshot(pkg.id) else "{}"
+                        val snapshot = if (
+                            plan.granted("getValue") ||
+                            plan.granted("listValues") ||
+                            plan.granted("addValueChangeListener")
+                        ) {
+                            router.snapshot(pkg.id)
+                        } else {
+                            "{}"
+                        }
                         runtimeApi(pkg, name, plan, snapshot)
                     }
-                    binding.handles += host.registerScript(tab, DocumentScript(rules,
-                        guardedScript(plan, api), pkg.world.takeUnless { plan.pageWorld }, !plan.frames))
+                    binding.handles += host.registerScript(
+                        tab,
+                        DocumentScript(
+                            originRules = rules,
+                            source = guardedScript(plan, api),
+                            isolatedWorld = pkg.world.takeUnless { plan.pageWorld },
+                            mainFrameOnly = !plan.frames,
+                        ),
+                    )
                 }
             }
             attached[tab] = binding
@@ -141,20 +181,23 @@ class AndroidExtensionHost(
     }
 
     /** Explicit per-page opt-in. A fresh attachment, disable or removal drops the probe. */
-    suspend fun setRuffleEnabled(tab: WebViewLease, enabled: Boolean) = serialized {
+    override suspend fun setRuffleEnabled(tab: WebViewLease, enabled: Boolean) = serialized {
         val binding = checkNotNull(attached[tab])
         binding.ruffle?.close()
         binding.ruffle = null
         if (enabled) {
             val model = core.viewModel.value
             val page = model.spaces.flatMap { it.treeTabs + it.pinnedTabs }.single { it.id == tab.owner.id }.url
-            val origin = Uri.parse(originOf(page))
-            require(origin.scheme in setOf("http", "https") && origin.host != null &&
-                !origin.host!!.endsWith(".ext.wedged.local") && !origin.host!!.endsWith(".local.androidplatform.net"))
+            val origin = Uri.parse(canonicalHttpsOrigin(page))
+            val expectedPage = checkNotNull(canonicalUrlWithoutFragment(page))
             binding.ruffle = host.registerGet(tab, origin, GetHandler { request ->
                 if (request.method != "GET") return@GetHandler null
-                if (!binding.current() || request.url.toString().substringBefore('#') != page.substringBefore('#'))
+                val requestUrl = request.url.toString()
+                if (!binding.current() || !isRuffleEligibleUrl(requestUrl) ||
+                    canonicalUrlWithoutFragment(requestUrl) != expectedPage
+                ) {
                     return@GetHandler null
+                }
                 ruffle(client, request)
             })
         }
@@ -175,8 +218,11 @@ class AndroidExtensionHost(
     }
 
     private fun registerAssets(binding: Binding, pkg: ExtensionPackage) {
-        binding.handles += host.registerGet(binding.lease, Uri.parse(pkg.origin),
-            pkg.assets(binding.lease.owner.role, binding::current))
+        binding.handles += host.registerGet(
+            binding.lease,
+            Uri.parse(pkg.origin),
+            pkg.assets(binding.lease.owner.role, binding::current),
+        )
     }
 
     private fun registerAuxiliary(binding: Binding, pkg: ExtensionPackage) {
@@ -185,15 +231,19 @@ class AndroidExtensionHost(
         val name = "Wedged_${pkg.id}"
         val popup = binding.lease.owner.role == SurfaceRole.ExtensionPopup
         bridge(binding, pkg, null, name, rules)
-        binding.handles += host.registerScript(binding.lease,
-            DocumentScript(rules, auxiliaryRelay(name), pkg.world, popup))
-        binding.handles += host.registerScript(binding.lease,
-            DocumentScript(rules, runtimeApi(pkg, name, null, "{}"), null, popup))
+        binding.handles += host.registerScript(
+            binding.lease,
+            DocumentScript(rules, auxiliaryRelay(name), pkg.world, popup),
+        )
+        binding.handles += host.registerScript(
+            binding.lease,
+            DocumentScript(rules, runtimeApi(pkg, name, null, "{}"), null, popup),
+        )
     }
 
     private suspend fun ensureBackground() {
         if (background?.current() == true) return
-        val modules = packages.values.filter { it.worker != null }
+        val modules = packages.values.filter { it.hasBackground }
         if (modules.isEmpty()) return
         backgroundLock.withLock {
             val previous = backgroundOwner
@@ -212,9 +262,10 @@ class AndroidExtensionHost(
         background = binding
         try {
             val origin = "https://background.wedged.local"
-            val frames = modules.joinToString("") {
-                registerAuxiliary(binding, it)
-                """<iframe hidden src="${it.origin}/_wedged_background.html"></iframe>"""
+            val frames = modules.joinToString("") { pkg ->
+                val entry = checkNotNull(pkg.backgroundEntryPath)
+                registerAuxiliary(binding, pkg)
+                """<iframe hidden src="${pkg.origin}/${encodeUrlPath(entry)}"></iframe>"""
             }
             binding.handles += host.registerGet(lease, Uri.parse(origin), GetHandler { request ->
                 if (request.method != "GET") return@GetHandler null
@@ -240,7 +291,7 @@ class AndroidExtensionHost(
     override suspend fun openPopup(extensionId: String, tab: WebViewLease) = serialized {
         require(attached[tab]?.current() == true && core.viewModel.value.activeTabId == tab.owner.id)
         val pkg = checkNotNull(packages[extensionId])
-        val path = requireNotNull(pkg.info.defaultPopupPath)
+        val path = requireNotNull(pkg.defaultPopupPath ?: pkg.info.defaultPopupPath?.also(pkg::assetFile))
         dismissPopup()
         ensureBackground()
         val lease = checkNotNull(host.acquire(SurfaceOwner(profile, extensionId, SurfaceRole.ExtensionPopup))) {
@@ -251,7 +302,7 @@ class AndroidExtensionHost(
         try {
             check(binding.current())
             registerAuxiliary(binding, pkg)
-            host.load(lease, "${pkg.origin}/${Uri.encode(path, "/")}")
+            host.load(lease, "${pkg.origin}/${encodeUrlPath(path)}")
             popupView.value = lease
         } catch (e: Exception) {
             dismissPopup()

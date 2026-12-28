@@ -1,5 +1,6 @@
 package app.doubao.wedged.core
 
+import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.webkit.WebResourceRequest
@@ -204,9 +205,15 @@ interface MotionController {
 
 interface ExtensionHost {
     val popup: StateFlow<WebViewLease?>
+    val supportsRemotePackageInstall: Boolean get() = false
+    fun packagePickerIntent(): Intent
     suspend fun importPackage(document: Uri): InstalledExtensionInfo
+    suspend fun installRemotePackage(packageId: String): InstalledExtensionInfo {
+        throw UnsupportedOperationException("Remote extension installation is unavailable in this build")
+    }
     suspend fun attach(tab: WebViewLease)
     suspend fun detach(tab: WebViewLease)
+    suspend fun setRuffleEnabled(tab: WebViewLease, enabled: Boolean)
     suspend fun openPopup(extensionId: String, tab: WebViewLease)
     suspend fun closePopup()
     suspend fun setEnabled(extensionId: String, enabled: Boolean)
@@ -220,9 +227,16 @@ interface DevToolsService {
     @MainThread fun close()
 }
 
+data class FolderPrompt(val lease: WebViewLease, val entry: String, val initial: Uri)
+
 interface LocalProjectService {
+    val folderPrompt: StateFlow<FolderPrompt?>
+    val revokedProjectIds: StateFlow<Set<String>>
     suspend fun authorize(tree: Uri, entryRelativePath: String): LocalProjectInfo
     suspend fun attach(projectId: String, lease: WebViewLease): AutoCloseable
+    suspend fun openExternalHtml(file: Uri, lease: WebViewLease): AutoCloseable
+    fun dismissPrompt(prompt: FolderPrompt)
+    suspend fun authorizeAndReload(prompt: FolderPrompt, tree: Uri): AutoCloseable
     suspend fun revoke(projectId: String)
 }
 

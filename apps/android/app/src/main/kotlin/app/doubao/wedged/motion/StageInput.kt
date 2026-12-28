@@ -13,6 +13,127 @@ import kotlin.math.sign
 
 internal data class DragSite(val track: MotionTrack, val stride: Float, val pullDistance: Float = 0f)
 
+internal enum class GestureLock { Undecided, Horizontal, Vertical, Reject }
+
+internal fun classifyStageGesture(
+    distance: Offset,
+    touchSlop: Float,
+    inFlight: Boolean,
+    immediateSlop: Boolean,
+    canPullDrawer: Boolean,
+): GestureLock {
+    if (inFlight) return GestureLock.Horizontal
+    if (distance == Offset.Zero) return GestureLock.Undecided
+    val slop = if (immediateSlop) 0f else touchSlop
+    if (distance.getDistance() <= slop) return GestureLock.Undecided
+    if (abs(distance.x) >= abs(distance.y)) return GestureLock.Horizontal
+    return if (canPullDrawer) GestureLock.Vertical else GestureLock.Reject
+}
+
+/**
+ * Converts precision touchpad scroll axes into [BrowserMotionController] drag pixels
+ * (positive towards Next). [MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE] reports viewport
+ * travel towards Next as positive, whereas [MotionEvent.AXIS_HSCROLL] reports wheel/finger
+ * travel (negative when scrolling right towards Next, matching View's horizontal scroll sign).
+ */
+internal fun precisionScrollDeltaX(
+    gestureScrollXDistance: Float,
+    hScroll: Float,
+    scrollFactor: Float,
+): Float = when {
+    gestureScrollXDistance != 0f -> gestureScrollXDistance
+    hScroll != 0f -> -hScroll * scrollFactor
+    else -> 0f
+}
+
+/** Converts precision pointer-stream gesture axes into finger-space deltas (`-dragPx`). */
+internal fun precisionPointerStreamAxes(
+    gestureScrollXDistance: Float,
+    gestureScrollYDistance: Float,
+): Offset = Offset(-gestureScrollXDistance, -gestureScrollYDistance)
+
+internal class StageDragSession(
+    private val motion: BrowserMotionController,
+    private val site: DragSite,
+    private val source: InputSource,
+    private val touchSlop: Float,
+) {
+    private val startDrawer = motion.drawerProgress
+    val inFlight = motion.flight.value?.track == site.track
+    var distance = Offset.Zero
+        private set
+    var horizontal = false
+        private set
+    var vertical = false
+        private set
+    var captured = false
+        private set
+    private var elapsedMs = 0L
+    private var released = false
+
+    init {
+        if (inFlight) motion.begin(site.track, source, 0, site.stride)
+    }
+
+    /**
+     * Processes one pointer move/release sample. Returns true to continue tracking the pointer
+     * stream, or false when the stream should exit (rejected to children or pointer released).
+     */
+    fun onSample(
+        delta: Offset,
+        uptimeDeltaMs: Long,
+        pressed: Boolean,
+        precision: Boolean,
+        consume: () -> Unit = {},
+    ): Boolean {
+        distance += delta
+        elapsedMs = uptimeDeltaMs
+        released = !pressed
+        if (!horizontal && !vertical) {
+            when (
+                classifyStageGesture(
+                    distance = distance,
+                    touchSlop = touchSlop,
+                    inFlight = inFlight,
+                    immediateSlop = precision || source == InputSource.Mouse,
+                    canPullDrawer = site.pullDistance > 0f,
+                )
+            ) {
+                GestureLock.Horizontal -> {
+                    horizontal = true
+                    if (!inFlight) {
+                        motion.begin(
+                            site.track,
+                            if (precision) InputSource.Trackpad else source,
+                            (-distance.x).sign.toInt(),
+                            site.stride,
+                        )
+                    }
+                }
+                GestureLock.Vertical -> vertical = true
+                GestureLock.Reject -> return false
+                GestureLock.Undecided -> Unit
+            }
+        }
+        if (horizontal) motion.drag(if (captured) -delta.x else -distance.x)
+        if (vertical) motion.pull(startDrawer - distance.y / site.pullDistance)
+        if (horizontal || vertical) {
+            captured = true
+            consume()
+        }
+        return pressed
+    }
+
+    fun finish(trackedVelocity: Offset) {
+        if (horizontal || inFlight) {
+            motion.settle(-releaseVelocity(trackedVelocity.x, distance.x, elapsedMs, released))
+        }
+        if (vertical) {
+            motion.settleDrawer(-trackedVelocity.y / site.pullDistance)
+        }
+    }
+}
+
 private fun MotionEvent.precision() = classification == MotionEvent.CLASSIFICATION_TWO_FINGER_SWIPE ||
     isFromSource(InputDevice.SOURCE_TOUCHPAD) || device?.supportsSource(InputDevice.SOURCE_TOUCHPAD) == true
 
@@ -33,8 +154,11 @@ private suspend fun AwaitPointerEventScope.precisionPackets(
         while (true) {
             val native = event.motionEvent ?: return null
             if (event.type != PointerEventType.Scroll || !native.precision()) return event
-            val dx = native.getAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE)
-                .takeUnless { it == 0f } ?: (native.getAxisValue(MotionEvent.AXIS_HSCROLL) * scrollFactor)
+            val dx = precisionScrollDeltaX(
+                gestureScrollXDistance = native.getAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE),
+                hScroll = native.getAxisValue(MotionEvent.AXIS_HSCROLL),
+                scrollFactor = scrollFactor,
+            )
             if (dx == 0f) return null
             if (!started) {
                 motion.begin(site.track, InputSource.Trackpad, dx.sign.toInt(), site.stride)
@@ -66,22 +190,14 @@ internal fun Modifier.stageInput(motion: BrowserMotionController, scrollFactor: 
                 }
                 val down = first.changes.firstOrNull { it.changedToDownIgnoreConsumed() } ?: continue
                 val site = hit(down.position) ?: continue
-                val start = motion.drawerProgress
                 val velocity = VelocityTracker()
-                var distance = Offset.Zero
-                var elapsedMs = 0L
-                var released = false
-                var horizontal = false
-                var vertical = false
-                var captured = false
-                val inFlight = motion.flight.value?.track == site.track
                 val source = when {
                     first.motionEvent?.precision() == true ->
                         InputSource.Trackpad
                     down.type == PointerType.Mouse -> InputSource.Mouse
                     else -> InputSource.Touch
                 }
-                if (inFlight) motion.begin(site.track, source, 0, site.stride)
+                val session = StageDragSession(motion, site, source, viewConfiguration.touchSlop)
                 velocity.addPosition(down.uptimeMillis, Offset.Zero)
                 try {
                     while (true) {
@@ -94,44 +210,27 @@ internal fun Modifier.stageInput(motion: BrowserMotionController, scrollFactor: 
                         if (event.type == PointerEventType.Scroll) continue
                         val precision = native?.precision() == true
                         val delta = if (precision && change.pressed) {
-                            val axes = Offset(
-                                -native.getAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE),
-                                -native.getAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE),
+                            val axes = precisionPointerStreamAxes(
+                                native.getAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE),
+                                native.getAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE),
                             )
                             if (axes == Offset.Zero) change.position - change.previousPosition else axes
                         } else change.position - change.previousPosition
-                        distance += delta
-                        elapsedMs = change.uptimeMillis - down.uptimeMillis
-                        released = !change.pressed
-                        velocity.addPosition(change.uptimeMillis, distance)
-                        if (!horizontal && !vertical && distance != Offset.Zero) {
-                            val slop = if (precision || inFlight || source == InputSource.Mouse) 0f
-                                else viewConfiguration.touchSlop
-                            if (distance.getDistance() > slop) {
-                                horizontal = abs(distance.x) >= abs(distance.y)
-                                vertical = !horizontal && site.pullDistance > 0f && !inFlight
-                                if (!vertical && !horizontal) break
-                                if (horizontal && !inFlight) {
-                                    motion.begin(site.track, if (precision) InputSource.Trackpad else source,
-                                        (-distance.x).sign.toInt(), site.stride)
-                                }
-                            }
-                        }
-                        if (horizontal) motion.drag(if (captured) -delta.x else -distance.x)
-                        if (vertical) motion.pull(start - distance.y / site.pullDistance)
-                        if (horizontal || vertical) {
-                            captured = true
-                            change.consume()
-                        }
-                        if (!change.pressed) break
+                        val nextDistance = session.distance + delta
+                        velocity.addPosition(change.uptimeMillis, nextDistance)
+                        val keepTracking = session.onSample(
+                            delta = delta,
+                            uptimeDeltaMs = change.uptimeMillis - down.uptimeMillis,
+                            pressed = change.pressed,
+                            precision = precision,
+                            consume = change::consume,
+                        )
+                        if (!keepTracking) break
                     }
                 } finally {
                     // Up, cancellation, pointer loss and disposal all have this same exit.
                     val v = velocity.calculateVelocity()
-                    if (horizontal || inFlight) {
-                        motion.settle(-releaseVelocity(v.x, distance.x, elapsedMs, released))
-                    }
-                    if (vertical) motion.settleDrawer(-v.y / site.pullDistance)
+                    session.finish(Offset(v.x, v.y))
                 }
             }
         }

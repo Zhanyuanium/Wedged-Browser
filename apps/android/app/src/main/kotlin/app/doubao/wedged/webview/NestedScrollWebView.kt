@@ -7,10 +7,16 @@ import androidx.core.view.NestedScrollingChild3
 import androidx.core.view.NestedScrollingChildHelper
 import androidx.core.view.ViewCompat
 
+internal const val SCROLL_SETTLE_DELAY_MS = 120L
+
 internal fun consumedScroll(old: Int, new: Int, max: Int): Int =
     new.coerceIn(0, max) - old.coerceIn(0, max)
 
-/** Chromium owns touch, DOM scrolling and flings. Only report actual post-consumption. */
+/**
+ * Chromium owns touch, DOM scrolling and flings. Only report actual post-consumption.
+ * [onSettled] and [beforeDetach] are lightweight preview-refresh hooks and must never trigger
+ * heavy native WebView state serialization.
+ */
 internal class NestedScrollWebView(context: Context) : WebView(context), NestedScrollingChild3 {
     private val child = NestedScrollingChildHelper(this)
     private val consumed = IntArray(2)
@@ -62,7 +68,7 @@ internal class NestedScrollWebView(context: Context) : WebView(context), NestedS
 
     fun refreshAfterLayout() {
         removeCallbacks(settle)
-        postDelayed(settle, 120)
+        postDelayed(settle, SCROLL_SETTLE_DELAY_MS)
     }
 
     override fun onDetachedFromWindow() {
