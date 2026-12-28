@@ -138,32 +138,11 @@ pub fn synthesize_ico(
     app_name: &str,
     theme_color: Option<&str>,
 ) -> Result<Vec<u8>> {
-    let source = if let Some(bytes) = icon_bytes.filter(|b| !b.is_empty()) {
-        let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
-        let mut limits = Limits::default();
-        limits.max_image_width = Some(4096);
-        limits.max_image_height = Some(4096);
-        limits.max_alloc = Some(128 << 20);
-        reader.limits(limits);
-        reader.decode()?.into_rgba8()
-    } else {
-        monogram(app_name, theme_color)
-    };
+    let source = source_image(icon_bytes, app_name, theme_color)?;
     let mut frames = Vec::new();
     for size in [16, 32, 48, 256] {
-        let side = source.width().max(source.height());
-        let scaled = |d: u32| ((d * size + side / 2) / side).max(1);
-        let (w, h) = (scaled(source.width()), scaled(source.height()));
-        let resized = imageops::resize(&source, w, h, FilterType::Lanczos3);
-        let mut square = RgbaImage::new(size, size);
-        imageops::replace(
-            &mut square,
-            &resized,
-            ((size - w) / 2).into(),
-            ((size - h) / 2).into(),
-        );
         frames.push(IcoFrame::as_png(
-            &square,
+            &square(&source, size),
             size,
             size,
             ExtendedColorType::Rgba8,
@@ -181,5 +160,67 @@ pub fn synthesize_ico(
     {
         entry[4..6].copy_from_slice(&1u16.to_le_bytes());
     }
+    Ok(bytes)
+}
+
+pub(super) fn source_image(
+    icon_bytes: Option<&[u8]>,
+    app_name: &str,
+    theme_color: Option<&str>,
+) -> Result<RgbaImage> {
+    Ok(if let Some(bytes) = icon_bytes.filter(|b| !b.is_empty()) {
+        let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
+        let mut limits = Limits::default();
+        limits.max_image_width = Some(4096);
+        limits.max_image_height = Some(4096);
+        limits.max_alloc = Some(128 << 20);
+        reader.limits(limits);
+        reader.decode()?.into_rgba8()
+    } else {
+        monogram(app_name, theme_color)
+    })
+}
+
+fn square(source: &RgbaImage, size: u32) -> RgbaImage {
+    let side = source.width().max(source.height());
+    let scaled = |d: u32| ((d * size + side / 2) / side).max(1);
+    let (w, h) = (scaled(source.width()), scaled(source.height()));
+    let resized = imageops::resize(source, w, h, FilterType::Lanczos3);
+    let mut square = RgbaImage::new(size, size);
+    imageops::replace(
+        &mut square,
+        &resized,
+        ((size - w) / 2).into(),
+        ((size - h) / 2).into(),
+    );
+    square
+}
+
+pub(super) fn png(source: &RgbaImage, size: u32) -> Result<Vec<u8>> {
+    let mut out = Cursor::new(Vec::new());
+    square(source, size).write_to(&mut out, image::ImageFormat::Png)?;
+    Ok(out.into_inner())
+}
+
+/// Modern ICNS chunks store PNG images. Lengths include the 8-byte
+/// chunk header, in big-endian order, including the container itself.
+pub(super) fn icns(source: &RgbaImage) -> Result<Vec<u8>> {
+    let mut bytes = b"icns    ".to_vec();
+    for (tag, size) in [
+        (b"icp4", 16),
+        (b"icp5", 32),
+        (b"icp6", 64),
+        (b"ic07", 128),
+        (b"ic08", 256),
+        (b"ic09", 512),
+        (b"ic10", 1024),
+    ] {
+        let frame = png(source, size)?;
+        bytes.extend(tag);
+        bytes.extend((frame.len() as u32 + 8).to_be_bytes());
+        bytes.extend(frame);
+    }
+    let length = bytes.len() as u32;
+    bytes[4..8].copy_from_slice(&length.to_be_bytes());
     Ok(bytes)
 }

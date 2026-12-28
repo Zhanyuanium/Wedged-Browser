@@ -4,6 +4,8 @@ use adblock::{Engine, FilterSet, request::Request};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, fs, io, path::Path};
 use url::Url;
+mod safari;
+pub use safari::{SafariBatch, SafariDiagnostics, SafariExport};
 
 pub fn adblock_version() -> &'static str {
     env!("CARGO_PKG_VERSION")
@@ -32,6 +34,8 @@ struct Settings {
     allowlist: BTreeSet<String>,
     // Retain sources for incremental updates, including cross-list exceptions.
     lists: Vec<String>,
+    #[serde(default)]
+    custom: std::collections::BTreeMap<String, String>,
     resources: Vec<adblock::resources::Resource>,
 }
 
@@ -65,17 +69,22 @@ impl AdblockEngine {
             enabled: true,
             allowlist: BTreeSet::new(),
             lists: vec![DEFAULT_FILTER_LIST.into()],
+            custom: Default::default(),
             resources: Vec::new(),
         };
         Self::from_parts(Self::compile(&settings), settings)
     }
 
-    fn compile(settings: &Settings) -> Engine {
+    fn filters(settings: &Settings) -> FilterSet {
         let mut filters = FilterSet::new(true);
-        for list in &settings.lists {
+        for list in settings.lists.iter().chain(settings.custom.values()) {
             filters.add_filter_list(list.clone(), Default::default());
         }
-        Engine::new_with_filter_set(filters)
+        filters
+    }
+
+    fn compile(settings: &Settings) -> Engine {
+        Engine::new_with_filter_set(Self::filters(settings))
     }
 
     fn from_parts(mut engine: Engine, settings: Settings) -> Self {
@@ -86,6 +95,7 @@ impl AdblockEngine {
         for selector in settings
             .lists
             .iter()
+            .chain(settings.custom.values())
             .flat_map(|s| s.lines())
             .filter_map(|s| s.trim().strip_prefix("##"))
         {
@@ -137,6 +147,38 @@ impl AdblockEngine {
         self.settings.lists.push(text.into());
         let settings = std::mem::take(&mut self.settings);
         *self = Self::from_parts(Self::compile(&settings), settings);
+    }
+
+    pub fn replace_custom_lists(
+        &mut self,
+        lists: std::collections::BTreeMap<String, String>,
+    ) -> bool {
+        if self.settings.custom == lists {
+            return false;
+        }
+        self.settings.custom = lists;
+        let settings = std::mem::take(&mut self.settings);
+        *self = Self::from_parts(Self::compile(&settings), settings);
+        true
+    }
+
+    pub fn import_custom_filter_list(&mut self, name: &str, raw_rules: &str) {
+        let mut lists = self.settings.custom.clone();
+        lists.insert(name.into(), raw_rules.into());
+        self.replace_custom_lists(lists);
+    }
+
+    pub fn replace_allowlist(&mut self, sites: BTreeSet<String>) -> bool {
+        let hosts = sites
+            .iter()
+            .filter_map(|s| host(s))
+            .filter(|s| !s.contains('*'))
+            .collect();
+        if self.settings.allowlist == hosts {
+            return false;
+        }
+        self.settings.allowlist = hosts;
+        true
     }
 
     pub fn load_filter_file(&mut self, path: impl AsRef<Path>) -> io::Result<()> {

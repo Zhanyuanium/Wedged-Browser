@@ -202,14 +202,21 @@ fn reparent_children(
 }
 
 fn set_origin(t: &mut TabNodeSnapshot) {
-    t.local_origin = url::Url::parse(&t.url)
-        .ok()
-        .filter(|u| {
-            u.scheme() == "https"
-                && u.host_str()
-                    .is_some_and(|h| h.ends_with(".local.wedged.invalid"))
-        })
-        .map(|u| u.origin().ascii_serialization());
+    t.local_origin = url::Url::parse(&t.url).ok().and_then(|u| {
+        let host = u.host_str()?;
+        if u.scheme() == "https"
+            && (host.ends_with(".local.wedged.invalid")
+                || host
+                    .strip_suffix(".local.androidplatform.net")
+                    .is_some_and(crate::sync::valid_folder_hash))
+        {
+            Some(u.origin().ascii_serialization())
+        } else if crate::sync::is_project_url(&u) {
+            Some(format!("wedged-project://{host}"))
+        } else {
+            None
+        }
+    });
     t.is_local_project = t.local_origin.is_some();
 }
 
@@ -496,10 +503,17 @@ pub fn update(m: &mut Model, event: Event) -> Vec<Effect> {
             if let Some(existing) = m
                 .projects
                 .values()
-                .find(|old| old.folder_hash == p.folder_hash)
+                .find(|old| old.folder_hash == p.folder_hash && old.virtual_host == p.virtual_host)
             {
                 if existing.folder_path != p.folder_path {
                     return reject("folder hash collision");
+                }
+                if p.virtual_host.is_empty() {
+                    p.entry_url = p.entry_url.replacen(
+                        &format!("wedged-project://{}/", p.id),
+                        &format!("wedged-project://{}/", existing.id),
+                        1,
+                    );
                 }
                 p.id = existing.id.clone();
             }

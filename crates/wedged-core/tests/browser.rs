@@ -16,6 +16,68 @@ fn open(id: &str, parent: Option<&str>, activate: bool) -> Action {
 }
 
 #[test]
+fn project_sync_rejects_mismatched_hosts_and_encoded_separators() -> Result<()> {
+    let source = CoreRuntime::in_memory()?;
+    let replica = CoreRuntime::in_memory()?;
+    for kind in ["android_saf", "apple_loopback"] {
+        let project =
+            source.register_local_project_with_identity("opaque", "Site", "index.html", kind)?;
+        let op = source
+            .pending_ops(100)?
+            .into_iter()
+            .find(|op| op.entity_id == project.id)
+            .unwrap();
+        for path in [
+            "../other",
+            "%2e%2e/other",
+            "..%2Fother",
+            "..%5cother",
+            "name%00",
+        ] {
+            let mut invalid = project.clone();
+            invalid.entry_url = invalid.entry_url.replace("index.html", path);
+            let mut forged = op.clone();
+            forged.payload = Some(Entity::LocalProject(invalid));
+            assert!(replica.apply_remote_op(forged).is_err());
+        }
+        let mut invalid = project.clone();
+        invalid.entry_url = "http://127.0.0.1:8888/session/".into();
+        let mut forged = op.clone();
+        forged.payload = Some(Entity::LocalProject(invalid));
+        assert!(replica.apply_remote_op(forged).is_err());
+        assert!(replica.apply_remote_op(op)?);
+    }
+    Ok(())
+}
+
+#[test]
+fn native_state_does_not_replicate_and_remote_delete_clears_all_kinds() -> Result<()> {
+    let a = CoreRuntime::in_memory()?;
+    let b = CoreRuntime::in_memory()?;
+    let id = a
+        .open_tab("https://example.org/", None, None, true, false)?
+        .id;
+    let before = a.pending_ops(100)?;
+    a.save_tab_native_state(&id, "viewport_snapshot", b"private")?;
+    assert_eq!(before, a.pending_ops(100)?);
+    for op in before {
+        b.apply_remote_op(op)?;
+    }
+    assert_eq!(b.get_tab_native_state(&id, "viewport_snapshot")?, None);
+    b.save_tab_native_state(&id, "viewport_snapshot", b"second device")?;
+    b.save_tab_native_state(&id, "webkit_interaction_state", b"v1")?;
+    a.close_tab(&id)?;
+    for op in a.pending_ops(100)? {
+        b.apply_remote_op(op)?;
+    }
+    for kind in ["webkit_interaction_state", "viewport_snapshot"] {
+        assert_eq!(b.get_tab_native_state(&id, kind)?, None);
+        assert!(b.save_tab_native_state(&id, kind, b"late").is_err());
+    }
+    Ok(())
+}
+
+#[test]
 fn deterministic_replay_tree_and_cycle_rejection() {
     let mut a = Model::new("device");
     let mut b = a.clone();

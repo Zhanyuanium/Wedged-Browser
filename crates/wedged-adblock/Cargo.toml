@@ -5,7 +5,8 @@ edition.workspace = true
 license.workspace = true
 
 [dependencies]
-adblock = { workspace = true, features = ["debug-info"] }
+adblock = { workspace = true, features = ["debug-info", "content-blocking"] }
+sha2.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 url.workspace = true

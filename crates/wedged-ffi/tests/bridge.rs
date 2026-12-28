@@ -346,6 +346,304 @@ fn installs_crx_local_origin_and_pwa_with_persistent_shortcut() {
 }
 
 #[test]
+fn target_aware_install_registers_sanitized_packages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("demo.crx");
+    synthetic_crx(&source);
+    for (key, profile) in [
+        ("win_webview2", "WinWebView2"),
+        ("android_isolated", "AndroidIsolated"),
+        ("apple_wkext", "AppleWKExt"),
+    ] {
+        let engine = WedgedEngine::open(":memory:".into(), None).unwrap();
+        let info: InstalledExtensionInfo = decode(
+            engine
+                .install_extension_package_for_target(
+                    path(&source),
+                    path(&tmp.path().join(key)),
+                    key.into(),
+                )
+                .unwrap(),
+        );
+        assert_eq!(info.target_profile, profile);
+        assert_eq!(
+            Path::new(&info.unpacked_dir)
+                .join("_wedged_wv2_shim_bg.js")
+                .exists(),
+            key == "win_webview2"
+        );
+        let vm: BrowserViewModel = decode(engine.get_view_model().unwrap());
+        assert_eq!(vm.extensions, [info]);
+        assert!(
+            engine
+                .install_extension_package_for_target(
+                    path(&source),
+                    path(tmp.path()),
+                    "other".into()
+                )
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn opaque_project_ids_restore_and_search_without_leaking_grants() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = path(&dir.path().join("browser.db"));
+    let engine = WedgedEngine::open(db.clone(), None).unwrap();
+    let identity = "content://provider/tree/primary%3ASites%2FNoSuchFolder";
+    let register = |host: &str, entry: &str| {
+        engine.register_local_project_with_identity(
+            identity.into(),
+            "Design".into(),
+            entry.into(),
+            host.into(),
+        )
+    };
+    for bad in ["../a", "/a", "a//b", "C:/fake", "a\\..\\b", "./b", ""] {
+        assert!(register("android_saf", bad).is_err());
+    }
+    assert!(register("unknown", "a").is_err());
+    let mut projects = vec![];
+    for host in ["android_saf", "apple_loopback"] {
+        let original: LocalProjectInfo = decode(register(host, "index.html").unwrap());
+        let project: LocalProjectInfo = decode(register(host, "src/A #1%?.html").unwrap());
+        assert_eq!(project.id, original.id);
+        assert!(project.folder_path.is_empty());
+        let origin = if host == "android_saf" {
+            assert_eq!(
+                project.virtual_host,
+                format!("{}.local.androidplatform.net", project.folder_hash)
+            );
+            format!("https://{}", project.virtual_host)
+        } else {
+            assert!(project.virtual_host.is_empty());
+            format!("wedged-project://{}", project.id)
+        };
+        assert_eq!(
+            project.entry_url,
+            format!("{origin}/src/A%20%231%25%3F.html")
+        );
+        let tab: TabNodeSnapshot = decode(
+            engine
+                .open_tab(project.entry_url.clone(), None, None, true, false)
+                .unwrap(),
+        );
+        assert_eq!(tab.url, project.entry_url);
+        assert!(tab.is_local_project);
+        assert_eq!(tab.local_origin, Some(origin));
+        projects.push(project);
+    }
+    drop(engine);
+    let engine = WedgedEngine::open(db.clone(), None).unwrap();
+    let vm: BrowserViewModel = decode(engine.get_view_model().unwrap());
+    assert_eq!(vm.local_projects.len(), 2);
+    let suggestions: Vec<OmniBarSuggestion> =
+        decode(engine.query_omni_bar("Design".into(), 20).unwrap());
+    for p in projects {
+        assert!(vm.local_projects.contains(&p));
+        assert!(suggestions.iter().any(
+            |s| s.kind == OmniBarSuggestionKind::LocalProject && s.url_or_action == p.entry_url
+        ));
+    }
+    let core = CoreRuntime::open(db).unwrap();
+    let replica = CoreRuntime::in_memory().unwrap();
+    for op in core.pending_ops(100).unwrap() {
+        assert!(!json!(op).to_string().contains(identity));
+        replica.apply_remote_op(op).unwrap();
+    }
+    assert_eq!(
+        replica.get_view_model().unwrap().local_projects,
+        vm.local_projects
+    );
+}
+
+#[test]
+fn platform_manifest_icons_and_uuid_reinstall() {
+    let dir = tempfile::tempdir().unwrap();
+    let engine = WedgedEngine::open(":memory:".into(), None).unwrap();
+    let parsed = engine
+        .parse_pwa_manifest(
+            r#"{"name":"Demo","start_url":"./app/","icons":[{"src":"icon.png"}]}"#.into(),
+            "https://EXAMPLE.org:443/".into(),
+        )
+        .unwrap();
+    let manifest: Value = decode(parsed.clone());
+    assert_eq!(manifest["icons"][0]["src"], "https://example.org/icon.png");
+    assert_eq!(manifest["startUrl"], "https://example.org/app/");
+    assert!(
+        engine
+            .parse_pwa_manifest("[]".into(), "https://example.org".into())
+            .is_err()
+    );
+    let install = |data, platform: &str| {
+        engine.prepare_pwa_install_for_platform(data, path(dir.path()), platform.into())
+    };
+    let original: PwaAppInfo = decode(install(parsed, "windows").unwrap());
+    assert_eq!(
+        uuid::Uuid::parse_str(&original.id)
+            .unwrap()
+            .get_version_num(),
+        7
+    );
+    assert_eq!(
+        original.aumid,
+        wedged_pwa::aumid(&wedged_pwa::pwa_id(&original.start_url).unwrap())
+    );
+    assert!(install(candidate(), "other").is_err());
+    for platform in ["android", "ios", "macos"] {
+        let mut input: Value = decode(candidate());
+        input["startUrl"] = json!("https://EXAMPLE.ORG:443/x/../app/");
+        let app: PwaAppInfo = decode(install(input.to_string().into_bytes(), platform).unwrap());
+        assert_eq!(app.id, original.id);
+        assert_eq!(app.aumid, format!("app.doubao.wedged.pwa.{}", app.id));
+        let bytes = fs::read(&app.icon_path).unwrap();
+        if platform == "macos" {
+            assert!(app.icon_path.ends_with(".icns"));
+            assert_eq!(&bytes[..4], b"icns");
+            assert_eq!(
+                u32::from_be_bytes(bytes[4..8].try_into().unwrap()) as usize,
+                bytes.len()
+            );
+            let mut offset = 8;
+            for size in [16, 32, 64, 128, 256, 512, 1024] {
+                let len =
+                    u32::from_be_bytes(bytes[offset + 4..offset + 8].try_into().unwrap()) as usize;
+                check_png(&bytes[offset + 8..offset + len], size);
+                offset += len;
+            }
+            assert_eq!(offset, bytes.len());
+        } else {
+            assert!(app.icon_path.ends_with(".png"));
+            check_png(&bytes, if platform == "ios" { 1024 } else { 512 });
+        }
+    }
+    assert_eq!(
+        decode::<Vec<PwaAppInfo>>(engine.list_pwa_apps().unwrap()).len(),
+        1
+    );
+}
+
+fn check_png(bytes: &[u8], side: u32) {
+    assert!(bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
+    assert_eq!(bytes[16..20], side.to_be_bytes());
+    assert_eq!(bytes[20..24], side.to_be_bytes());
+}
+
+#[test]
+fn native_checkpoints_stay_local_survive_restart_and_cascade_on_close() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = path(&dir.path().join("tabs.db"));
+    let engine = WedgedEngine::open(db.clone(), None).unwrap();
+    let tab: TabNodeSnapshot = decode(
+        engine
+            .open_tab("https://site.test".into(), None, None, true, false)
+            .unwrap(),
+    );
+    let status = engine.get_sync_status_json().unwrap();
+    let kinds = [
+        "webkit_interaction_state",
+        "viewport_snapshot",
+        "android_webview_state",
+    ];
+    for kind in kinds {
+        engine
+            .save_tab_native_state(tab.id.clone(), kind.into(), vec![0, 255, 0, 4])
+            .unwrap();
+    }
+    assert!(
+        engine
+            .save_tab_native_state(tab.id.clone(), kinds[2].into(), vec![0; 524289])
+            .is_err()
+    );
+    engine
+        .save_tab_native_state(tab.id.clone(), kinds[0].into(), vec![9])
+        .unwrap();
+    engine
+        .delete_tab_native_state(tab.id.clone(), kinds[1].into())
+        .unwrap();
+    assert_eq!(engine.get_sync_status_json().unwrap(), status);
+    assert!(engine.close_with_timeout_ms(500));
+    assert!(engine.close_with_timeout_ms(0));
+    assert!(engine.get_view_model().is_err());
+    let sql = rusqlite::Connection::open(&db).unwrap();
+    sql.busy_timeout(std::time::Duration::ZERO).unwrap();
+    assert_eq!(
+        sql.query_row("PRAGMA journal_mode=DELETE", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "delete"
+    );
+    drop(sql);
+    let engine = WedgedEngine::open(db.clone(), None).unwrap();
+    let read = |kind: &str| {
+        engine
+            .get_tab_native_state(tab.id.clone(), kind.into())
+            .unwrap()
+    };
+    assert_eq!(read(kinds[0]), Some(vec![9]));
+    assert_eq!(read(kinds[1]), None);
+    assert_eq!(read(kinds[2]), Some(vec![0, 255, 0, 4]));
+    engine.close_tab(tab.id.clone()).unwrap();
+    assert_eq!(read(kinds[0]), None);
+    assert!(
+        engine
+            .save_tab_native_state(tab.id.clone(), kinds[2].into(), vec![1])
+            .is_err()
+    );
+    let sql = rusqlite::Connection::open(db).unwrap();
+    assert_eq!(
+        sql.query_row("SELECT count(*) FROM tab_native_state", [], |row| row
+            .get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+}
+
+#[test]
+fn local_rules_and_site_policy_survive_disposable_cache_loss() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = path(&dir.path().join("profile.db"));
+    let engine = WedgedEngine::open(db.clone(), None).unwrap();
+    let status = engine.get_sync_status_json().unwrap();
+    engine
+        .import_custom_filter_list("My list".into(), "||old.example^".into())
+        .unwrap();
+    engine
+        .import_custom_filter_list("My list".into(), "||private.example^\n##.local-ad".into())
+        .unwrap();
+    assert_eq!(status, engine.get_sync_status_json().unwrap());
+    engine.toggle_site_allowlist("EXAMPLE.ORG".into()).unwrap();
+    let first = engine.export_safari_content_blocker_batches(10).unwrap();
+    drop(engine);
+    fs::remove_file(format!("{db}.adblock.bin")).unwrap();
+    let engine = WedgedEngine::open(db, None).unwrap();
+    let export = engine.export_safari_content_blocker_batches(10).unwrap();
+    assert_eq!(first, export);
+    let result: Value = decode(export);
+    assert_eq!(result["allowlist"], json!(["example.org"]));
+    assert!(result["batches"].to_string().contains("private"));
+    let check = |host: &str, source: &str| {
+        decode::<AdblockCheckResult>(
+            engine
+                .check_adblock_url(
+                    format!("https://{host}/image"),
+                    source.into(),
+                    "image".into(),
+                )
+                .unwrap(),
+        )
+        .blocked
+    };
+    assert!(!check("old.example", "https://other.org"));
+    assert!(!check("private.example", "https://example.org"));
+    assert!(check("private.example", "https://sub.example.org"));
+    engine.set_adblock_enabled(false).unwrap();
+    let disabled: Value = decode(engine.export_safari_content_blocker_batches(10).unwrap());
+    assert_eq!(disabled["enabled"], false);
+    assert_eq!(disabled["batches"], json!([]));
+}
+
+#[test]
 fn concurrent_callers_share_one_profile() {
     let node = new_id();
     let engine = WedgedEngine::open(":memory:".into(), Some(node.clone())).unwrap();

@@ -1,4 +1,6 @@
 use crate::{storage::Store, sync::SyncOp, *};
+use rusqlite::OptionalExtension;
+use std::collections::{BTreeMap, BTreeSet};
 use std::{
     path::Path,
     sync::{Mutex, MutexGuard},
@@ -172,6 +174,73 @@ impl CoreRuntime {
         state.store.snapshot(id)
     }
 
+    /// The platform owns payload versioning. Neither checkpoints nor local
+    /// list sources participate in reducer events, the HLC or the outbox.
+    pub fn save_tab_native_state(&self, id: &str, kind: &str, payload: &[u8]) -> Result<()> {
+        if kind.trim().is_empty() || (kind == "android_webview_state" && payload.len() > 512 * 1024)
+        {
+            return Err(CoreError::Invalid("invalid native checkpoint"));
+        }
+        let changed = self.lock()?.store.conn.execute(
+            "INSERT INTO tab_native_state(tab_id,kind,payload)
+             SELECT id,?,? FROM tabs WHERE id=? AND deleted_at_hlc IS NULL
+             ON CONFLICT(tab_id,kind) DO UPDATE SET payload=excluded.payload",
+            (kind, payload, id),
+        )?;
+        if changed == 0 {
+            return Err(CoreError::Invalid("unknown or closed tab"));
+        }
+        Ok(())
+    }
+    pub fn get_tab_native_state(&self, id: &str, kind: &str) -> Result<Option<Vec<u8>>> {
+        Ok(self
+            .lock()?
+            .store
+            .conn
+            .query_row(
+                "SELECT payload FROM tab_native_state WHERE tab_id=? AND kind=?",
+                (id, kind),
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+    pub fn delete_tab_native_state(&self, id: &str, kind: &str) -> Result<()> {
+        self.lock()?.store.conn.execute(
+            "DELETE FROM tab_native_state WHERE tab_id=? AND kind=?",
+            (id, kind),
+        )?;
+        Ok(())
+    }
+
+    pub fn save_custom_filter_list(&self, name: &str, rules: &str) -> Result<()> {
+        self.lock()?.store.conn.execute(
+            "INSERT INTO custom_filter_lists(name,raw_rules) VALUES (?,?)
+             ON CONFLICT(name) DO UPDATE SET raw_rules=excluded.raw_rules",
+            (name, rules),
+        )?;
+        Ok(())
+    }
+    pub fn custom_filter_lists(&self) -> Result<BTreeMap<String, String>> {
+        let state = self.lock()?;
+        let mut stmt = state
+            .store
+            .conn
+            .prepare("SELECT name,raw_rules FROM custom_filter_lists")?;
+        Ok(stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+    pub fn adblock_allowlist(&self) -> Result<BTreeSet<String>> {
+        Ok(self
+            .lock()?
+            .model
+            .settings
+            .iter()
+            .filter(|(_, v)| *v == "true")
+            .filter_map(|(key, _)| key.strip_prefix("adblock.allow.").map(String::from))
+            .collect())
+    }
+
     pub fn get_settings(&self) -> Result<Vec<SettingDescriptor>> {
         Ok(settings(&self.lock()?.model))
     }
@@ -237,6 +306,59 @@ impl CoreRuntime {
             .local_projects
             .into_iter()
             .find(|p| p.folder_hash == folder_hash)
+            .ok_or(CoreError::Invalid("missing project"))
+    }
+
+    /// The opaque grant/bookmark never leaves the caller's device. Apple
+    /// shells translate the logical URL to a leased listener at load time.
+    pub fn register_local_project_with_identity(
+        &self,
+        folder_identity: &str,
+        display_name: &str,
+        entry_relative_path: &str,
+        host_kind: &str,
+    ) -> Result<LocalProjectInfo> {
+        use sha2::{Digest, Sha256};
+        if folder_identity.trim().is_empty() || display_name.trim().is_empty() {
+            return Err(CoreError::Invalid("missing project identity or name"));
+        }
+        let hash = format!("{:x}", Sha256::digest(folder_identity.as_bytes()))[..32].to_owned();
+        let id = new_id();
+        let (virtual_host, base) = match host_kind {
+            "android_saf" => {
+                let host = format!("{hash}.local.androidplatform.net");
+                let base = format!("https://{host}/");
+                (host, base)
+            }
+            "apple_loopback" => (String::new(), format!("wedged-project://{id}/")),
+            _ => return Err(CoreError::Invalid("unknown project host kind")),
+        };
+        let invalid = || CoreError::Invalid("invalid project path");
+        let mut entry = url::Url::parse(&base).map_err(|_| invalid())?;
+        {
+            let mut segments = entry.path_segments_mut().map_err(|_| invalid())?;
+            for part in entry_relative_path.split('/') {
+                if matches!(part, "" | "." | "..")
+                    || part.contains(['\\', ':'])
+                    || part.chars().any(char::is_control)
+                {
+                    return Err(invalid());
+                }
+                segments.push(part);
+            }
+        }
+        let info = LocalProjectInfo {
+            id,
+            folder_path: String::new(),
+            folder_hash: hash.clone(),
+            virtual_host: virtual_host.clone(),
+            entry_url: entry.into(),
+            display_name: display_name.into(),
+        };
+        self.dispatch(Action::RegisterLocalProject(info))?
+            .local_projects
+            .into_iter()
+            .find(|p| p.folder_hash == hash && p.virtual_host == virtual_host)
             .ok_or(CoreError::Invalid("missing project"))
     }
 

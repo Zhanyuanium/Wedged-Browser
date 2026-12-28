@@ -69,13 +69,19 @@ impl Profile {
             .as_ref()
             .and_then(|p| fs::read(p).ok())
             .and_then(|bytes| AdblockEngine::deserialize(&bytes).ok());
-        let rebuild = restored.is_none();
+        let mut rebuild = restored.is_none();
         let mut profile = Self {
             core,
             filter: restored.unwrap_or_default(),
             cache,
         };
         let enabled = profile.core.get_setting("adblock.enabled")?.as_deref() == Some("true");
+        rebuild |= profile
+            .filter
+            .replace_custom_lists(profile.core.custom_filter_lists()?);
+        rebuild |= profile
+            .filter
+            .replace_allowlist(profile.core.adblock_allowlist()?);
         if rebuild || profile.filter.enabled() != enabled {
             profile.filter.set_enabled(enabled);
             profile.save_cache();
@@ -129,5 +135,22 @@ impl Profile {
             self.save_cache();
         }
         Ok(vm)
+    }
+
+    pub fn import_custom_filter_list(
+        &mut self,
+        name: &str,
+        rules: &str,
+    ) -> Result<BrowserViewModel> {
+        let name = name.trim();
+        if name.is_empty() || rules.trim().is_empty() {
+            return Err(WedgedFfiError::Invalid(
+                "missing filter list name or rules".into(),
+            ));
+        }
+        self.core.save_custom_filter_list(name, rules)?;
+        self.filter.import_custom_filter_list(name, rules);
+        self.save_cache();
+        Ok(self.core.get_view_model()?)
     }
 }

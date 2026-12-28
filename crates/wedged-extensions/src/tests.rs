@@ -279,6 +279,77 @@ fn android_summary_and_stable_content_identity() {
 }
 
 #[test]
+fn apple_stays_shim_free_and_rejects_transformed_packages() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = folder(
+        tmp.path(),
+        json!({"name":"Example","version":"1","manifest_version":3,
+        "permissions":["tabs","debugger","socket"],"optional_permissions":["sockets.tcp"],
+        "action":{"default_popup":"ui/popup.html"},"background":{"service_worker":"bg.js"},
+        "content_scripts":[{"matches":["https://*/*"],"js":["bg.js"]}]}),
+    );
+    let apple = install_extension_package(&src, tmp.path().join("apple"), AppleWKExt).unwrap();
+    let dir = Path::new(&apple.unpacked_dir);
+    for file in WalkDir::new(dir) {
+        let file = file.unwrap();
+        assert!(!file.file_name().to_string_lossy().contains("_wedged_wv2"));
+        if file.file_type().is_file() {
+            let text = fs::read_to_string(file.path()).unwrap();
+            assert!(!text.contains("_wedged_wv2") && !text.contains("chrome.webview"));
+        }
+    }
+    for file in ["bg.js", "ui/popup.html"] {
+        assert_eq!(
+            fs::read(dir.join(file)).unwrap(),
+            fs::read(src.join(file)).unwrap()
+        );
+    }
+    let m = read(&apple, "manifest.json");
+    assert_eq!(m["permissions"], json!(["tabs"]));
+    assert_eq!(m["optional_permissions"], json!([]));
+    let win = install_extension_package(&src, tmp.path().join("win"), WinWebView2).unwrap();
+    assert!(
+        install_extension_package(win.unpacked_dir, tmp.path().join("reimport"), AppleWKExt)
+            .is_err()
+    );
+}
+
+#[test]
+fn android_module_and_scoped_userscript_requests() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = folder(
+        tmp.path(),
+        json!({"name":"Example","version":"1","manifest_version":3,
+        "background":{"service_worker":"bg.js","type":"module"},
+        "content_scripts":[{"matches":["https://example.com/*"],"js":["ui/demo.user.js","bg.js"]}]}),
+    );
+    fs::write(src.join("ui/demo.user.js"),"// ==UserScript==\r\n// @name Demo\n// @match https://example.com/*\n// @grant GM_xmlhttpRequest\n// @grant GM_getValue\n// @connect api.example.com\n// @inject-into page\n// @run-at document-start\n// ==/UserScript==\n// @grant ignored").unwrap();
+    let info =
+        install_extension_package(&src, tmp.path().join("android"), AndroidIsolated).unwrap();
+    let summary = read(&info, "_wedged_android.json");
+    let module = fs::read_to_string(
+        Path::new(&info.unpacked_dir).join(summary["background_module"].as_str().unwrap()),
+    )
+    .unwrap();
+    assert!(
+        module.contains(&info.extension_id)
+            && module.contains("await import(")
+            && module.contains("bg.js")
+    );
+    assert_eq!(summary["userscripts"].as_array().unwrap().len(), 1);
+    let user = &summary["userscripts"][0];
+    assert_eq!(user["world"], "MAIN");
+    assert_eq!(
+        user["metadata"]["grant"],
+        json!(["GM_xmlhttpRequest", "GM_getValue"])
+    );
+    assert_eq!(user["metadata"]["run-at"][0], "document-start");
+    assert_eq!(user["metadata"]["connect"][0], "api.example.com");
+    fs::remove_file(src.join("bg.js")).unwrap();
+    assert!(install_extension_package(&src, tmp.path().join("bad"), AndroidIsolated).is_err());
+}
+
+#[test]
 fn missing_and_escaping_manifest_assets_are_rejected() {
     for path in ["../bad.html", "absent.html"] {
         let tmp = tempfile::tempdir().unwrap();

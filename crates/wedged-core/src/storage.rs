@@ -25,6 +25,9 @@ impl Store {
         let tx = conn.transaction()?;
         tx.execute_batch("
             CREATE TABLE IF NOT EXISTS device(clock TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS custom_filter_lists(
+                name TEXT PRIMARY KEY NOT NULL, raw_rules TEXT NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS sync_oplog(
                 op_id TEXT PRIMARY KEY NOT NULL,
                 hlc TEXT NOT NULL, entity_type TEXT NOT NULL, entity_id TEXT NOT NULL,
@@ -42,7 +45,21 @@ impl Store {
                 payload TEXT, deleted_at_hlc TEXT
             )"))?;
         }
-        tx.execute_batch("CREATE INDEX IF NOT EXISTS settings_by_key ON settings(json_extract(payload,'$.setting.key'),hlc,op_id)")?;
+        // Tabs are tombstoned before compaction, so a foreign key alone
+        // would leave native checkpoints behind until physical deletion.
+        tx.execute_batch("
+            CREATE TABLE IF NOT EXISTS tab_native_state(
+                tab_id TEXT NOT NULL REFERENCES tabs(id) ON DELETE CASCADE,
+                kind TEXT NOT NULL, payload BLOB NOT NULL,
+                PRIMARY KEY(tab_id, kind)
+            ) WITHOUT ROWID;
+            CREATE TRIGGER IF NOT EXISTS clear_tab_native_state
+            AFTER UPDATE OF deleted_at_hlc ON tabs WHEN NEW.deleted_at_hlc IS NOT NULL
+            BEGIN
+                DELETE FROM tab_native_state WHERE tab_id=NEW.id;
+            END;
+            CREATE INDEX IF NOT EXISTS settings_by_key ON settings(json_extract(payload,'$.setting.key'),hlc,op_id);
+        ")?;
         let clock = match tx
             .query_row("SELECT clock FROM device", [], |r| r.get::<_, String>(0))
             .optional()?
