@@ -9,6 +9,18 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class EngineCoreServiceTest {
+    @Test fun parsedManifestUsesLargestPngAndPreservesNullTheme() {
+        val manifest = """{"name":"Web","shortName":null,"startUrl":"https://example.org/",
+            "scope":"https://example.org/","themeColor":null,"icons":[
+            {"src":"large.svg","type":"image/svg+xml","sizes":"512x512","purpose":null},
+            {"src":"small.png","type":null,"sizes":"32x32","purpose":"any"},
+            {"src":"icon","type":"image/png","sizes":"16x16 192X192","purpose":null}]}"""
+        val candidate = Wire.candidate(manifest.encodeToByteArray())
+        assertEquals("icon", candidate.iconUrl)
+        assertNull(candidate.themeColor)
+        assertNull(candidate.iconPngBytes)
+    }
+
     @Test fun failedInitialDecodeClosesProfileOffCallerThread() = runBlocking {
         val caller = Thread.currentThread()
         var closed = false

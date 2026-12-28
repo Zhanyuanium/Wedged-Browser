@@ -49,6 +49,7 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
     var dirty = true
     var revision = 0
     var restoring: CGPoint?
+    private var restoreTask: Task<Void, Never>?
     var capture: Task<Void, Never>?
     private var deferredPublication = false
     private var navigation: WKNavigation?
@@ -58,7 +59,7 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
     private var observers: [NSKeyValueObservation] = []
     private let cover = Preview()
     private(set) var lastURL: URL?
-    var eligibleForPersistence: Bool { pool?.host?.project == nil && !key.profile.isPrivate }
+    var eligibleForPersistence: Bool { key.profile == .primary && pool?.host?.project == nil }
 
     init(key: SurfaceKey, pool: SurfacePool, frame: CGRect) {
         self.key = key
@@ -110,30 +111,59 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
     }
 
     func hydrate(_ tab: TabNodeSnapshot, from checkpoint: Checkpoint?) {
-        guard let url = URL(string: tab.url), url.isWebPage else {
+        guard let pool else { return }
+        if let project = pool.host?.project, tab.url.hasPrefix("wedged-project://") {
+            project.load(tab.url, in: web)
+            return
+        }
+        guard let url = URL(string: tab.url), url.isWebPage, pool.host?.allows(url) == true else {
             startedWithWelcome = true
             web.loadHTMLString(Self.welcome, baseURL: nil)
             return
         }
         lastURL = url
         if let checkpoint, checkpoint.url == url {
-            cover.image = checkpoint.image
-            cover.frame = bounds
-            cover.isHidden = false
             restoring = checkpoint.offset
-            restoringNative = url
-            web.interactionState = checkpoint.state
-            if let item = web.backForwardList.currentItem, item.url == url, web.go(to: item) != nil { return }
+            restore(url, state: checkpoint.state, image: checkpoint.image)
+        } else if eligibleForPersistence {
+            restoreTask = Task { [weak self, token, store = pool.store] in
+                let saved = try? await store.checkpoint(for: token, url: tab.url)
+                guard let self, self.token == token, self.pool?.store === store, !Task.isCancelled,
+                    !web.isLoading, web.url == nil else { return }
+                if let saved, let image = UIImage(data: saved.snapshot) {
+                    restore(url, state: saved.state, image: image)
+                } else {
+                    restoreHistory(url)
+                }
+            }
+        } else {
+            restoreHistory(url)
         }
-        restoreHistory(url)
+    }
+
+    private func restore(_ url: URL, state: Data, image: UIImage) {
+        preview = image
+        cover.image = image
+        cover.frame = bounds
+        cover.isHidden = false
+        restoringNative = url
+        web.interactionState = state
+        startedWithWelcome = web.backForwardList.backList.first?.url.absoluteString == "about:blank"
+        // WebKit restores asynchronously. Loading immediately would replace its history.
+        restoreTask = Task { [weak self, token] in
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            guard let self, self.token == token, !cover.isHidden, !web.isLoading else { return }
+            if let item = web.backForwardList.currentItem, item.url == url, web.go(to: item) != nil { return }
+            restoreHistory(url)
+        }
     }
 
     private func restoreHistory(_ url: URL) {
         restoringNative = nil
-        Task { [weak self, weak pool, token] in
+        restoreTask = Task { [weak self, weak pool, token] in
             guard let pool else { return }
-            let saved = try? await pool.store.history(for: token)
-            guard let self, self.pool === pool, self.token == token, !web.isLoading else { return }
+            let saved = try? await pool.store.history(for: token, matching: url)
+            guard let self, !Task.isCancelled, self.pool === pool, self.token == token, !web.isLoading else { return }
             if history.restore(saved, matching: url) { restoring = nil }
             web.load(URLRequest(url: url))
         }
@@ -149,6 +179,7 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
         """
 
     func teardown() {
+        restoreTask?.cancel()
         capture?.cancel()
         observers.removeAll()
         web.navigationDelegate = nil
@@ -169,7 +200,7 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
         revision &+= 1
         dirty = true
         capture?.cancel()
-        guard pool?.active == key, !web.isLoading else { return }
+        guard pool?.active == key, pool?.host?.isBackground == false, !web.isLoading else { return }
         capture = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(220)) } catch { return }
             guard let self else { return }
@@ -223,13 +254,15 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
         let request = pendingPolicy
         do {
             let filters =
-                eligibleForPersistence ? try await pool.store.cosmeticFilters(pageURL: url.absoluteString) : nil
+                pool.host?.project == nil ? try await pool.store.cosmeticFilters(pageURL: url.absoluteString) : nil
             guard request == pendingPolicy, self.pool != nil else { return .cancel }
             try pool.blocker.attach(
                 webView.configuration.userContentController, host: url.host ?? "", filters: filters
             ) {
                 [weak webView] in webView?.reload()
             }
+        } catch is CancellationError {
+            return .cancel
         } catch { pool.host?.report(error) }
         return .allow
     }
@@ -264,6 +297,7 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
     }
 
     private func clearCover() {
+        restoreTask?.cancel()
         restoring = nil
         cover.image = nil
         cover.isHidden = true
@@ -295,14 +329,16 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
     }
 
     func publish() {
-        guard committed, let pool, let url = web.url, url.isWebPage, pool.host?.allows(url) == true,
+        guard committed, let pool, let url = web.url, url.isWebPage, let address = pool.host?.storedAddress(url),
             web.backForwardList.currentItem?.url == url
         else { return }
         lastURL = url
-        deferredPublication = pool.tracking
-        guard pool.host?.project == nil, !deferredPublication,
+        deferredPublication = pool.tracking || pool.host?.isBackground == true
+        guard !deferredPublication,
             let update = Navigation(
-                url: url.absoluteString, title: web.title ?? url.host ?? "", isLoading: web.isLoading,
+                url: address,
+                title: pool.host?.project == nil ? (web.title ?? url.host ?? "") : url.lastPathComponent,
+                isLoading: web.isLoading,
                 canGoBack: history.canMove(-1, in: web), canGoForward: history.canMove(1, in: web),
                 isAudible: signals.isAudible
             )

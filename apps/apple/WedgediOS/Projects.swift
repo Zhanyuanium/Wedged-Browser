@@ -1,6 +1,7 @@
 import UIKit
 import UniformTypeIdentifiers
 import WebKit
+import WedgedCoreBridge
 import WedgedLocalServer
 
 enum PickerPurpose {
@@ -17,6 +18,7 @@ final class LocalProject {
         let id: UUID
         let bookmark: Data
         let entry: String
+        let projectID: String?
     }
 
     static var saved: [Grant] {
@@ -29,15 +31,31 @@ final class LocalProject {
 
     let server: ProjectServer
     private var root: URL?
-    private var path: String
-    private var suffix = ""
+    let entryURL: String
     private var operation: Task<Void, Never>?
 
-    init(_ grant: ProjectGrant, entry: String, id: UUID) {
-        server = ProjectServer(projectID: id.uuidString, grant: grant)
-        path = entry
-        let record = Grant(name: grant.folder.lastPathComponent, id: id, bookmark: grant.bookmark, entry: entry)
-        Self.saved = Self.saved.filter { $0.id != id } + [record]
+    init(_ grant: ProjectGrant, entry: String, id: UUID, record: LocalProjectInfo) {
+        server = ProjectServer(projectID: record.id, grant: grant)
+        entryURL = record.entryUrl
+        let saved = Grant(
+            name: record.displayName, id: id, bookmark: grant.bookmark,
+            entry: entry, projectID: record.id)
+        Self.saved = Self.saved.filter { $0.id != id } + [saved]
+    }
+
+    private var prefix: String { "wedged-project://\(server.projectID)/" }
+
+    func logicalURL(_ url: URL) -> String? {
+        guard let root, contains(url) else { return nil }
+        return ProjectOrigin(root: root, id: server.projectID).logicalURL(url)?.absoluteString
+    }
+
+    func load(_ address: String, in web: WKWebView) {
+        guard let root, address.hasPrefix(prefix),
+            let url = URL(string: root.absoluteString + address.dropFirst(prefix.count)),
+            contains(url)
+        else { return }
+        web.load(URLRequest(url: url))
     }
 
     func contains(_ url: URL) -> Bool {
@@ -45,12 +63,7 @@ final class LocalProject {
         return url.absoluteString.hasPrefix(root.absoluteString)
     }
 
-    func suspend(_ current: URL?) {
-        if let url = current, let root, contains(url) {
-            path = String(url.path.dropFirst(root.path.count)).trimmingCharacters(
-                in: CharacterSet(charactersIn: "/"))
-            suffix = (url.query.map { "?" + $0 } ?? "") + (url.fragment.map { "#" + $0 } ?? "")
-        }
+    func suspend() {
         root = nil
         operation?.cancel()
         operation = Task { [server] in await server.stop() }
@@ -62,12 +75,13 @@ final class LocalProject {
             guard let self, !Task.isCancelled else { return }
             do {
                 let base = try await server.start()
-                let entry = try await server.url(relativePath: path)
-                guard !Task.isCancelled, let browser, !browser.isBackground,
-                    let url = URL(string: entry.absoluteString + suffix)
-                else { return }
+                guard !Task.isCancelled, let browser, !browser.isBackground else { return }
                 root = base
-                browser.active?.web.load(URLRequest(url: url))
+                for tab in browser.store.model?.tabs ?? [] {
+                    if let page = browser.pool.live[browser.pool.key(tab.id)] {
+                        load(tab.url, in: page.web)
+                    }
+                }
             } catch {
                 if !Task.isCancelled { browser?.grantBanner() }
             }
@@ -99,7 +113,14 @@ extension BrowserController: UIDocumentPickerDelegate {
                 switch pickerPurpose {
                 case .folder:
                     let grant = try await Task.detached { try ProjectGrant(folder: url) }.value
-                    openProject(grant, entry: pendingFile?.lastPathComponent ?? "index.html", id: UUID())
+                    let saved = LocalProject.saved
+                    let id = await Task.detached {
+                        saved.first { record in
+                            let previous = try? ProjectGrant(bookmark: record.bookmark)
+                            return previous?.folder.standardizedFileURL == grant.folder.standardizedFileURL
+                        }?.id ?? UUID()
+                    }.value
+                    try await openProject(grant, entry: pendingFile?.lastPathComponent ?? "index.html", id: id)
                     pendingFile = nil
                     banner.isHidden = true
                 case .rules:
@@ -108,8 +129,8 @@ extension BrowserController: UIDocumentPickerDelegate {
                         throw CocoaError(.fileReadCorruptFile)
                     }
                     try await store.importCustomFilterList(name: url.lastPathComponent, rawRules: rules)
-                    try await pool.blocker.sync(from: store)
-                    active?.web.reload()
+                    try await pool.reloadRules()
+                    for page in pool.live.values where page.lastURL != nil { page.web.reload() }
                 #if DIRECT_DIST
                     case .package: try await importPackage(Self.read(url))
                 #endif
@@ -136,21 +157,38 @@ extension BrowserController: UIDocumentPickerDelegate {
         let sheet = actions("Local Projects")
         for record in LocalProject.saved {
             sheet.item(record.name) { [weak self] in
-                Task {
-                    do {
-                        let grant = try await Task.detached { try ProjectGrant(bookmark: record.bookmark) }.value
-                        self?.openProject(grant, entry: record.entry, id: record.id)
-                    } catch { self?.grantBanner() }
-                }
+                self?.reopen(record)
             }
         }
         sheet.item("Forget Folder Grants", style: .destructive) { LocalProject.saved = [] }
         present(sheet, animated: true)
     }
 
-    func openProject(_ grant: ProjectGrant, entry: String, id: UUID) {
+    func reopenProject(_ address: String) {
+        guard let id = URL(string: address)?.host,
+            let grant = LocalProject.saved.first(where: { $0.projectID == id })
+        else {
+            grantBanner()
+            return
+        }
+        reopen(grant)
+    }
+
+    private func reopen(_ record: LocalProject.Grant) {
+        Task {
+            do {
+                let grant = try await Task.detached { try ProjectGrant(bookmark: record.bookmark) }.value
+                try await openProject(grant, entry: record.entry, id: record.id)
+            } catch { grantBanner() }
+        }
+    }
+
+    func openProject(_ grant: ProjectGrant, entry: String, id: UUID) async throws {
+        let record = try await store.registerLocalProjectWithIdentity(
+            folderIdentity: id.uuidString, displayName: grant.folder.lastPathComponent, entryRelativePath: entry)
+        guard !isBackground else { return }
         let browser = BrowserController(profile: .persistent(id))
-        browser.project = LocalProject(grant, entry: entry, id: id)
+        browser.project = LocalProject(grant, entry: entry, id: id, record: record)
         browser.modalPresentationStyle = .fullScreen
         present(browser, animated: true)
     }

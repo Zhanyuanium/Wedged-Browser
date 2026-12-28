@@ -69,6 +69,8 @@ internal fun Modifier.stageInput(motion: BrowserMotionController, scrollFactor: 
                 val start = motion.drawerProgress
                 val velocity = VelocityTracker()
                 var distance = Offset.Zero
+                var elapsedMs = 0L
+                var released = false
                 var horizontal = false
                 var vertical = false
                 var captured = false
@@ -99,6 +101,8 @@ internal fun Modifier.stageInput(motion: BrowserMotionController, scrollFactor: 
                             if (axes == Offset.Zero) change.position - change.previousPosition else axes
                         } else change.position - change.previousPosition
                         distance += delta
+                        elapsedMs = change.uptimeMillis - down.uptimeMillis
+                        released = !change.pressed
                         velocity.addPosition(change.uptimeMillis, distance)
                         if (!horizontal && !vertical && distance != Offset.Zero) {
                             val slop = if (precision || inFlight || source == InputSource.Mouse) 0f
@@ -124,7 +128,9 @@ internal fun Modifier.stageInput(motion: BrowserMotionController, scrollFactor: 
                 } finally {
                     // Up, cancellation, pointer loss and disposal all have this same exit.
                     val v = velocity.calculateVelocity()
-                    if (horizontal || inFlight) motion.settle(-v.x)
+                    if (horizontal || inFlight) {
+                        motion.settle(-releaseVelocity(v.x, distance.x, elapsedMs, released))
+                    }
                     if (vertical) motion.settleDrawer(-v.y / site.pullDistance)
                 }
             }

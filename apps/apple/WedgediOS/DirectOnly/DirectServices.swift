@@ -5,12 +5,12 @@
     import WedgedCoreBridge
 
     // [STORE-GATE: IOS-EXT] Only a Rust-validated Apple package may reach WebKit.
-    @MainActor
-    final class DirectServices {
-        let delivery = ProfileDelivery()
-    }
-
     extension BrowserController {
+        var extensionDirectory: URL? {
+            guard project == nil else { return nil }
+            return pool.profile.database?.deletingLastPathComponent().appending(path: "Extensions")
+        }
+
         func addInstallActions(to sheet: UIAlertController) {
             sheet.item("Import CRX or ZIP") { [weak self] in
                 guard let self, !self.isPrivate else { return }
@@ -49,14 +49,14 @@
         }
 
         func importPackage(_ data: Data) async throws {
-            guard !isPrivate, let root = pool.profile.database?.deletingLastPathComponent() else {
-                throw URLError(.unsupportedURL)
+            guard let root = extensionDirectory else {
+                throw CocoaError(.fileWriteNoPermission)
             }
-            let file = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
-            defer { try? FileManager.default.removeItem(at: file) }
-            try await Task.detached { try data.write(to: file, options: .atomic) }.value
+            let source = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+            defer { try? FileManager.default.removeItem(at: source) }
+            try await Task.detached { try data.write(to: source, options: .withoutOverwriting) }.value
             let record = try await store.installExtensionPackageForTarget(
-                sourcePath: file.path, extensionsRootDir: root.appending(path: "Extensions").path)
+                sourcePath: source.path, extensionsRootDir: root.path)
             guard record.targetProfile == "AppleWKExt" else { throw CocoaError(.fileReadCorruptFile) }
             await send(.refresh)
         }
@@ -70,7 +70,7 @@
                         "The profile contains this page’s address. Safari downloads it from this device. Review and install it yourself in Settings.",
                     preferredStyle: .alert)
                 confirm.item("Download") { [weak self] in
-                    do { try self?.direct.delivery.start(page) } catch { self?.report(error) }
+                    do { try self?.delivery.start(page) } catch { self?.report(error) }
                 }
                 confirm.addAction(UIAlertAction(title: "Cancel", style: .cancel))
                 self?.present(confirm, animated: true)

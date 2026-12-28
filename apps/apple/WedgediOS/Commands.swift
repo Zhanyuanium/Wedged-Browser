@@ -9,21 +9,25 @@ extension BrowserController: AddressBarInteraction {
 
     func send(_ command: BrowserCommand) async {
         do {
+            guard !isBackground else { return }
+            let store = self.store
             try await store.send(command)
+            guard store === self.store, !isBackground else { return }
             switch command {
             case .refresh, .setAdblockEnabled, .toggleSiteAllowlist, .updateSetting:
                 try await store.getSettings()
                 if !store.sidebarCollapsible { sidebar = true }
-                do { try await pool.blocker.sync(from: store) } catch { report(error) }
+                do { try await pool.reloadRules() } catch { report(error) }
             default: break
             }
             if store.model?.activeTabId == nil {
                 try await store.send(
                     .openTab(
-                        url: "about:blank", spaceId: store.model?.activeSpaceId,
+                        url: workspace?.absoluteString ?? project?.entryURL ?? "about:blank",
+                        spaceId: store.model?.activeSpaceId,
                         parentTabId: nil, activate: true, pinned: false))
             }
-            guard let model = store.model, !busy else { return }
+            guard store === self.store, !isBackground, let model = store.model, !busy else { return }
             if pool.active?.tab != model.activeTabId {
                 chrome.activeRow = nil
                 closeInspector()
@@ -51,7 +55,7 @@ extension BrowserController: AddressBarInteraction {
         guard !busy else { return }
         switch intent {
         case .focus:
-            if !editingAddress { draft = active?.lastURL?.absoluteString ?? "" }
+            if !editingAddress { draft = active?.lastURL.flatMap(storedAddress) ?? "" }
             editingAddress = true
             query("")
         case .dismiss:
@@ -62,14 +66,23 @@ extension BrowserController: AddressBarInteraction {
             editingAddress = true
             query(value)
         case .submit(let value):
-            guard let url = URL.address(value, search: store.searchTemplate) else {
-                return
+            let address = value
+            if let project, let web = active?.web, address.hasPrefix("wedged-project://") {
+                handle(.dismiss)
+                project.load(address, in: web)
+            } else if let url = URL.address(address, search: store.searchTemplate), allows(url) {
+                handle(.dismiss)
+                active?.web.load(URLRequest(url: url))
             }
-            handle(.dismiss)
-            active?.web.load(URLRequest(url: url))
         case .choose(let choice):
             handle(.dismiss)
-            if let id = choice.tabId { activate(id) } else { handle(.submit(choice.urlOrAction)) }
+            if let id = choice.tabId {
+                activate(id)
+            } else if choice.kind == .localProject {
+                reopenProject(choice.urlOrAction)
+            } else {
+                handle(.submit(choice.urlOrAction))
+            }
         case .newTab:
             newTab()
         case .tabs: togglePanel()
@@ -89,13 +102,20 @@ extension BrowserController: AddressBarInteraction {
         }
     }
 
+    // Project capabilities are only valid for this listener. Pass logical URLs to Rust.
+    func storedAddress(_ url: URL) -> String? {
+        if let project { return project.logicalURL(url) }
+        return allows(url) ? url.absoluteString : nil
+    }
+
     func newTab(_ url: URL? = nil, parent: String? = nil) {
-        if let url, !allows(url) { return }
+        let address = url.flatMap(storedAddress)
+        if url != nil && address == nil { return }
         if !wide && drawer.open { togglePanel() }
         Task {
             await send(
                 .openTab(
-                    url: url?.absoluteString ?? "about:blank", spaceId: store.model?.activeSpaceId,
+                    url: address ?? "about:blank", spaceId: store.model?.activeSpaceId,
                     parentTabId: parent, activate: true, pinned: false))
             if url == nil { handle(.focus) }
         }
@@ -211,7 +231,10 @@ extension BrowserController: AddressBarInteraction {
         present(sheet, animated: true)
     }
 
-    func report(_ error: Error) { notice("Wedged", error.localizedDescription) }
+    func report(_ error: Error) {
+        guard !isBackground, !(error is CancellationError) else { return }
+        notice("Wedged", error.localizedDescription)
+    }
     func notice(_ title: String, _ message: String) {
         guard presentedViewController == nil, view.window != nil else { return }
         let sheet = UIAlertController(title: title, message: message, preferredStyle: .alert)

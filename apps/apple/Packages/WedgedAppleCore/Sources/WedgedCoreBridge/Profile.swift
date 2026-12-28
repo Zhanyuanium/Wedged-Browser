@@ -13,12 +13,13 @@ extension BrowserViewModel {
 
 public enum Profile: Hashable, Sendable {
     case primary
+    case workspace(UUID)
     case persistent(UUID)
     case ephemeral(UUID)
 
     @MainActor public var dataStore: WKWebsiteDataStore {
         switch self {
-        case .primary: .default()
+        case .primary, .workspace: .default()
         case .persistent(let id): WKWebsiteDataStore(forIdentifier: id)
         case .ephemeral: .nonPersistent()
         }
@@ -98,7 +99,7 @@ extension Profile {
         case .primary: return primary
         case .persistent(let id):
             return primary.deletingLastPathComponent().appending(path: "Projects/\(id)/profile.sqlite")
-        case .ephemeral: return nil
+        case .ephemeral, .workspace: return nil
         }
     }
 }

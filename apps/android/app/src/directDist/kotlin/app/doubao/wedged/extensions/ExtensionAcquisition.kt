@@ -1,6 +1,10 @@
 package app.doubao.wedged.extensions
 
 import android.content.Intent
+import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
 import app.doubao.wedged.core.InstalledExtensionInfo
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -11,6 +15,16 @@ import okhttp3.Request
 // [STORE-GATE: ANDROID-PLAY] Compiled exclusively into direct distribution.
 object ExtensionAcquisition {
     const val localOnly = false
+
+    @Composable
+    internal fun AdditionalSources(host: AndroidExtensionHost, run: (suspend () -> Unit) -> Unit) {
+        var id by remember { mutableStateOf("") }
+        OutlinedTextField(id, { id = it.trim() }, singleLine = true, label = { Text("Chrome Web Store ID") })
+        Button(enabled = id.matches(Regex("[a-p]{32}")), onClick = {
+            val requested = id
+            run { installFromChromeWebStore(requested, host) }
+        }) { Text("Install from Chrome Web Store") }
+    }
 
     fun picker(): Intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
         .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)

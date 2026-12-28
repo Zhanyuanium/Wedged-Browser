@@ -15,7 +15,8 @@ struct Checkpoint {
 @MainActor
 final class SurfacePool: UIView {
     weak var host: BrowserController?
-    let store: BrowserStore
+    private lazy var session = ProfileSession.acquire(profile, owner: self)
+    var store: BrowserStore { session.store }
     let dataStore: WKWebsiteDataStore
     let blocker: ContentBlocker
     let profile: Profile
@@ -30,23 +31,20 @@ final class SurfacePool: UIView {
     private var needsTrim = false
     private var closed = false
     private var slots: [String?] = []
-    private let motion: MotionFence
     private let previews = [Preview(), Preview(), Preview()]
     private var backgroundTasks: [Task<Void, Never>] = []
     private var deadline: ContinuousClock.Instant?
-    private var budget: Task<Void, Never>?
+    private(set) var shutdown: Task<Bool, Never>?
     var tracking = false {
-        didSet { motion.setTracking(tracking, owner: self) }
+        didSet { store.motion.setTracking(tracking, owner: self) }
     }
     var keyboardAnimating = false {
         didSet { if !keyboardAnimating { live.values.forEach { $0.setNeedsLayout() } } }
     }
     var current: Surface? { active.flatMap { live[$0] } }
 
-    init(profile: Profile, store: BrowserStore) {
+    init(profile: Profile) {
         self.profile = profile
-        self.store = store
-        motion = store.motion
         dataStore = profile.dataStore
         blocker = ContentBlocker(profileID: String(describing: profile))
         extensions = WebExtensions(profile: profile, dataStore: dataStore)
@@ -80,6 +78,10 @@ final class SurfacePool: UIView {
     }
 
     func key(_ id: String) -> SurfaceKey { .init(profile: profile, tab: id) }
+
+    func reloadRules() async throws {
+        try await blocker.sync(from: store)
+    }
 
     func reconcile(_ model: BrowserViewModel) {
         let ids = Set(model.tabs.map { key($0.id) })
@@ -167,12 +169,14 @@ final class SurfacePool: UIView {
     }
 
     @discardableResult
-    func checkpoint(_ page: Surface) async -> Bool {
+    func checkpoint(_ page: Surface, disposing: Bool = false) async -> Bool {
+        let store = self.store
         let view = page.web
         let revision = page.revision
         let token = page.token
         func valid() -> Bool {
-            !Task.isCancelled && live[page.key] === page && page.token == token && page.revision == revision
+            !closed && self.store === store && !Task.isCancelled && live[page.key] === page && page.token == token
+                && page.revision == revision
                 && !view.isLoading && !tracking && (deadline.map { .now < $0 } ?? true)
         }
         guard valid(), !view.bounds.isEmpty else { return false }
@@ -190,16 +194,33 @@ final class SurfacePool: UIView {
             guard let url, url == page.lastURL, host?.project == nil,
                 let history = page.history.snapshot(
                     in: view, offset: offset, skipWelcome: page.startedWithWelcome),
-                try await store.saveHistory(history, for: token), valid()
+                history.isRestorable
             else { return false }
-            if !page.history.portable, let state = view.interactionState as? Data, !state.isEmpty {
+            // Only eviction publishes syncable history. Routine captures are device-local.
+            if disposing && page.eligibleForPersistence {
+                guard try await store.saveHistory(history, for: token), valid() else { return false }
+            }
+            let state = page.history.portable ? nil : view.interactionState as? Data
+            var native: WebKitCheckpoint?
+            if let state, !state.isEmpty {
+                if page.eligibleForPersistence {
+                    guard let bytes = await Self.encode(image), valid() else { return false }
+                    native = WebKitCheckpoint(url: url.absoluteString, state: state, snapshot: bytes)
+                }
                 checkpoints[page.key] = Checkpoint(url: url, state: state, image: image, offset: offset)
             } else {
                 checkpoints[page.key] = nil
             }
+            guard try await store.saveLocalCheckpoint(history, native: native, for: token), valid() else {
+                return false
+            }
             page.dirty = false
             return true
         } catch { return false }
+    }
+
+    @concurrent private static func encode(_ image: UIImage) async -> Data? {
+        image.jpegData(compressionQuality: 0.82)
     }
 
     private func policyTick() async {
@@ -273,12 +294,12 @@ final class SurfacePool: UIView {
                         let history = page.history.snapshot(
                             in: page.web, offset: page.web.scrollView.contentOffset,
                             skipWelcome: page.startedWithWelcome),
-                        (try? await store.saveHistory(history, for: page.token)) == true,
+                        (try? await store.saveLocalCheckpoint(history, native: nil, for: page.token)) == true,
                         revision == page.revision, !protected()
                     else { return }
                 }
             } else {
-                guard await checkpoint(page), !protected(), await page.web.requestMediaPlaybackState() != .playing,
+                guard await checkpoint(page, disposing: true), !protected(), await page.web.requestMediaPlaybackState() != .playing,
                     !protected(), !page.dirty
                 else { return }
             }
@@ -301,42 +322,66 @@ final class SurfacePool: UIView {
     }
 
     func background(until end: ContinuousClock.Instant) {
-        cancelBackground()
+        guard !closed, shutdown == nil else { return }
+        pressureTask?.cancel()
         deadline = end
-        budget = Task { [weak self] in
-            do { try await Task.sleep(until: end, clock: .continuous) } catch { return }
-            self?.cancelBackground()
-        }
-        for page in live.values where page.dirty && .now < end {
-            page.capture?.cancel()
+        for page in live.values { page.capture?.cancel() }
+        // In-memory private and standalone sessions must survive a foreground round trip.
+        guard profile.database != nil else { return }
+        let pending = live.values.filter { $0.dirty && $0.eligibleForPersistence && $0.lastURL != nil }
+        let (events, sink) = AsyncStream<Void>.makeStream()
+        for page in pending {
             backgroundTasks.append(
                 Task { [weak self, weak page] in
-                    guard let page, !Task.isCancelled else { return }
-                    await self?.checkpoint(page)
+                    defer { sink.yield(()) }
+                    if let page { await self?.checkpoint(page) }
                 })
+        }
+        // A cancelled WebKit snapshot may never call back. Race all captures against
+        // one cutoff and reserve the rest of the same 500 ms budget for SQLite.
+        let cutoff = Task {
+            try? await Task.sleep(until: end.advanced(by: .milliseconds(-100)), clock: .continuous)
+            sink.finish()
+        }
+        shutdown = Task {
+            var remaining = pending.count
+            if remaining > 0 {
+                for await _ in events {
+                    remaining -= 1
+                    if remaining == 0 { break }
+                }
+            }
+            cutoff.cancel()
+            backgroundTasks.forEach { $0.cancel() }
+            backgroundTasks.removeAll()
+            deadline = .now
+            let ms = ContinuousClock.now.duration(to: end).components.attoseconds / 1_000_000_000_000_000
+            return await session.release(self, timeoutMs: UInt64(clamping: ms))
         }
     }
 
-    private func cancelBackground() {
-        budget?.cancel()
-        budget = nil
-        backgroundTasks.forEach { $0.cancel() }
-        backgroundTasks.removeAll()
-    }
-
-    func foreground() {
-        cancelBackground()
+    func foreground() async {
+        if let shutdown {
+            _ = await shutdown.value
+            guard !closed, host?.isBackground == false else { return }
+            self.shutdown = nil
+            session = ProfileSession.acquire(profile, owner: self)
+            for page in live.values { page.token = store.beginNavigation(tabId: page.key.tab) }
+        }
         deadline = nil
         if needsTrim { trimForPressure() }
     }
+
     func close() {
+        guard !closed else { return }
         closed = true
         policy?.cancel()
         pressureTask?.cancel()
-        cancelBackground()
+        backgroundTasks.forEach { $0.cancel() }
         finishTracking()
         for id in live.keys { remove(id) }
         extensions.close()
         checkpoints.removeAll()
+        if shutdown == nil { shutdown = Task { await session.release(self) } }
     }
 }

@@ -21,6 +21,11 @@ internal class StubEngineClient(private val initial: BrowserViewModel = emptyVie
     private fun unavailable(): Nothing = throw UnsupportedOperationException("Rust engine unavailable")
 
     override fun close() = Unit
+    override fun saveTabNativeState(tabId: String, kind: String, payload: ByteArray): Unit = unavailable()
+    override fun getTabNativeState(tabId: String, kind: String): ByteArray? = null
+    override fun deleteTabNativeState(tabId: String, kind: String): Unit = unavailable()
+    override fun importCustomFilterList(name: String, rawRules: String): ByteArray = unavailable()
+    override fun parsePwaManifest(manifestJson: String, pageUrl: String): ByteArray = unavailable()
     override fun coreVersion() = "stub"
     override fun getViewModel(): ByteArray = Wire.encode(initial)
     override fun createSpace(name: String, iconGlyph: String, accentHex: String): ByteArray = unavailable()

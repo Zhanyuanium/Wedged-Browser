@@ -64,13 +64,15 @@ public final class MemoryEngineClient: WedgedEngineClient {
     public var safariExport: SafariExport?
     public private(set) var filterLists: [String: String] = [:]
 
-    public func installExtensionPackageForTarget(
-        sourcePath: String, extensionsRootDir: String
-    ) throws -> InstalledExtensionInfo {
-        guard let fixture = model.extensions.first(where: { $0.targetProfile == "AppleWKExt" })
-        else { throw Failure.unsupported }
-        return fixture
-    }
+    #if DIRECT_DIST
+        public func installExtensionPackageForTarget(
+            sourcePath: String, extensionsRootDir: String
+        ) throws -> InstalledExtensionInfo {
+            guard let fixture = model.extensions.first(where: { $0.targetProfile == "AppleWKExt" })
+            else { throw Failure.unsupported }
+            return fixture
+        }
+    #endif
 
     public func registerLocalProjectWithIdentity(
         folderIdentity: String, displayName: String, entryRelativePath: String

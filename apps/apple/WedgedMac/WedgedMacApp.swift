@@ -5,6 +5,9 @@ import WedgedCoreBridge
 #if (STORE_BUILD && !STORE_COMPLIANT) || (DIRECT_DIST && STORE_COMPLIANT) || (!DIRECT_DIST && !STORE_COMPLIANT)
   #error("Select exactly one distribution track")
 #endif
+#if STORE_BUILD
+    private typealias RequiredStoreBindings = WedgedCoreBridge.StoreCompliantBindings
+#endif
 
 @main @MainActor
 final class WedgedMacApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {

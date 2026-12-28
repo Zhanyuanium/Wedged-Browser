@@ -31,6 +31,10 @@ internal data class Stage(
     val spaces = TrackGeometry(if (wide) sidebar else width, 8 * density)
     val restY = height - bottom - 40 * density
     val drawerTop = top + ((height - top - bottom) * .12f).coerceAtMost(100 * density)
+    val stripTop = if (wide) top + 68 * density else drawerTop
+    fun inSpaceStrip(point: Offset): Boolean =
+        point.x in (12 * density)..((if (wide) sidebar else width) - 12 * density) &&
+            point.y in stripTop..(stripTop + 64 * density)
     val activeY = minOf(drawerTop + 164 * density, restY - 40 * density)
     val pullDistance = (restY - activeY).coerceAtLeast(1f)
     fun safe(point: Offset) = point.x >= left && point.x < width - right &&
@@ -63,8 +67,7 @@ internal class HitZones {
 }
 
 internal class SpaceZones {
-    var strip = Rect.Zero
     var list = Rect.Zero
     var pins = Rect.Zero
-    fun contains(point: Offset) = strip.contains(point) || list.contains(point) || pins.contains(point)
+    fun contains(point: Offset) = list.contains(point) || pins.contains(point)
 }

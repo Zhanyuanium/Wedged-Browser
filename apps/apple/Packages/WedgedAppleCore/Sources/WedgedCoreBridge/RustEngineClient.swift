@@ -1,6 +1,11 @@
 import Foundation
 import WedgedFFI
 
+#if STORE_COMPLIANT && !DIRECT_DIST
+    /// Store shells require this type at compile time to reject a mismatched package graph.
+    public enum StoreCompliantBindings {}
+#endif
+
 // Only ProfileWorker constructs and owns this synchronous client.
 final class RustEngineClient: WedgedEngineClient {
     private let engine: WedgedEngine
@@ -77,10 +82,12 @@ final class RustEngineClient: WedgedEngineClient {
         try decoder.decode(NavigationHistorySnapshot?.self, from: engine.getTabHistorySnapshot(tabId: tabId))
     }
 
-    func installExtensionPackageForTarget(sourcePath: String, extensionsRootDir: String) throws -> InstalledExtensionInfo {
-        try decoder.decode(InstalledExtensionInfo.self, from: engine.installExtensionPackageForTarget(
-            sourcePath: sourcePath, extensionsRootDir: extensionsRootDir, targetProfile: "apple_wkext"))
-    }
+    #if DIRECT_DIST
+        func installExtensionPackageForTarget(sourcePath: String, extensionsRootDir: String) throws -> InstalledExtensionInfo {
+            try decoder.decode(InstalledExtensionInfo.self, from: engine.installExtensionPackageForTarget(
+                sourcePath: sourcePath, extensionsRootDir: extensionsRootDir, targetProfile: "apple_wkext"))
+        }
+    #endif
 
     func registerLocalProjectWithIdentity(
         folderIdentity: String, displayName: String, entryRelativePath: String

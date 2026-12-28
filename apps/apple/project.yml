@@ -93,10 +93,19 @@ targets:
       configs:
         Debug:
           SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG DIRECT_DIST WEDGED_SMOKE
+  WedgediOSSmoke:
+    templates: [Shell, Mobile, Direct]
+    sources: [WedgediOS/DirectOnly, WedgediOS/Tests/PersistenceSmoke.swift]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.doubao.wedged.smoke
+      configs:
+        Debug:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG DIRECT_DIST WEDGED_SMOKE
   WedgediOSUITests:
     type: bundle.ui-testing
     platform: iOS
-    sources: [WedgediOS/Tests]
+    sources: [WedgediOS/Tests/ViewportTests.swift]
     dependencies:
       - target: WedgediOS
     settings:

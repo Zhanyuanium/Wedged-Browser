@@ -17,7 +17,7 @@ import WedgedMotion
 
 @MainActor
 final class BrowserController: UIViewController {
-    let store: BrowserStore
+    var store: BrowserStore { pool.store }
     let pool: SurfacePool
     let chrome = Chrome()
     let bar = BarContainer()
@@ -73,10 +73,8 @@ final class BrowserController: UIViewController {
     }
     var travel: CGFloat { max(1, barFrame.midY - rowFrame.midY) }
 
-    init(profile: Profile = .primary, store supplied: BrowserStore? = nil) {
-        let store = supplied ?? BrowserStore(configuration: .init(dbPath: profile.database?.path ?? ":memory:"))
-        self.store = store
-        pool = SurfacePool(profile: profile, store: store)
+    init(profile: Profile = .primary) {
+        pool = SurfacePool(profile: profile)
         link = CADisplayLink(target: driver, selector: #selector(FrameDriver.step))
         super.init(nibName: nil, bundle: nil)
         driver.owner = self
@@ -152,15 +150,22 @@ final class BrowserController: UIViewController {
         guard !ready else { return }
         ready = true
         Task {
-            await send(.refresh)
-            project?.resume(in: self)
-            if let workspace { active?.web.load(URLRequest(url: workspace)) }
+            await startProfile()
+            #if WEDGED_SMOKE && targetEnvironment(simulator)
+                await PersistenceSmoke.runIfRequested(self)
+            #endif
             LaunchRequests.shared.deliver(to: self)
             if let incoming {
                 self.incoming = nil
                 route(incoming)
             }
         }
+    }
+
+    private func startProfile() async {
+        guard !isBackground else { return }
+        await send(.refresh)
+        project?.resume(in: self)
     }
 
     override func viewDidLayoutSubviews() {
@@ -256,7 +261,7 @@ final class BrowserController: UIViewController {
 
     @objc func background() {
         guard !isBackground else { return }
-        let deadline = ContinuousClock.now.advanced(by: .milliseconds(470))
+        let deadline = ContinuousClock.now.advanced(by: .milliseconds(500))
         if pool.tracking {
             pool.finishTracking()
             bar.transform = .identity
@@ -268,19 +273,22 @@ final class BrowserController: UIViewController {
         }
         isBackground = true
         link.isPaused = true
-        project?.suspend(active?.web.url)
+        project?.suspend()
         pool.background(until: deadline)
         #if DIRECT_DIST
-            direct.delivery.stop()
+            delivery.stop()
         #endif
     }
 
     @objc func foreground() {
         guard isBackground else { return }
         isBackground = false
-        pool.foreground()
-        project?.resume(in: self)
-        wake()
+        Task {
+            await pool.foreground()
+            guard ready, !isBackground else { return }
+            await startProfile()
+            wake()
+        }
     }
 
     override func didReceiveMemoryWarning() {
@@ -296,14 +304,14 @@ final class BrowserController: UIViewController {
     func close() {
         closeInspector()
         link.invalidate()
-        project?.suspend(nil)
+        project?.suspend()
         pool.close()
         #if DIRECT_DIST
-            direct.delivery.stop()
+            delivery.stop()
         #endif
     }
 
     #if DIRECT_DIST
-        let direct = DirectServices()
+        let delivery = ProfileDelivery()
     #endif
 }

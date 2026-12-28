@@ -23,7 +23,6 @@ extension BrowserController {
             presented = popup
             owner.present(popup, animated: true)
         }
-
     }
 
     func runExtension(_ id: String) {
@@ -41,7 +40,7 @@ extension BrowserController {
         sheet.item("Reading Time · Built in") { [weak self] in self?.runExtension("reader") }
         sheet.item("Import Local Rule List") { [weak self] in self?.pick(.rules) }
         #if DIRECT_DIST
-            for item in store.model?.extensions ?? [] where item.enabled {
+            for item in store.model?.extensions ?? [] where item.enabled && item.targetProfile == "AppleWKExt" {
                 sheet.item(item.name) { [weak self] in self?.runExtension(item.extensionId) }
             }
             addInstallActions(to: sheet)

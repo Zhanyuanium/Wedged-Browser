@@ -4,6 +4,7 @@ import WebKit
 public final class WebExtensions {
     public let controller: WKWebExtensionController
     private let window = ExtensionWindow()
+    private let extensionDirectory: URL?
     private var contexts: [String: WKWebExtensionContext] = [:]
     private var grants: [String: Bool] = [:]
     public private(set) var native: [String: String] = [:]
@@ -22,9 +23,10 @@ public final class WebExtensions {
     }
 
     public init(profile: Profile, dataStore: WKWebsiteDataStore) {
+        extensionDirectory = profile.database?.deletingLastPathComponent().appending(path: "Extensions")
         let config: WKWebExtensionController.Configuration
         switch profile {
-        case .primary: config = .default()
+        case .primary, .workspace: config = .default()
         case .persistent(let id): config = .init(identifier: id)
         case .ephemeral: config = .nonPersistent()
         }
@@ -131,8 +133,10 @@ public final class WebExtensions {
     }
 
     public func reconcile(_ records: [InstalledExtensionInfo], report: @escaping (Error) -> Void) {
-        guard !closed, !window.privateBrowsing else { return }
-        let valid = records.filter { $0.enabled && $0.targetProfile == "AppleWKExt" }
+        guard !closed, !window.privateBrowsing, let extensionDirectory else { return }
+        let valid = records.filter {
+            $0.enabled && $0.targetProfile == "AppleWKExt" && $0.extensionId.wholeMatch(of: /[a-p]{32}/) != nil
+        }
         enabled = Set(valid.map(\.extensionId))
         for (id, context) in contexts where !enabled.contains(id) && native[id] == nil {
             do {
@@ -146,7 +150,8 @@ public final class WebExtensions {
             Task {
                 defer { loading.remove(id) }
                 do {
-                    let root = URL(filePath: record.unpackedDir, directoryHint: .isDirectory)
+                    // iOS may relocate its container. Never trust an absolute path from a synced record.
+                    let root = extensionDirectory.appending(path: id, directoryHint: .isDirectory)
                     let ext = try await WKWebExtension(resourceBaseURL: root)
                     guard enabled.contains(id), !closed else { return }
                     _ = try await authorize(ext, name: record.name, id: id)

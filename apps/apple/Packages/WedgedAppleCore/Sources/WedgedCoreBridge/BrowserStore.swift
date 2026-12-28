@@ -1,9 +1,16 @@
 import Foundation
 import Observation
 import Synchronization
-import WedgedFFI
 
-public typealias ProfileConfiguration = EngineConfiguration
+public struct ProfileConfiguration: Sendable {
+    public let dbPath: String
+    public let deviceNodeId: String?
+
+    public init(dbPath: String, deviceNodeId: String? = nil) {
+        self.dbPath = dbPath
+        self.deviceNodeId = deviceNodeId
+    }
+}
 
 public struct Navigation: Sendable {
     public let url: String
@@ -70,8 +77,11 @@ public protocol WedgedEngineClient: AnyObject {
     func cosmeticFilters(pageURL: String) throws -> CosmeticFilterResult
     func saveHistory(tabId: String, snapshot: NavigationHistorySnapshot) throws
     func history(tabId: String) throws -> NavigationHistorySnapshot?
-    func installExtensionPackageForTarget(sourcePath: String, extensionsRootDir: String) throws
-        -> InstalledExtensionInfo
+    #if DIRECT_DIST
+        func installExtensionPackageForTarget(sourcePath: String, extensionsRootDir: String) throws
+            -> InstalledExtensionInfo
+    #endif
+
     func registerLocalProjectWithIdentity(
         folderIdentity: String, displayName: String, entryRelativePath: String
     ) throws -> LocalProjectInfo
@@ -247,8 +257,32 @@ public final class BrowserStore {
         return saved && navigations[token.id] == token.generation
     }
 
-    public func history(for token: NavigationToken) async throws -> NavigationHistorySnapshot? {
+    /// Persist the fallback independently of WebKit's opaque bytes, without generating a sync operation.
+    public func saveLocalCheckpoint(
+        _ history: NavigationHistorySnapshot, native: WebKitCheckpoint?, for token: NavigationToken
+    ) async throws -> Bool {
+        guard navigations[token.id] == token.generation, history.isRestorable else { return false }
+        try await read { engine in
+            try engine.saveTabNativeState(
+                tabId: token.id, kind: .localHistory, payload: JSONEncoder().encode(history))
+            if let native {
+                try native.save(to: engine, tabId: token.id)
+            } else {
+                try engine.deleteTabNativeState(tabId: token.id, kind: .interaction)
+                try engine.deleteTabNativeState(tabId: token.id, kind: .snapshot)
+            }
+        }
+        return navigations[token.id] == token.generation
+    }
+
+    public func history(for token: NavigationToken, matching url: URL? = nil) async throws -> NavigationHistorySnapshot? {
         let snapshot: NavigationHistorySnapshot? = try await read { engine in
+            if let url, let data = try engine.getTabNativeState(tabId: token.id, kind: .localHistory),
+                let local = try? JSONDecoder().decode(NavigationHistorySnapshot.self, from: data),
+                local.isRestorable, URL.web(local.entries[Int(local.currentIndex)].url) == url
+            {
+                return local
+            }
             guard let history = try engine.history(tabId: token.id), history.isRestorable else { return nil }
             return history
         }
@@ -268,13 +302,15 @@ public final class BrowserStore {
         }
     }
 
-    public func installExtensionPackageForTarget(
-        sourcePath: String, extensionsRootDir: String
-    ) async throws -> InstalledExtensionInfo {
-        try await mutate {
-            try $0.installExtensionPackageForTarget(sourcePath: sourcePath, extensionsRootDir: extensionsRootDir)
+    #if DIRECT_DIST
+        public func installExtensionPackageForTarget(
+            sourcePath: String, extensionsRootDir: String
+        ) async throws -> InstalledExtensionInfo {
+            try await mutate {
+                try $0.installExtensionPackageForTarget(sourcePath: sourcePath, extensionsRootDir: extensionsRootDir)
+            }
         }
-    }
+    #endif
 
     public func registerLocalProjectWithIdentity(
         folderIdentity: String, displayName: String, entryRelativePath: String

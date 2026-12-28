@@ -80,7 +80,7 @@ extension BrowserController {
             }
         }
         guard url.isWebPage, url.scheme == "https", presentedViewController == nil else { return }
-        let browser = BrowserController(store: BrowserStore(configuration: .init(dbPath: ":memory:")))
+        let browser = BrowserController(profile: .workspace(UUID()))
         browser.workspace = url
         browser.modalPresentationStyle = .fullScreen
         present(browser, animated: true)
@@ -95,16 +95,11 @@ extension BrowserController {
         }
         if let page = active?.lastURL, page.scheme == "https" {
             sheet.item("Save Web App") { [weak self] in
-                guard let self, let web = active?.web,
-                    let root = pool.profile.database?.deletingLastPathComponent()
-                else { return }
+                guard let self else { return }
                 Task {
                     do {
-                        let candidate = try await store.manifest(in: web)
-                        guard web === active?.web, web.url == page else { return }
-                        _ = try await store.preparePwaInstallForPlatform(
-                            candidate: candidate,
-                            iconsRootDir: root.appending(path: "Icons").path, platform: .ios)
+                        let app = try await saveWebApp(page)
+                        notice(app.name, "Saved to Web Apps. Use Shortcuts to add it to your Home Screen.")
                     } catch { report(error) }
                 }
             }
@@ -120,6 +115,18 @@ extension BrowserController {
             )
         }
         present(sheet, animated: true)
+    }
+
+    func saveWebApp(_ page: URL) async throws -> PwaAppInfo {
+        guard page.isWebPage, page.scheme == "https", let surface = active, surface.web.url == page,
+            let root = pool.profile.database?.deletingLastPathComponent(), project == nil
+        else { throw URLError(.badURL) }
+        let token = surface.token
+        let manifest = try await store.manifest(in: surface.web)
+        guard active === surface, token == surface.token, surface.web.url == page, !isBackground
+        else { throw CancellationError() }
+        return try await store.preparePwaInstallForPlatform(
+            candidate: manifest, iconsRootDir: root.appending(path: "Icons").path, platform: .ios)
     }
 
     func installWorkspaceExit() {
