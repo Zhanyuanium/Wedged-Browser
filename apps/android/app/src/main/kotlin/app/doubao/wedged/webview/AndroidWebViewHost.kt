@@ -111,7 +111,7 @@ class AndroidWebViewHost private constructor(
                     token, view, core, scope, missing.value,
                     valid = { pool.isCurrent(token) },
                     gone = { renderProcessGone(token) },
-                    save = { pool.get(token)?.let { storage.capture(it) } },
+                    refreshPreview = { pool.get(token)?.let { storage.capturePreview(it) } },
                 )
             } ?: return@withContext null
             try {
@@ -282,10 +282,11 @@ class AndroidWebViewHost private constructor(
                 }
             }
         }
+        val page = surface(lease)
         Box(modifier.nestedScroll(connection)) {
             MountedView(lease)
             // A newly allocated WebView can be white for several frames after restoreState.
-            if (surface(lease)?.restoring == true) {
+            if (page?.restoring == true) {
                 preview(lease.owner)?.let { WebViewPreview(it, Modifier.matchParentSize()) }
             }
         }

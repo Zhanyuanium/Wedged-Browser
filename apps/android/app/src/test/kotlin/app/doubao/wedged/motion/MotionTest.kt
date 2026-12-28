@@ -1,6 +1,13 @@
 package app.doubao.wedged.motion
 
+import androidx.compose.runtime.MonotonicFrameClock
+import androidx.compose.ui.geometry.Offset
 import app.doubao.wedged.core.*
+import kotlinx.coroutines.cancelAndJoin
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -179,5 +186,198 @@ class MotionTest {
         assertEquals(0, calls)
         motion.onBackInvoked()
         assertEquals(1, calls)
+    }
+
+    @Test fun midFlightRegrabWithVerticalJitterStaysInDragLoopWithoutPrematureSettle() {
+        val motion = controller()
+        val site = DragSite(MotionTrack.Tabs, stride = 400f, pullDistance = 320f)
+        motion.begin(MotionTrack.Tabs, InputSource.Touch, 1, site.stride)
+        motion.drag(160f)
+        motion.settle(1400f)
+        repeat(8) { motion.advance(1f / 120) }
+        assertTrue(motion.isFlying)
+        val grabbedProgress = motion.progress
+
+        val session = StageDragSession(motion, site, InputSource.Touch, touchSlop = 18f)
+        assertTrue(session.inFlight)
+        assertTrue(motion.isDragging)
+        assertFalse(motion.isFlying)
+
+        // Small vertical contact jitter (|dy| > |dx|, dx = 0.5f, dy = 2f) while inFlight == true:
+        // must classify as Horizontal, stay inside the tracking loop, and never settle early.
+        assertEquals(
+            GestureLock.Horizontal,
+            classifyStageGesture(
+                distance = Offset(0.5f, 2f),
+                touchSlop = 18f,
+                inFlight = true,
+                immediateSlop = false,
+                canPullDrawer = true,
+            ),
+        )
+        var consumed = 0
+        val keepAfterJitter = session.onSample(
+            delta = Offset(0.5f, 2f),
+            uptimeDeltaMs = 8L,
+            pressed = true,
+            precision = false,
+            consume = { consumed++ },
+        )
+        assertTrue("Vertical contact jitter during mid-flight catch must not exit drag loop", keepAfterJitter)
+        assertTrue(motion.isDragging)
+        assertFalse("Mid-flight catch must not prematurely trigger settle on vertical jitter", motion.isFlying)
+        assertEquals(1, consumed)
+        // First signed sample (-0.5f) reverses against flightTarget=+1, keeping exact re-grabbed base.
+        assertEquals(grabbedProgress - 0.5f / 400f, motion.progress, 1e-6f)
+
+        // Subsequent horizontal drag continues smoothly under finger control until true release.
+        val keepAfterDrag = session.onSample(
+            delta = Offset(-60f, 3f),
+            uptimeDeltaMs = 24L,
+            pressed = true,
+            precision = false,
+            consume = { consumed++ },
+        )
+        assertTrue(keepAfterDrag)
+        assertTrue(motion.isDragging)
+        assertFalse(motion.isFlying)
+        assertEquals(2, consumed)
+        assertEquals(grabbedProgress + 59.5f / 400f, motion.progress, 1e-5f)
+
+        val keepAfterRelease = session.onSample(
+            delta = Offset(-20f, 0f),
+            uptimeDeltaMs = 40L,
+            pressed = false,
+            precision = false,
+            consume = { consumed++ },
+        )
+        assertFalse(keepAfterRelease)
+        session.finish(Offset(-1800f, 0f))
+        assertFalse(motion.isDragging)
+        assertTrue(motion.isFlying)
+        repeat(150) { motion.advance(1f / 120) }
+        assertEquals("c", motion.commits.tryReceive().getOrThrow().id)
+    }
+
+    @Test fun dampingRatioFromSpatialSpecControlsUnderdampedAndOverdampedResponse() {
+        val underdamped = Spring(0f).apply { target = 1f }
+        var peakUnderdamped = 0f
+        repeat(180) {
+            peakUnderdamped = maxOf(peakUnderdamped, underdamped.advance(1f / 120, stiffness = 380f, dampingRatio = 0.6f))
+        }
+        assertTrue("Underdamped spatial spring should overshoot target", peakUnderdamped > 1.05f)
+        assertEquals(1f, underdamped.value, 1e-3f)
+
+        val critical = Spring(0f).apply { target = 1f }
+        var peakCritical = 0f
+        repeat(180) {
+            peakCritical = maxOf(peakCritical, critical.advance(1f / 120, stiffness = 380f, dampingRatio = 1f))
+        }
+        assertTrue("Critically damped spring from rest must not overshoot", peakCritical <= 1f + 1e-5f)
+        assertEquals(1f, critical.value, 1e-3f)
+
+        val overdamped = Spring(0f).apply { target = 1f }
+        val midCritical = Spring(0f).apply { target = 1f }.advance(0.08f, stiffness = 380f, dampingRatio = 1f)
+        val midOverdamped = overdamped.advance(0.08f, stiffness = 380f, dampingRatio = 1.6f)
+        assertTrue("Overdamped spring approaches slower than critical damping", midOverdamped < midCritical)
+
+        // Controller forwards real dampingRatio to spatial springs while keeping scroll shrink monotonic.
+        val expressiveMotion = controller().apply {
+            stiffness = 380f
+            dampingRatio = 0.55f
+        }
+        expressiveMotion.begin(MotionTrack.Tabs, InputSource.Touch, -1, 400f)
+        expressiveMotion.drag(-160f) // progress = -0.4f, both neighbors exist so [-1, 1] does not clip 0f
+        expressiveMotion.settle(0f)
+        expressiveMotion.onScroll(ScrollDelta(128f, 128, 500))
+
+        val criticalMotion = controller().apply {
+            stiffness = 380f
+            dampingRatio = 1f
+        }
+        criticalMotion.begin(MotionTrack.Tabs, InputSource.Touch, -1, 400f)
+        criticalMotion.drag(-160f)
+        criticalMotion.settle(0f)
+
+        var prevShrink = 0f
+        var maxExpressiveOvershoot = 0f
+        var maxCriticalOvershoot = 0f
+        repeat(180) {
+            expressiveMotion.advance(1f / 120)
+            criticalMotion.advance(1f / 120)
+            assertTrue("Scroll shrink follower must stay monotonic", expressiveMotion.shrink >= prevShrink)
+            prevShrink = expressiveMotion.shrink
+            maxExpressiveOvershoot = maxOf(maxExpressiveOvershoot, expressiveMotion.progress)
+            maxCriticalOvershoot = maxOf(maxCriticalOvershoot, criticalMotion.progress)
+        }
+        assertTrue("Underdamped controller spring must cross 0f with elastic overshoot", maxExpressiveOvershoot > 0.02f)
+        assertEquals(0f, maxCriticalOvershoot, 1e-5f)
+        assertEquals(0f, expressiveMotion.progress, 1e-4f)
+    }
+
+    @Test fun runFramesUsesUnifiedFrameClockAndClampsLargeFrameGapsToFiftyMilliseconds() = runBlocking {
+        assertEquals(0.05f, clampFrameDeltaSeconds(100_000_000L, 4_100_000_000L), 0f)
+        assertEquals(0f, clampFrameDeltaSeconds(500_000_000L, 100_000_000L), 0f)
+
+        val clamped = controller()
+        clamped.begin(MotionTrack.Tabs, InputSource.Touch, 1, 400f)
+        clamped.drag(220f)
+        clamped.settle(800f)
+        clamped.advance(5.0f)
+
+        val reference = controller()
+        reference.begin(MotionTrack.Tabs, InputSource.Touch, 1, 400f)
+        reference.drag(220f)
+        reference.settle(800f)
+        reference.advance(MAX_FRAME_DELTA_SECONDS)
+        assertEquals(reference.progress, clamped.progress, 0f)
+
+        // Verify runFrames() uses exclusively withFrameNanos timestamps (even far from System.nanoTime())
+        // and clamps a multi-second resume gap to 50 ms.
+        val inspectedProgress = Channel<Float>(Channel.UNLIMITED)
+        val live = controller()
+        var frameCount = 0
+        val clock = object : MonotonicFrameClock {
+            override suspend fun <R> withFrameNanos(onFrame: (Long) -> R): R {
+                val currentFrame = frameCount++
+                if (currentFrame == 2) inspectedProgress.trySend(live.progress)
+                val nanos = when (currentFrame) {
+                    0 -> 100_000_000L
+                    1 -> 4_100_000_000L // +4.0 s resume gap -> must clamp to 0.05 s
+                    else -> 4_100_000_000L + (currentFrame - 1) * 10_000_000L
+                }
+                return onFrame(nanos)
+            }
+        }
+        val job = launch { withContext(clock) { live.runFrames() } }
+        live.begin(MotionTrack.Tabs, InputSource.Touch, 1, 400f)
+        live.drag(220f)
+        live.settle(800f)
+
+        val progressAfterFourSecondGap = inspectedProgress.receive()
+        assertEquals(reference.progress, progressAfterFourSecondGap, 1e-6f)
+        job.cancelAndJoin()
+    }
+
+    @Test fun precisionTrackpadHScrollAndGestureScrollXShareUnifiedDirectionSign() {
+        // Scrolling right towards Next Tab:
+        // - Precision gesture axis reports +32 px viewport scroll distance
+        // - Unphased HSCROLL axis reports -0.5 wheel/finger units (negative = scroll right in Android View)
+        val fromGestureAxis = precisionScrollDeltaX(gestureScrollXDistance = 32f, hScroll = 0f, scrollFactor = 64f)
+        val fromHScrollAxis = precisionScrollDeltaX(gestureScrollXDistance = 0f, hScroll = -0.5f, scrollFactor = 64f)
+        assertEquals(32f, fromGestureAxis, 0f)
+        assertEquals(32f, fromHScrollAxis, 0f)
+
+        // Scrolling left towards Previous Tab:
+        assertEquals(-32f, precisionScrollDeltaX(gestureScrollXDistance = -32f, hScroll = 0f, scrollFactor = 64f), 0f)
+        assertEquals(-32f, precisionScrollDeltaX(gestureScrollXDistance = 0f, hScroll = 0.5f, scrollFactor = 64f), 0f)
+        assertEquals(0f, precisionScrollDeltaX(gestureScrollXDistance = 0f, hScroll = 0f, scrollFactor = 64f), 0f)
+
+        // Pointer-stream precision gesture axes feed StageDragSession with the exact same direction.
+        val motion = controller()
+        val session = StageDragSession(motion, DragSite(MotionTrack.Tabs, 400f), InputSource.Trackpad, touchSlop = 18f)
+        val streamDelta = precisionPointerStreamAxes(gestureScrollXDistance = 32f, gestureScrollYDistance = 0f)
+        assertTrue(session.onSample(streamDelta, uptimeDeltaMs = 8L, pressed = true, precision = true))
+        assertEquals(32f / 400f, motion.progress, 1e-6f)
     }
 }

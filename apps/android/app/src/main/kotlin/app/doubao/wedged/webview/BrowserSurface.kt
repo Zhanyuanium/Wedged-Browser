@@ -6,7 +6,9 @@ import android.os.Message
 import android.view.View
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -17,6 +19,7 @@ import app.doubao.wedged.core.CoreService
 import app.doubao.wedged.core.DocumentScript
 import app.doubao.wedged.core.Navigation
 import app.doubao.wedged.core.NavigationHistorySnapshot
+import app.doubao.wedged.core.SurfaceOwner
 import app.doubao.wedged.core.SurfaceRole
 import app.doubao.wedged.core.TabMemoryTier
 import app.doubao.wedged.core.WebViewLease
@@ -25,12 +28,160 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 internal data class SavedPage(val history: NavigationHistorySnapshot, val native: Bundle?)
+
+/**
+ * Pure eviction-protection rule across the 3-slot pool.
+ * Tab protection is driven solely by active tab ownership and audio state—never by stale
+ * `view.isShown` before Compose unmounts a deselected tab.
+ */
+internal fun isSurfaceProtected(
+    owner: SurfaceOwner,
+    activeTabId: String?,
+    visible: Boolean,
+    audible: Boolean,
+    tabAudible: Boolean = false,
+): Boolean = when (owner.role) {
+    SurfaceRole.Tab -> activeTabId == owner.id || audible || tabAudible
+    SurfaceRole.Pwa -> visible || audible
+    SurfaceRole.ExtensionPopup, SurfaceRole.DevTools -> visible
+    SurfaceRole.ExtensionBackground -> false
+}
+
+/**
+ * Tracks `restoring`, `loading`, `pending`, and document generation so cancellation, error pages,
+ * intercepted navigations, or redirect / `replaceState` URL mismatches always reset state and
+ * never leave a static preview covering a live WebView.
+ */
+internal class SurfaceLoadState(
+    initialLoading: Boolean = false,
+    private val onRestoringChanged: ((Boolean) -> Unit)? = null,
+) {
+    var restoring: Boolean = false
+        private set(value) {
+            if (field != value) {
+                field = value
+                onRestoringChanged?.invoke(value)
+            }
+        }
+    var loading: Boolean = initialLoading
+        private set
+    var document: Long = 0L
+        private set
+    var pending: (() -> Unit)? = null
+        private set
+
+    fun syncInitialLoading(value: Boolean) {
+        loading = value
+    }
+
+    fun beginRestore(targetUrl: String?, currentViewUrl: String?): Boolean {
+        if (pageUrl(targetUrl) == null || pageUrl(currentViewUrl) != null) {
+            restoring = false
+            return false
+        }
+        restoring = true
+        return true
+    }
+
+    fun onRestoreAborted() {
+        restoring = false
+    }
+
+    fun onExplicitLoadOrNavigate() {
+        restoring = false
+    }
+
+    fun onStop() {
+        pending = null
+        restoring = false
+        loading = false
+    }
+
+    fun beginPrepare(url: String, action: (() -> Unit)?): HttpUrl? {
+        pending = action
+        val address = url.toHttpUrlOrNull()
+        if (address == null) {
+            pending = null
+            restoring = false
+            loading = false
+            return null
+        }
+        return address
+    }
+
+    fun completePrepare(): (() -> Unit)? {
+        val callback = pending
+        pending = null
+        return callback
+    }
+
+    fun abortPrepare() {
+        pending = null
+        restoring = false
+        loading = false
+    }
+
+    fun onMainFrameOverrideIntercepted() {
+        pending = null
+        restoring = false
+        loading = false
+    }
+
+    fun onPageStarted(): Long {
+        loading = true
+        return ++document
+    }
+
+    fun onVisualCommitComplete(requestId: Long) {
+        if (requestId == document) {
+            restoring = false
+        }
+    }
+
+    fun onReceivedError(isForMainFrame: Boolean): Boolean {
+        if (!isForMainFrame) return false
+        pending = null
+        restoring = false
+        loading = false
+        return true
+    }
+
+    fun onReceivedHttpError(isForMainFrame: Boolean): Boolean {
+        if (!isForMainFrame) return false
+        restoring = false
+        loading = false
+        return true
+    }
+
+    fun onPageFinished(finishedUrl: String?, sourceUrl: String?, viewUrl: String?): Boolean {
+        loading = false
+        val matched = pageUrl(finishedUrl) != null && finishedUrl == sourceUrl && finishedUrl == viewUrl
+        if (!matched) {
+            restoring = false
+        }
+        return matched
+    }
+
+    fun onRestoreFallbackTimeout(version: Long) {
+        if (version == document) {
+            restoring = false
+        }
+    }
+
+    fun onUnbind() {
+        pending = null
+        restoring = false
+        loading = false
+    }
+}
 
 /** Per-acquisition callbacks. No callback follows a view into its next generation. */
 internal class BrowserSurface(
@@ -41,7 +192,7 @@ internal class BrowserSurface(
     private val missing: Set<String>,
     private val valid: () -> Boolean,
     private val gone: () -> Unit,
-    private val save: () -> Unit,
+    private val refreshPreview: () -> Unit,
 ) {
     private val scope = CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext[Job]))
     private val worlds = WebViewFeature.JS_INJECTION_IN_FRAME_AND_WORLD !in missing
@@ -52,24 +203,31 @@ internal class BrowserSurface(
     private val tab get() = if (owner.role == SurfaceRole.Tab) core.viewModel.value.tab(owner.id) else null
     private var suspended = false
     private var audible = false
-    private var loading = false
     private var restore: Job? = null
     private var checkpoint: SavedPage? = null
     private var scroll: NavigationHistorySnapshot? = null
     private var cosmetic: AutoCloseable? = null
     private var prepare: Job? = null
-    private var pending: (() -> Unit)? = null
     private var enabled = false
     private var muted = false
     private var navigation: Job? = null
-    private var document = 0L
     var restoring by mutableStateOf(false)
         private set
+    private val loadState = SurfaceLoadState { restoring = it }
+    private val loading get() = loadState.loading
+    private val document get() = loadState.document
+    private val pending get() = loadState.pending
 
     fun protected(): Boolean {
         val model = core.viewModel.value
-        return (view.isShown && view.windowVisibility == View.VISIBLE) || audible ||
-            (owner.role == SurfaceRole.Tab && (model.activeTabId == owner.id || tab?.isAudible == true))
+        val visible = view.isShown && view.windowVisibility == View.VISIBLE
+        return isSurfaceProtected(
+            owner = owner,
+            activeTabId = model.activeTabId,
+            visible = visible,
+            audible = audible,
+            tabAudible = tab?.isAudible == true,
+        )
     }
 
     fun bind(previous: BrowserSurface?, saved: SavedPage?) {
@@ -77,15 +235,15 @@ internal class BrowserSurface(
         audible = previous?.audible ?: (tab?.isAudible == true)
         suspended = previous?.suspended ?: false
         muted = previous?.muted ?: false
-        loading = previous?.loading ?: false
+        loadState.syncInitialLoading((previous?.loading == true) && pageUrl(view.url) != null && view.progress < 100)
         view.webViewClient = Client()
         view.webChromeClient = object : WebChromeClient() {
             override fun onReceivedTitle(view: WebView, title: String?) {
                 if (valid()) publish()
             }
         }
-        view.onSettled = { if (valid()) save() }
-        view.beforeDetach = { if (valid()) save() }
+        view.onSettled = { if (valid()) refreshPreview() }
+        view.beforeDetach = { if (valid()) refreshPreview() }
         if (owner.role == SurfaceRole.Tab || owner.role == SurfaceRole.Pwa) {
             bindings.observeMedia {
                 if (it != audible) {
@@ -113,22 +271,40 @@ internal class BrowserSurface(
     }
 
     fun restoreTab() {
-        val url = pageUrl(tab?.url) ?: return
-        if (pageUrl(view.url) != null) return
-        restoring = true
+        val url = pageUrl(tab?.url)
+        if (!loadState.beginRestore(url, view.url)) return
+        val targetUrl = checkNotNull(url)
+        val previousRestore = restore
+        restore = null
+        previousRestore?.cancel()
         val version = nativeVersion()
-        restore = scope.launch {
-            val history = checkpoint?.history ?: runCatching { core.getTabHistorySnapshot(owner.id) }.getOrNull()
-            if (history?.currentUrl == url && checkpoint == null) {
-                val bundle = runCatching {
-                    val bytes = core.getTabNativeState(owner.id, NATIVE_KIND) ?: return@runCatching null
-                    val decoded = withContext(Dispatchers.IO) { bytes.decodeState(version, url) }
-                    if (decoded == null) core.deleteTabNativeState(owner.id, NATIVE_KIND)
-                    decoded
-                }.getOrNull()
-                checkpoint = SavedPage(history, bundle)
+        var currentJob: Job? = null
+        val job = scope.launch {
+            var launched = false
+            try {
+                val history = checkpoint?.history ?: runCatching { core.getTabHistorySnapshot(owner.id) }.getOrNull()
+                if (history?.currentUrl == targetUrl && checkpoint == null) {
+                    val bundle = runCatching {
+                        val bytes = core.getTabNativeState(owner.id, NATIVE_KIND) ?: return@runCatching null
+                        val decoded = withContext(Dispatchers.IO) { bytes.decodeState(version, targetUrl) }
+                        if (decoded == null) core.deleteTabNativeState(owner.id, NATIVE_KIND)
+                        decoded
+                    }.getOrNull()
+                    checkpoint = SavedPage(history, bundle)
+                }
+                if (isActive && valid() && targetUrl == pageUrl(tab?.url) && pageUrl(view.url) == null) {
+                    launched = open(targetUrl, history)
+                }
+            } finally {
+                if (!launched && (currentJob == null || restore === currentJob)) {
+                    restore = null
+                    loadState.onRestoreAborted()
+                }
             }
-            if (isActive && valid() && url == pageUrl(tab?.url)) open(url, history)
+        }
+        if (job.isActive) {
+            currentJob = job
+            restore = job
         }
     }
 
@@ -164,6 +340,9 @@ internal class BrowserSurface(
     }
 
     fun unbind(dead: Boolean = false) {
+        prepare = null
+        restore = null
+        loadState.onUnbind()
         scope.cancel()
         view.onSettled = null
         view.beforeDetach = null
@@ -171,15 +350,17 @@ internal class BrowserSurface(
     }
 
     fun load(url: String) {
+        loadState.onExplicitLoadOrNavigate()
+        val previousRestore = restore
+        restore = null
+        previousRestore?.cancel()
         val target = pageUrl(url) ?: return
-        restoring = false
-        restore?.cancel()
         open(target, checkpoint?.history)
     }
 
-    private fun open(target: String, history: NavigationHistorySnapshot?) {
+    private fun open(target: String, history: NavigationHistorySnapshot?): Boolean {
         val state = history?.takeIf { it.currentUrl == target && pageUrl(view.url) == null }
-        prepareDocument(target) {
+        return prepareDocument(target) {
             val bundle = checkpoint?.native?.takeIf { state != null }
             checkpoint = null
             val restored = bundle?.let {
@@ -193,14 +374,17 @@ internal class BrowserSurface(
     }
 
     fun navigate(action: Navigation) {
-        restoring = false
-        restore?.cancel()
+        loadState.onExplicitLoadOrNavigate()
+        val previousRestore = restore
+        restore = null
+        previousRestore?.cancel()
         scroll = null
         if (action == Navigation.Stop) {
-            pending = null
-            prepare?.cancel()
+            val previousPrepare = prepare
+            prepare = null
+            previousPrepare?.cancel()
+            loadState.onStop()
             view.stopLoading()
-            loading = false
             publish()
             return
         }
@@ -218,50 +402,92 @@ internal class BrowserSurface(
         }
     }
 
-    private fun prepareDocument(url: String, action: (() -> Unit)?) {
-        prepare?.cancel()
+    private fun prepareDocument(url: String, action: (() -> Unit)?): Boolean {
+        val previousPrepare = prepare
+        prepare = null
+        previousPrepare?.cancel()
         cosmetic?.close()
         cosmetic = null
+        val address = loadState.beginPrepare(url, action)
+        if (address == null) {
+            requests.source = null
+            if (valid()) publish()
+            return false
+        }
         requests.source = url
-        pending = action
         enabled = core.viewModel.value.blockingEnabled(url)
-        val address = url.toHttpUrlOrNull() ?: return
         if (!worlds || !enabled || address.host.isVirtual() ||
             (owner.role != SurfaceRole.Tab && owner.role != SurfaceRole.Pwa)
         ) {
-            pending = null
-            action?.invoke()
-            return
+            val callback = loadState.completePrepare()
+            try {
+                callback?.invoke()
+            } catch (failure: Throwable) {
+                loadState.abortPrepare()
+                if (valid()) publish()
+                throw failure
+            }
+            return true
         }
         val origin = address.newBuilder().username("").password("").encodedPath("/")
             .query(null).fragment(null).build().toString().removeSuffix("/")
-        prepare = scope.launch {
-            val source = runCatching {
-                withContext(Dispatchers.IO) { core.getCosmeticFilters(url).source() }
-            }.getOrNull()
-            if (!isActive || !valid() || requests.source != url) return@launch
-            if (!source.isNullOrBlank() && core.viewModel.value.blockingEnabled(url)) {
-                cosmetic = bindings.script(DocumentScript(setOf(origin), source, "wedged.cosmetic", true), internal = true)
+        var currentJob: Job? = null
+        val job = scope.launch {
+            var completed = false
+            try {
+                val source = runCatching {
+                    withContext(Dispatchers.IO) { core.getCosmeticFilters(url).source() }
+                }.getOrNull()
+                if (!isActive || !valid() || requests.source != url) return@launch
+                if (!source.isNullOrBlank() && core.viewModel.value.blockingEnabled(url)) {
+                    cosmetic = bindings.script(
+                        DocumentScript(setOf(origin), source, "wedged.cosmetic", true),
+                        internal = true,
+                    )
+                }
+                val callback = loadState.completePrepare()
+                completed = true
+                callback?.invoke()
+            } catch (failure: Throwable) {
+                completed = false
+                throw failure
+            } finally {
+                if (!completed && (currentJob == null || prepare === currentJob)) {
+                    prepare = null
+                    loadState.abortPrepare()
+                    if (valid()) publish()
+                }
             }
-            pending = null
-            action?.invoke()
         }
+        if (job.isActive) {
+            currentJob = job
+            prepare = job
+        }
+        return true
     }
 
     private fun publish() {
         val node = tab ?: return
-        val url = pageUrl(view.url) ?: return
-        if (url != requests.source) return
-        val title = view.title?.takeIf { it.isNotBlank() } ?: if (node.url == url) node.title else url
+        val liveUrl = pageUrl(view.url)
+        val url = when {
+            liveUrl != null && liveUrl == requests.source -> liveUrl
+            !loading -> liveUrl ?: pageUrl(requests.source) ?: pageUrl(node.url)
+            else -> null
+        } ?: return
+        val title = view.title?.takeIf { it.isNotBlank() && liveUrl != null }
+            ?: if (node.url == url) node.title else url
         val back = view.canGoBack()
         val forward = view.canGoForward()
         val sound = audible
         val busy = loading
+        val expectedSource = requests.source
         navigation?.cancel()
         navigation = scope.launch(Dispatchers.IO) {
-            if (valid() && requests.source == url) {
-                core.updateTabNavigation(owner.id, url, title, node.faviconUrl.takeIf { node.url == url },
-                    busy, back, forward, sound)
+            if (valid() && requests.source == expectedSource) {
+                core.updateTabNavigation(
+                    owner.id, url, title, node.faviconUrl.takeIf { node.url == url },
+                    busy, back, forward, sound,
+                )
             }
         }
     }
@@ -270,7 +496,15 @@ internal class BrowserSurface(
         override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
             if (request.method != "GET") return false
             if (valid() && request.isForMainFrame) {
-                if (overrideNavigation?.invoke(request.url.toString()) == true) return true
+                if (overrideNavigation?.invoke(request.url.toString()) == true) {
+                    val previousPrepare = prepare
+                    prepare = null
+                    previousPrepare?.cancel()
+                    loadState.onMainFrameOverrideIntercepted()
+                    pageUrl(view.url)?.let { requests.source = it }
+                    publish()
+                    return true
+                }
                 pageUrl(request.url.toString())?.let { prepareDocument(it, null) }
             }
             return false
@@ -279,8 +513,7 @@ internal class BrowserSurface(
         override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
             if (!valid()) return
             val target = pageUrl(url) ?: return
-            document++
-            loading = true
+            loadState.onPageStarted()
             bindings.resetMedia()
             audible = false
             if (requests.source != target) prepareDocument(target, null)
@@ -296,18 +529,52 @@ internal class BrowserSurface(
         }
 
         override fun onPageCommitVisible(view: WebView, url: String?) {
-            if (restoring && valid() && view.url == url) {
-                view.postVisualStateCallback(document, object : WebView.VisualStateCallback() {
+            if (restoring && valid() && (view.url == url || pageUrl(view.url) != null)) {
+                val expectedDocument = document
+                view.postVisualStateCallback(expectedDocument, object : WebView.VisualStateCallback() {
                     override fun onComplete(requestId: Long) {
-                        if (valid() && requestId == document) restoring = false
+                        if (valid()) loadState.onVisualCommitComplete(requestId)
                     }
                 })
             }
         }
 
+        override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
+            if (!valid()) return
+            if (loadState.onReceivedError(request.isForMainFrame)) {
+                val previousPrepare = prepare
+                prepare = null
+                previousPrepare?.cancel()
+                publish()
+            }
+        }
+
+        override fun onReceivedHttpError(
+            view: WebView,
+            request: WebResourceRequest,
+            errorResponse: WebResourceResponse,
+        ) {
+            if (!valid()) return
+            if (loadState.onReceivedHttpError(request.isForMainFrame)) {
+                publish()
+            }
+        }
+
         override fun onPageFinished(view: WebView, url: String?) {
-            if (!valid() || pageUrl(url) == null || url != requests.source || url != view.url) return
-            loading = false
+            if (!valid()) {
+                loadState.onUnbind()
+                return
+            }
+            val liveUrl = pageUrl(view.url)
+            val matched = loadState.onPageFinished(url, requests.source, view.url)
+            if (!matched) {
+                if (liveUrl != null && requests.source != liveUrl) {
+                    prepareDocument(liveUrl, null)
+                }
+                publish()
+                if (liveUrl != null) this@BrowserSurface.view.refreshAfterLayout()
+                return
+            }
             publish()
             val target = scroll
             scroll = null
@@ -320,9 +587,12 @@ internal class BrowserSurface(
                 }
             }
             this@BrowserSurface.view.refreshAfterLayout()
-            if (restoring) view.postDelayed({
-                if (valid() && version == document) restoring = false
-            }, 500)
+            if (restoring) {
+                scope.launch {
+                    delay(500)
+                    if (valid()) loadState.onRestoreFallbackTimeout(version)
+                }
+            }
         }
 
         override fun onFormResubmission(view: WebView, dontResend: Message, resend: Message) {
