@@ -47,7 +47,7 @@ final class LocalProject {
 
     func logicalURL(_ url: URL) -> String? {
         guard let root, contains(url) else { return nil }
-        return prefix + url.absoluteString.dropFirst(root.absoluteString.count)
+        return ProjectOrigin(root: root, id: server.projectID).logicalURL(url)?.absoluteString
     }
 
     func load(_ address: String, in web: WKWebView) {
@@ -95,7 +95,7 @@ extension BrowserController: UIDocumentPickerDelegate {
         let types: [UTType]
         switch purpose {
         case .folder: types = [.folder]
-        case .rules: types = [.plainText, .text]
+        case .rules: types = [.plainText, .init(filenameExtension: "adblock") ?? .text]
         #if DIRECT_DIST
             case .package: types = [.data]
         #endif

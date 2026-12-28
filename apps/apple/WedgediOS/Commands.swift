@@ -14,7 +14,10 @@ extension BrowserController: AddressBarInteraction {
             try await store.send(command)
             guard store === self.store, !isBackground else { return }
             switch command {
-            case .toggleSiteAllowlist, .setAdblockEnabled: try await pool.reloadRules()
+            case .refresh, .setAdblockEnabled, .toggleSiteAllowlist, .updateSetting:
+                try await store.getSettings()
+                if !store.sidebarCollapsible { sidebar = true }
+                do { try await pool.reloadRules() } catch { report(error) }
             default: break
             }
             if store.model?.activeTabId == nil {
@@ -25,6 +28,10 @@ extension BrowserController: AddressBarInteraction {
                         parentTabId: nil, activate: true, pinned: false))
             }
             guard store === self.store, !isBackground, let model = store.model, !busy else { return }
+            if pool.active?.tab != model.activeTabId {
+                chrome.activeRow = nil
+                closeInspector()
+            }
             pool.reconcile(model)
             for page in pool.live.values { page.flushPublication() }
             if let id = model.activeTabId {
@@ -34,7 +41,6 @@ extension BrowserController: AddressBarInteraction {
             bindSpaces()
             refreshChrome()
             positionChrome()
-            pool.trim(pressure: false)
         } catch { report(error) }
     }
 
@@ -60,12 +66,11 @@ extension BrowserController: AddressBarInteraction {
             editingAddress = true
             query(value)
         case .submit(let value):
-            // Return can arrive before SwiftUI redraws the last keystroke.
-            let address = editingAddress ? draft : value
+            let address = value
             if let project, let web = active?.web, address.hasPrefix("wedged-project://") {
                 handle(.dismiss)
                 project.load(address, in: web)
-            } else if let url = Self.resolve(address), allows(url) {
+            } else if let url = URL.address(address, search: store.searchTemplate), allows(url) {
                 handle(.dismiss)
                 active?.web.load(URLRequest(url: url))
             }
@@ -95,20 +100,6 @@ extension BrowserController: AddressBarInteraction {
                 if editingAddress { chrome.suggestions = store.suggestions }
             } catch { report(error) }
         }
-    }
-
-    static func resolve(_ raw: String) -> URL? {
-        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return nil }
-        if let url = URL(string: text), url.isWebPage { return url }
-        if !text.contains(where: \.isWhitespace), text.contains(".") || text.hasPrefix("localhost"),
-            let url = URL(string: "https://" + text), url.isWebPage
-        {
-            return url
-        }
-        var components = URLComponents(string: "https://duckduckgo.com/")
-        components?.queryItems = [.init(name: "q", value: text)]
-        return components?.url
     }
 
     // Project capabilities are only valid for this listener. Pass logical URLs to Rust.
@@ -141,14 +132,34 @@ extension BrowserController: AddressBarInteraction {
         }
     }
 
+    func perform(_ action: TabAction) {
+        switch action {
+        case .command(let command): self.command(command)
+        case .close(let id): command(.closeTab(id))
+        case .suspend(let id): Task { await pool.suspend(id) }
+        case .inspect(let id):
+            dismissChrome()
+            Task {
+                await send(.activateTab(id))
+                if active?.key.tab == id { inspect() }
+            }
+        }
+    }
+
     func menu() {
         let sheet = actions(isPrivate ? "Private Browsing" : "Wedged")
-        if let web = active?.web {
-            if web.canGoBack { sheet.item("Back") { web.goBack() } }
-            if web.canGoForward { sheet.item("Forward") { web.goForward() } }
+        if let page = active {
+            let web = page.web
+            if page.history.canMove(-1, in: web) { sheet.item("Back") { page.history.move(-1, in: web) } }
+            if page.history.canMove(1, in: web) { sheet.item("Forward") { page.history.move(1, in: web) } }
             sheet.item(web.isLoading ? "Stop" : "Reload") {
                 if web.isLoading { web.stopLoading() } else { web.reload() }
             }
+        }
+        sheet.item("Settings") { [weak self] in
+            guard let self else { return }
+            let settings = BrowserSettings(store: store) { [weak self] in self?.command($0) }
+            present(UIHostingController(rootView: settings), animated: true)
         }
         sheet.item("Inspect Page") { [weak self] in self?.inspect() }
         if isPrivate || project != nil {

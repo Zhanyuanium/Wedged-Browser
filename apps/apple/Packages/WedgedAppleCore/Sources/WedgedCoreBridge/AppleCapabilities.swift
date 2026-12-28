@@ -22,6 +22,7 @@ public enum ApplePlatform: String, Sendable {
 public enum TabNativeStateKind: String, Sendable {
     case interaction = "webkit_interaction_state"
     case snapshot = "viewport_snapshot"
+    case localHistory = "webkit_local_history"
 }
 
 public struct MemoryRecommendation: Decodable, Sendable {

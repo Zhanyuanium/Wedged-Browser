@@ -64,6 +64,36 @@ private func scalar(_ path: String, _ query: String) throws -> String {
     #expect(await reopened.closeWithTimeoutMs(500))
 }
 
+@MainActor @Test func localFallbackSurvivesRestartWithoutSync() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let path = folder.appending(path: "profile.db").path
+    let configuration = ProfileConfiguration(dbPath: path)
+    let store = BrowserStore(configuration: configuration)
+    let url = try #require(URL.web("http://127.0.0.1:3000/scroll"))
+    try await store.send(.openTab(url: url.absoluteString, spaceId: nil, parentTabId: nil,
+                                  activate: true, pinned: false))
+    let id = try #require(store.model?.activeTabId)
+    let token = store.beginNavigation(tabId: id)
+    let history = NavigationHistorySnapshot(
+        currentIndex: 0, entries: [.init(url: url.absoluteString, title: "Local")], scrollX: 0, scrollY: 456)
+    let count = "SELECT count(*) FROM sync_oplog"
+    let before = try scalar(path, count)
+    let checkpoint = WebKitCheckpoint(url: url.absoluteString, state: Data([1]), snapshot: Data([2]))
+    #expect(try await store.saveLocalCheckpoint(history, native: checkpoint, for: token))
+    #expect(try await store.checkpoint(for: token, url: url.absoluteString) != nil)
+    #expect(try await store.saveLocalCheckpoint(history, native: nil, for: token))
+    #expect(try scalar(path, count) == before)
+    #expect(await store.closeWithTimeoutMs())
+    let reopened = BrowserStore(configuration: configuration)
+    try await reopened.send(.refresh)
+    let restored = reopened.beginNavigation(tabId: id)
+    #expect(try await reopened.checkpoint(for: restored, url: url.absoluteString) == nil)
+    #expect(try await reopened.history(for: restored, matching: url) == history)
+    #expect(try await reopened.history(for: restored, matching: url.deletingLastPathComponent()) != history)
+    #expect(await reopened.closeWithTimeoutMs())
+}
+
 @MainActor @Test func appleExtensionAndProject() async throws {
     let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
     defer { try? FileManager.default.removeItem(at: folder) }
@@ -72,36 +102,43 @@ private func scalar(_ path: String, _ query: String) throws -> String {
         folderIdentity: "opaque", displayName: "Project", entryRelativePath: "test #1.html")
     #expect(project.entryUrl == "wedged-project://\(project.id)/test%20%231.html")
     #expect(store.model?.localProjects == [project])
-    let manifest = """
-        {"manifest_version":2,"name":"Demo","version":"1","incognito":"split",
-         "permissions":["debugger","chrome://*/*","tabs"],"background":{"persistent":true,"scripts":["bg.js"]}}
-        """
-    try Data(manifest.utf8).write(to: folder.appending(path: "manifest.json"))
-    try Data().write(to: folder.appending(path: "bg.js"))
-    let zip = Process()
-    zip.currentDirectoryURL = folder
-    zip.executableURL = URL(filePath: "/usr/bin/zip")
-    zip.arguments = ["-q", "probe.zip", "manifest.json", "bg.js"]
-    try zip.run()
-    zip.waitUntilExit()
-    try #require(zip.terminationStatus == 0)
-    // CRX3 signed_header_data with a synthetic 16-byte crx_id, matching bridge.rs.
-    var package = Data("Cr24".utf8) + Data([3,0,0,0,22,0,0,0,0x82,0xf1,4,18,10,16])
-    package += Data(repeating: 15, count: 16)
-    package += try Data(contentsOf: folder.appending(path: "probe.zip"))
-    let source = folder.appending(path: "probe.crx")
-    try package.write(to: source)
-    let ext = try await store.installExtensionPackageForTarget(
-        sourcePath: source.path, extensionsRootDir: folder.appending(path: "Extensions").path)
-    #expect(ext.targetProfile == "AppleWKExt")
-    #expect(store.model?.extensions == [ext])
-    let dir = URL(filePath: ext.unpackedDir)
-    let data = try Data(contentsOf: dir.appending(path: "manifest.json"))
-    let sanitized = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
-    #expect(sanitized["incognito"] as? String == "spanning")
-    #expect(sanitized["permissions"] as? [String] == ["tabs"])
-    #expect((sanitized["background"] as? [String: Any])?["persistent"] as? Bool == false)
-    #expect(!FileManager.default.fileExists(atPath: dir.appending(path: "_wedged_wv2_shim_bg.js").path))
+    #if DIRECT_DIST
+        let manifest = """
+            {"manifest_version":2,"name":"Demo","version":"1","incognito":"split",
+             "permissions":["debugger","chrome://*/*","tabs"],"background":{"persistent":true,"scripts":["bg.js"]}}
+            """
+        try Data(manifest.utf8).write(to: folder.appending(path: "manifest.json"))
+        try Data().write(to: folder.appending(path: "bg.js"))
+        let zip = Process()
+        zip.currentDirectoryURL = folder
+        zip.executableURL = URL(filePath: "/usr/bin/zip")
+        zip.arguments = ["-q", "probe.zip", "manifest.json", "bg.js"]
+        try zip.run()
+        zip.waitUntilExit()
+        try #require(zip.terminationStatus == 0)
+        // CRX3 signed_header_data with a synthetic 16-byte crx_id, matching bridge.rs.
+        var package = Data("Cr24".utf8) + Data([3,0,0,0,22,0,0,0,0x82,0xf1,4,18,10,16])
+        package += Data(repeating: 15, count: 16)
+        package += try Data(contentsOf: folder.appending(path: "probe.zip"))
+        let source = folder.appending(path: "probe.crx")
+        try package.write(to: source)
+        let ext = try await store.installExtensionPackageForTarget(
+            sourcePath: source.path, extensionsRootDir: folder.appending(path: "Extensions").path)
+        #expect(ext.targetProfile == "AppleWKExt")
+        #expect(store.model?.extensions == [ext])
+        let dir = URL(filePath: ext.unpackedDir)
+        let data = try Data(contentsOf: dir.appending(path: "manifest.json"))
+        let sanitized = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(sanitized["incognito"] as? String == "spanning")
+        #expect(sanitized["permissions"] as? [String] == ["tabs"])
+        #expect((sanitized["background"] as? [String: Any])?["persistent"] as? Bool == false)
+        #expect(!FileManager.default.fileExists(atPath: dir.appending(path: "_wedged_wv2_shim_bg.js").path))
+        try await store.send(.setExtensionEnabled(id: ext.extensionId, enabled: false))
+        #expect(store.model?.extensions.first?.enabled == false)
+        try await store.send(.removeExtension(ext.extensionId))
+        #expect(store.model?.extensions.isEmpty == true)
+    #endif
+
     #expect(await store.closeWithTimeoutMs())
 }
 
@@ -120,8 +157,10 @@ private func scalar(_ path: String, _ query: String) throws -> String {
         #expect((rules.last?["action"] as? [String: Any])?["type"] as? String == "ignore-previous-rules")
     }
     let blocker = ContentBlocker(profileID: "test", store: WKContentRuleListStore(url: folder))
-    try await blocker.replace(revision: export.revision, batches: export.batches)
-    #expect(blocker.revision == export.revision)
+    try await blocker.sync(from: store)
+    #expect(blocker.allowlist.contains("example.org"))
+    let standard = try await store.exportSafariContentBlockerBatches()
+    #expect(blocker.revision == standard.revision)
     try await store.send(.setAdblockEnabled(false))
     #expect(try await store.exportSafariContentBlockerBatches().batches.isEmpty)
     let manifest = try await store.parsePwaManifest(

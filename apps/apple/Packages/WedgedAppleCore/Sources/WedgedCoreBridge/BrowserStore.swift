@@ -1,9 +1,16 @@
 import Foundation
 import Observation
 import Synchronization
-import WedgedFFI
 
-public typealias ProfileConfiguration = EngineConfiguration
+public struct ProfileConfiguration: Sendable {
+    public let dbPath: String
+    public let deviceNodeId: String?
+
+    public init(dbPath: String, deviceNodeId: String? = nil) {
+        self.dbPath = dbPath
+        self.deviceNodeId = deviceNodeId
+    }
+}
 
 public struct Navigation: Sendable {
     public let url: String
@@ -61,13 +68,20 @@ extension NavigationHistorySnapshot {
 /// Synchronous profile facade. Implementations decode on this worker and refresh
 /// the full projection after a partial result such as open_tab.
 public protocol WedgedEngineClient: AnyObject {
+    func getSettings() throws -> [SettingDescriptor]
+    func getTabContextMenu(tabId: String) throws -> [ContextMenuItem]
+    func getSyncStatusJson() throws -> String
     func execute(_ command: BrowserCommand) throws -> BrowserViewModel
     func updateTabNavigation(id: String, navigation: Navigation) throws -> BrowserViewModel
     func queryOmniBar(_ query: String, limit: Int32) throws -> [OmniBarSuggestion]
     func cosmeticFilters(pageURL: String) throws -> CosmeticFilterResult
     func saveHistory(tabId: String, snapshot: NavigationHistorySnapshot) throws
     func history(tabId: String) throws -> NavigationHistorySnapshot?
-    func installExtensionPackageForTarget(sourcePath: String, extensionsRootDir: String) throws -> InstalledExtensionInfo
+    #if DIRECT_DIST
+        func installExtensionPackageForTarget(sourcePath: String, extensionsRootDir: String) throws
+            -> InstalledExtensionInfo
+    #endif
+
     func registerLocalProjectWithIdentity(
         folderIdentity: String, displayName: String, entryRelativePath: String
     ) throws -> LocalProjectInfo
@@ -107,7 +121,10 @@ private final class ProfileWorker: @unchecked Sendable {
             sink.finish()
         }
         queue.async { [slot] in
-            let done = slot.client?.closeWithTimeoutMs(timeoutMs) ?? true
+            let now = DispatchTime.now().uptimeNanoseconds
+            let end = deadline.uptimeNanoseconds
+            let remaining = end > now ? (end - now) / 1_000_000 : 0
+            let done = slot.client?.closeWithTimeoutMs(remaining) ?? true
             if done { slot.client = nil }
             sink.yield(done)
             sink.finish()
@@ -153,8 +170,9 @@ public final class BrowserStore {
     @ObservationIgnored private var queryGeneration = 0
     @ObservationIgnored private var navigations: [String: UUID] = [:]
     private let worker: ProfileWorker
+    public let motion = MotionFence()
 
-    public init(factory: @escaping @Sendable () throws -> any WedgedEngineClient = { MemoryEngineClient() }) {
+    public init(factory: @escaping @Sendable () throws -> any WedgedEngineClient) {
         worker = ProfileWorker(factory)
     }
 
@@ -162,8 +180,28 @@ public final class BrowserStore {
         self.init { try RustEngineClient(configuration: configuration) }
     }
 
-    public func closeWithTimeoutMs(_ timeout: UInt64 = 500) async -> Bool {
+    public func closeWithTimeoutMs(_ timeout: UInt64 = 320) async -> Bool {
         await worker.close(timeoutMs: timeout)
+    }
+
+    public private(set) var settings: [SettingDescriptor] = []
+    public var searchTemplate: String? { settings.first { $0.key == "ux.searchEngine" }?.stringValue }
+    public var sidebarCollapsible: Bool { settings.first { $0.key == "ux.sidebarCollapsible" }?.boolValue ?? true }
+
+    @discardableResult
+    public func getSettings() async throws -> [SettingDescriptor] {
+        try await run({ try $0.getSettings() }) {
+            self.settings = $0
+            return $0
+        }
+    }
+
+    public func getTabContextMenu(tabId: String) async throws -> [ContextMenuItem] {
+        try await read { try $0.getTabContextMenu(tabId: tabId) }
+    }
+
+    public func getSyncStatusJson() async throws -> String {
+        try await read { try $0.getSyncStatusJson() }
     }
 
     public func send(_ command: BrowserCommand) async throws {
@@ -219,8 +257,32 @@ public final class BrowserStore {
         return saved && navigations[token.id] == token.generation
     }
 
-    public func history(for token: NavigationToken) async throws -> NavigationHistorySnapshot? {
+    /// Persist the fallback independently of WebKit's opaque bytes, without generating a sync operation.
+    public func saveLocalCheckpoint(
+        _ history: NavigationHistorySnapshot, native: WebKitCheckpoint?, for token: NavigationToken
+    ) async throws -> Bool {
+        guard navigations[token.id] == token.generation, history.isRestorable else { return false }
+        try await read { engine in
+            try engine.saveTabNativeState(
+                tabId: token.id, kind: .localHistory, payload: JSONEncoder().encode(history))
+            if let native {
+                try native.save(to: engine, tabId: token.id)
+            } else {
+                try engine.deleteTabNativeState(tabId: token.id, kind: .interaction)
+                try engine.deleteTabNativeState(tabId: token.id, kind: .snapshot)
+            }
+        }
+        return navigations[token.id] == token.generation
+    }
+
+    public func history(for token: NavigationToken, matching url: URL? = nil) async throws -> NavigationHistorySnapshot? {
         let snapshot: NavigationHistorySnapshot? = try await read { engine in
+            if let url, let data = try engine.getTabNativeState(tabId: token.id, kind: .localHistory),
+                let local = try? JSONDecoder().decode(NavigationHistorySnapshot.self, from: data),
+                local.isRestorable, URL.web(local.entries[Int(local.currentIndex)].url) == url
+            {
+                return local
+            }
             guard let history = try engine.history(tabId: token.id), history.isRestorable else { return nil }
             return history
         }
@@ -240,13 +302,15 @@ public final class BrowserStore {
         }
     }
 
-    public func installExtensionPackageForTarget(
-        sourcePath: String, extensionsRootDir: String
-    ) async throws -> InstalledExtensionInfo {
-        try await mutate {
-            try $0.installExtensionPackageForTarget(sourcePath: sourcePath, extensionsRootDir: extensionsRootDir)
+    #if DIRECT_DIST
+        public func installExtensionPackageForTarget(
+            sourcePath: String, extensionsRootDir: String
+        ) async throws -> InstalledExtensionInfo {
+            try await mutate {
+                try $0.installExtensionPackageForTarget(sourcePath: sourcePath, extensionsRootDir: extensionsRootDir)
+            }
         }
-    }
+    #endif
 
     public func registerLocalProjectWithIdentity(
         folderIdentity: String, displayName: String, entryRelativePath: String
@@ -265,11 +329,13 @@ public final class BrowserStore {
         candidate: WebAppManifest, iconsRootDir: String, platform: ApplePlatform
     ) async throws -> PwaAppInfo {
         try await mutate {
-            try $0.preparePwaInstallForPlatform(candidate: candidate, iconsRootDir: iconsRootDir, platform: platform)
+            try $0.preparePwaInstallForPlatform(
+                candidate: candidate, iconsRootDir: iconsRootDir, platform: platform)
         }
     }
 
-    public func exportSafariContentBlockerBatches(maxRulesPerBatch: UInt32 = 150_000) async throws -> SafariExport {
+    public func exportSafariContentBlockerBatches(maxRulesPerBatch: UInt32 = 150_000) async throws -> SafariExport
+    {
         try await read { try $0.exportSafariContentBlockerBatches(maxRulesPerBatch: maxRulesPerBatch) }
     }
 
@@ -316,10 +382,38 @@ public final class BrowserStore {
         _ operation: @escaping @Sendable (any WedgedEngineClient) throws -> T,
         publish: @escaping @MainActor (T) -> Output
     ) async throws -> Output {
-        try await withCheckedThrowingContinuation { continuation in
+        await motion.wait()
+        try Task.checkCancellation()
+        return try await withCheckedThrowingContinuation { continuation in
             worker.submit(operation) { result in
                 continuation.resume(with: result.map(publish))
             }
+        }
+    }
+}
+
+@MainActor public final class MotionFence {
+    private var gestures = Set<ObjectIdentifier>()
+    private var deferred: [CheckedContinuation<Void, Never>] = []
+
+    /// Multiple windows can share one worker. Hold every new submission until the last flight ends.
+    public func setTracking(_ tracking: Bool, owner: AnyObject) {
+        let id = ObjectIdentifier(owner)
+        if tracking {
+            gestures.insert(id)
+            return
+        }
+        gestures.remove(id)
+        if gestures.isEmpty {
+            let waiting = deferred
+            deferred.removeAll()
+            for waiter in waiting { waiter.resume() }
+        }
+    }
+
+    func wait() async {
+        while !gestures.isEmpty {
+            await withCheckedContinuation { deferred.append($0) }
         }
     }
 }

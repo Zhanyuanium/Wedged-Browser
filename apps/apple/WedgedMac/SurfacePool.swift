@@ -8,14 +8,15 @@ final class SurfacePool: NSView {
   let profile: Profile
   let store: BrowserStore
   let dataStore: WKWebsiteDataStore
-  lazy var extensions = Extensions(anchor: self, profile: profile, dataStore: dataStore)
+  lazy var extensions = makeExtensions()
   lazy var blocker = ContentBlocker(profileID: String(describing: profile))
   private var surfaces: [SurfaceKey: Surface] = [:]
   private var previewsByTab: [SurfaceKey: NSImage] = [:]
-  private var ruleGeneration = UUID()
-  private let previews = [Preview(), Preview()]
+  private let motion: MotionFence
+  private(set) var tracking = false
+  private var slots: [String?] = []
+  private let previews = [Preview(), Preview(), Preview()]
   private(set) var current: Surface?
-  private var protected = Set<String>()
   var onChange: (() -> Void)?
   var onScroll: (() -> Void)?
   var onOpen: ((URL) -> Void)?
@@ -27,6 +28,7 @@ final class SurfacePool: NSView {
   init(profile: Profile, store: BrowserStore) {
     self.profile = profile
     self.store = store
+    motion = store.motion
     dataStore = profile.dataStore
     super.init(frame: .zero)
     wantsLayer = true
@@ -46,8 +48,8 @@ final class SurfacePool: NSView {
   required init?(coder: NSCoder) { fatalError() }
 
   func key(_ tab: String) -> SurfaceKey { .init(profile: profile, tab: tab) }
-  func reconcile(_ model: BrowserViewModel, tracking: Bool) {
-    guard !closed else { return }
+  func reconcile(_ model: BrowserViewModel) {
+    guard !closed, !tracking else { return }
     let tabs = model.tabs
     let ids = Set(tabs.map(\.id))
     for (key, surface) in surfaces where !ids.contains(key.tab) {
@@ -55,17 +57,15 @@ final class SurfacePool: NSView {
       surfaces[key] = nil
     }
     previewsByTab = previewsByTab.filter { ids.contains($0.key.tab) }
-    if !tracking {
-      if current?.key.tab != model.activeTabId || !protected.isEmpty { present(model.selected) }
-      if let selected = model.selected, selected.memoryTier != .active {
-        acknowledge(selected.id, .active)
-      }
-    }
+    if current?.key.tab != model.activeTabId || !slots.isEmpty { present(model.selected) }
+    for page in surfaces.values { page.flushPublication() }
     extensions.update(tabs: tabs, active: model.activeTabId) { surfaces[key($0)]?.web }
-    extensions.reconcile(model.extensions) { [weak self] in self?.report?($0) }
+    #if DIRECT_DIST
+      extensions.reconcile(model.extensions) { [weak self] in self?.report?($0) }
+    #endif
     if blocker.enabled != model.adblock.enabled { blocker.setEnabled(model.adblock.enabled) }
     if let host = URL.web(model.selected?.url)?.host,
-      model.adblock.currentSiteAllowlisted != blocker.allowlist.contains(host)
+      model.adblock.currentSiteAllowlisted != blocker.allowlist.contains(host.lowercased())
     {
       blocker.setAllowlisted(model.adblock.currentSiteAllowlisted, host: host)
     }
@@ -77,6 +77,7 @@ final class SurfacePool: NSView {
     let surface = Surface(
       key: id, store: store, blocker: blocker, dataStore: dataStore, extensions: extensions)
     surfaces[id] = surface
+    surface.isHidden = true
     surface.frame = bounds
     surface.onChange = onChange
     surface.report = report
@@ -91,50 +92,59 @@ final class SurfacePool: NSView {
     return surface
   }
 
-  func present(_ tab: TabNodeSnapshot?) {
+  private func present(_ tab: TabNodeSnapshot?) {
     let next = tab.map(obtain)
     if current !== next {
-      current?.refreshImage(immediate: true)
+      current?.refreshImage()
       current = next
       if let next, next.tier == .suspended {
         next.tier = .active
         next.web.setAllMediaPlaybackSuspended(false, completionHandler: nil)
       }
     }
-    protected.removeAll()
-    for surface in surfaces.values { surface.isHidden = surface !== next }
+    next?.frame = bounds
+    next?.isHidden = false
+    slots.removeAll()
+    for surface in surfaces.values where surface !== next { surface.isHidden = true }
     for preview in previews {
       preview.isHidden = true
       preview.image = nil
     }
-    next?.frame = bounds
   }
 
-  func pan(_ pager: Pager, tabs: [TabNodeSnapshot]) {
-    guard let tab = tabs.first(where: { $0.id == pager.current }) else { return }
-    if current?.key.tab != tab.id { present(tab) }
-    protected = Set([pager.previous, pager.current, pager.next].compactMap { $0 })
-    current?.setFrameOrigin(.init(x: geometry.offset(slot: 0, progress: pager.progress), y: 0))
-    for (i, neighbor) in [pager.previous, pager.next].enumerated() {
-      let preview = previews[i]
-      guard let neighbor else {
-        preview.isHidden = true
-        continue
+  func beginTracking() {
+    guard !tracking else { return }
+    tracking = true
+    motion.setTracking(true, owner: self)
+    for page in surfaces.values { page.pauseCapture() }
+  }
+
+  func endTracking() {
+    tracking = false
+    motion.setTracking(false, owner: self)
+  }
+
+  // Slot ownership changes only at a re-grab. Keep all overlapping live views mounted.
+  func pan(_ pager: Pager) {
+    if slots.isEmpty || slots[1] != pager.current {
+      let ids = pager.slots
+      for case let id? in slots where !ids.contains(id) { surfaces[key(id)]?.isHidden = true }
+      slots = ids
+      for (i, id) in ids.enumerated() {
+        let preview = previews[i]
+        let page = id.flatMap { surfaces[key($0)] }
+        page?.isHidden = false
+        preview.image = id.flatMap { previewsByTab[key($0)] }
+        preview.isHidden = id == nil || page != nil
       }
-      let id = key(neighbor)
-      let rect = bounds.offsetBy(
-        dx: geometry.offset(slot: i == 0 ? -1 : 1, progress: pager.progress), dy: 0)
-      let image = surfaces[id]?.image ?? previewsByTab[id]
-      if let image {
-        if preview.image !== image { preview.image = image }
-        preview.frame = rect
-        preview.isHidden = false
-        surfaces[id]?.isHidden = true
-      } else if let node = tabs.first(where: { $0.id == neighbor }) {
-        let live = obtain(node)
-        live.frame = rect
-        live.isHidden = false
-        preview.isHidden = true
+    }
+    for (i, id) in slots.enumerated() {
+      guard let id else { continue }
+      let rect = bounds.offsetBy(dx: geometry.offset(slot: i - 1, progress: pager.progress), dy: 0)
+      if let page = surfaces[key(id)] {
+        page.setFrameOrigin(rect.origin)
+      } else {
+        previews[i].frame = rect
       }
     }
   }
@@ -156,21 +166,11 @@ final class SurfacePool: NSView {
   }
 
   func reloadRules() async throws {
-    let generation = UUID()
-    ruleGeneration = generation
-    let export = try await store.exportSafariContentBlockerBatches()
-    guard !closed, generation == ruleGeneration else { return }
-    if blocker.revision != export.revision {
-      try await blocker.replace(revision: export.revision, batches: export.batches)
-    }
-    guard !closed, generation == ruleGeneration else { return }
-    let hosts = Set(export.allowlist)
-    for host in blocker.allowlist.subtracting(hosts) { blocker.setAllowlisted(false, host: host) }
-    for host in hosts.subtracting(blocker.allowlist) { blocker.setAllowlisted(true, host: host) }
-    blocker.setEnabled(export.enabled)
+    try await blocker.sync(from: store)
   }
 
   private func policyTick() async {
+    guard !tracking, !closed else { return }
     do {
       let changes = try await store.evaluateMemoryPolicyTick(
         nowUnixMs: Int64(Date.now.timeIntervalSince1970 * 1000))
@@ -180,11 +180,16 @@ final class SurfacePool: NSView {
     } catch { report?(error) }
   }
 
+  func suspend(_ id: String) {
+    if let surface = surfaces[key(id)] { apply(.suspended, to: surface) }
+  }
+
   func apply(_ tier: TabMemoryTier, to surface: Surface) {
     let id = surface.key
     func eligible() -> Bool {
-      !closed && surfaces[id] === surface && current !== surface && !protected.contains(id.tab)
-        && store.model?.activeTabId != id.tab && !surface.web.isLoading
+      !closed && surfaces[id] === surface && current !== surface && !tracking
+        && !surface.signals.isAudible && store.model?.activeTabId != id.tab
+        && !surface.web.isLoading
         && store.model?.tabs.first(where: { $0.id == id.tab })?.isAudible == false
     }
     guard eligible(), !surface.transitioning else { return }
@@ -208,6 +213,7 @@ final class SurfacePool: NSView {
             surface.web.url == saved.url
           else { return }
           previewsByTab[id] = saved.image
+          extensions.unbind(id.tab)
           surface.close()
           surfaces[id] = nil
         } catch {
@@ -219,9 +225,15 @@ final class SurfacePool: NSView {
     }
   }
 
-  func close() {
+  func prepareToClose() {
     closed = true
+    endTracking()
     policy?.cancel()
+    for surface in surfaces.values { surface.pauseCapture() }
+  }
+
+  func close() {
+    prepareToClose()
     extensions.close()
     current = nil
     for surface in surfaces.values { surface.close() }

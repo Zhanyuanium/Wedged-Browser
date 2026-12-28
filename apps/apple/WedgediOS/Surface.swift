@@ -4,40 +4,6 @@ import WedgedContentBlocking
 import WedgedCoreBridge
 import WedgedMotion
 
-enum Profile: Hashable {
-    case standard
-    case persistent(UUID)
-    case ephemeral(UUID)
-    case workspace(UUID)
-
-    var isPrivate: Bool {
-        if case .ephemeral = self { return true }
-        return false
-    }
-
-    @MainActor func dataStore() -> WKWebsiteDataStore {
-        switch self {
-        case .standard, .workspace: .default()
-        case .persistent(let id): WKWebsiteDataStore(forIdentifier: id)
-        case .ephemeral: .nonPersistent()
-        }
-    }
-}
-
-struct SurfaceID: Hashable {
-    let profile: Profile
-    let tab: String
-}
-
-extension URL {
-    var isWebPage: Bool {
-        guard ["http", "https"].contains(scheme?.lowercased()), let host, !host.isEmpty,
-            !host.hasSuffix(".local.wedged.invalid"), user == nil, password == nil
-        else { return false }
-        return true
-    }
-}
-
 /// Pin aspect-fill content to the top left, even when the capture predates rotation.
 final class Preview: UIView {
     private let picture = UIImageView()
@@ -69,10 +35,12 @@ final class Preview: UIView {
 
 @MainActor
 final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDelegate {
-    let key: SurfaceID
+    let key: SurfaceKey
     let web: WKWebView
-    let inspector = Inspector()
     let notifications = PageNotifications()
+    let history = PageHistory()
+    let signals = PageSignals()
+    private var restoringNative: URL?
     weak var pool: SurfacePool?
     var token: NavigationToken
     var follower = ScrollFollower(reversalThreshold: 12)
@@ -91,9 +59,9 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
     private var observers: [NSKeyValueObservation] = []
     private let cover = Preview()
     private(set) var lastURL: URL?
-    var eligibleForPersistence: Bool { key.profile == .standard && pool?.host?.project == nil }
+    var eligibleForPersistence: Bool { key.profile == .primary && pool?.host?.project == nil }
 
-    init(key: SurfaceID, pool: SurfacePool, frame: CGRect) {
+    init(key: SurfaceKey, pool: SurfacePool, frame: CGRect) {
         self.key = key
         self.pool = pool
         token = pool.store.beginNavigation(tabId: key.tab)
@@ -102,8 +70,8 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
         configuration.allowsInlineMediaPlayback = true
         configuration.userContentController = WKUserContentController()
         configuration.webExtensionController = pool.extensions.controller
-        inspector.install(on: configuration.userContentController)
-        notifications.install(on: configuration.userContentController)
+        signals.install(configuration.userContentController)
+        notifications.install(configuration.userContentController)
         web = WKWebView(frame: CGRect(origin: .zero, size: frame.size), configuration: configuration)
         super.init(frame: frame)
         clipsToBounds = true
@@ -114,7 +82,8 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
         web.scrollView.delegate = self
         web.navigationDelegate = self
         web.uiDelegate = self
-        notifications.surface = self
+        configureNotifications()
+        signals.changed = { [weak self] in self?.publish() }
         addSubview(web)
         cover.isHidden = true
         addSubview(cover)
@@ -164,11 +133,11 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
                 if let saved, let image = UIImage(data: saved.snapshot) {
                     restore(url, state: saved.state, image: image)
                 } else {
-                    web.load(URLRequest(url: url))
+                    restoreHistory(url)
                 }
             }
         } else {
-            web.load(URLRequest(url: url))
+            restoreHistory(url)
         }
     }
 
@@ -177,6 +146,7 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
         cover.image = image
         cover.frame = bounds
         cover.isHidden = false
+        restoringNative = url
         web.interactionState = state
         startedWithWelcome = web.backForwardList.backList.first?.url.absoluteString == "about:blank"
         // WebKit restores asynchronously. Loading immediately would replace its history.
@@ -184,6 +154,17 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
             do { try await Task.sleep(for: .seconds(2)) } catch { return }
             guard let self, self.token == token, !cover.isHidden, !web.isLoading else { return }
             if let item = web.backForwardList.currentItem, item.url == url, web.go(to: item) != nil { return }
+            restoreHistory(url)
+        }
+    }
+
+    private func restoreHistory(_ url: URL) {
+        restoringNative = nil
+        restoreTask = Task { [weak self, weak pool, token] in
+            guard let pool else { return }
+            let saved = try? await pool.store.history(for: token, matching: url)
+            guard let self, !Task.isCancelled, self.pool === pool, self.token == token, !web.isLoading else { return }
+            if history.restore(saved, matching: url) { restoring = nil }
             web.load(URLRequest(url: url))
         }
     }
@@ -207,10 +188,10 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
         web.stopLoading()
         let controller = web.configuration.userContentController
         pool?.blocker.detach(controller)
-        inspector.detach()
+        signals.detach(controller)
         controller.removeAllScriptMessageHandlers()
         controller.removeAllUserScripts()
-        notifications.surface = nil
+        notifications.invalidate(closing: true)
         pool = nil
         removeFromSuperview()
     }
@@ -258,7 +239,8 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
         }
     }
 
-    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async
+        -> WKNavigationActionPolicy
     {
         guard let pool, let url = action.request.url, !url.isFileURL else { return .cancel }
         guard let frame = action.targetFrame else {
@@ -287,6 +269,7 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
         self.navigation = navigation
+        notifications.invalidate()
         committed = false
         guard let pool else { return }
         token = pool.store.beginNavigation(tabId: key.tab)
@@ -297,12 +280,16 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         guard navigation === self.navigation else { return }
         committed = true
+        signals.reset()
+        history.didCommit(web)
         publish()
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         guard navigation === self.navigation else { return }
         self.navigation = nil
+        restoringNative = nil
+        history.didFinish(web)
         if let restoring, web.url == lastURL { web.scrollView.setContentOffset(restoring, animated: false) }
         clearCover()
         publish()
@@ -319,6 +306,10 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         guard navigation === self.navigation else { return }
         self.navigation = nil
+        if let restoringNative, (error as NSError).code != NSURLErrorCancelled {
+            restoreHistory(restoringNative)
+            return
+        }
         clearCover()
         if (error as NSError).code != NSURLErrorCancelled, pool?.active == key { pool?.host?.report(error) }
     }
@@ -348,8 +339,8 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
                 url: address,
                 title: pool.host?.project == nil ? (web.title ?? url.host ?? "") : url.lastPathComponent,
                 isLoading: web.isLoading,
-                canGoBack: web.canGoBack, canGoForward: web.canGoForward,
-                isAudible: pool.store.model?.tabs.first { $0.id == key.tab }?.isAudible ?? false
+                canGoBack: history.canMove(-1, in: web), canGoForward: history.canMove(1, in: web),
+                isAudible: signals.isAudible
             )
         else { return }
         Task { [weak self, token] in

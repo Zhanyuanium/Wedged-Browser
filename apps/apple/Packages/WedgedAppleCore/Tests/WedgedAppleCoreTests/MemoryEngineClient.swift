@@ -1,4 +1,5 @@
 import Foundation
+import WedgedCoreBridge
 
 /// A fixture-backed client for shell development. No persistence or generated ABI.
 public final class MemoryEngineClient: WedgedEngineClient {
@@ -17,6 +18,10 @@ public final class MemoryEngineClient: WedgedEngineClient {
             )
         self.suggestions = suggestions
     }
+
+    public func getSettings() -> [SettingDescriptor] { [] }
+    public func getTabContextMenu(tabId: String) -> [ContextMenuItem] { [] }
+    public func getSyncStatusJson() -> String { "{}" }
 
     public func execute(_ command: BrowserCommand) throws -> BrowserViewModel {
         switch command {
@@ -59,13 +64,15 @@ public final class MemoryEngineClient: WedgedEngineClient {
     public var safariExport: SafariExport?
     public private(set) var filterLists: [String: String] = [:]
 
-    public func installExtensionPackageForTarget(
-        sourcePath: String, extensionsRootDir: String
-    ) throws -> InstalledExtensionInfo {
-        guard let fixture = model.extensions.first(where: { $0.targetProfile == "AppleWKExt" })
-        else { throw Failure.unsupported }
-        return fixture
-    }
+    #if DIRECT_DIST
+        public func installExtensionPackageForTarget(
+            sourcePath: String, extensionsRootDir: String
+        ) throws -> InstalledExtensionInfo {
+            guard let fixture = model.extensions.first(where: { $0.targetProfile == "AppleWKExt" })
+            else { throw Failure.unsupported }
+            return fixture
+        }
+    #endif
 
     public func registerLocalProjectWithIdentity(
         folderIdentity: String, displayName: String, entryRelativePath: String

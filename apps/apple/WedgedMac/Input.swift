@@ -22,6 +22,9 @@ final class BrowserWindow: NSWindow {
   private var velocity = 0.0
   private var suppressMomentum = false
   private var link: CADisplayLink?
+  private var watchdog: Task<Void, Never>?
+  private var lastDisplay = 0.0
+  private var displayedTab: String?
   init(_ browser: Browser) { self.browser = browser }
 
   func wake() {
@@ -32,8 +35,33 @@ final class BrowserWindow: NSWindow {
       link = display
     }
     link?.isPaused = false
+    // A window display link can stop delivering callbacks during display
+    // changes or occlusion. Never leave a captured profile fenced indefinitely.
+    if watchdog == nil {
+      lastDisplay = CACurrentMediaTime()
+      watchdog = Task { [weak self] in
+        var delay = 35
+        while !Task.isCancelled {
+          do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+          guard let self, let link, !link.isPaused else {
+            self?.watchdog = nil
+            return
+          }
+          let now = CACurrentMediaTime()
+          if now - lastDisplay >= 0.035 {
+            advance(link, at: now)
+            delay = 8
+          } else {
+            delay = 35
+          }
+        }
+      }
+    }
   }
   func close() {
+    browser.pool.endTracking()
+    watchdog?.cancel()
+    watchdog = nil
     link?.invalidate()
     link = nil
   }
@@ -92,14 +120,8 @@ final class BrowserWindow: NSWindow {
       finish()
       return dragged
     case .scrollWheel:
-      if !e.hasPreciseScrollingDeltas || e.phase.isEmpty && e.momentumPhase.isEmpty {
-        if !c.hits(p) { browser.pool.current?.wheel(e) }
-        return false
-      }
-      if !e.momentumPhase.isEmpty {
-        if !suppressMomentum && !c.hits(p) { browser.pool.current?.wheel(e) }
-        return suppressMomentum
-      }
+      if !e.momentumPhase.isEmpty { return suppressMomentum }
+      if !e.hasPreciseScrollingDeltas || e.phase.isEmpty { return false }
       if e.phase.contains(.began) {
         if source != nil { finish() }
         source = .precisionTrackpad
@@ -114,7 +136,6 @@ final class BrowserWindow: NSWindow {
         return suppressMomentum
       }
       if mode == .page {
-        if !c.hits(p) { browser.pool.current?.wheel(e) }
         return false
       }
       let handled = move(dx: e.scrollingDeltaX, dy: e.scrollingDeltaY, at: e.timestamp)
@@ -135,6 +156,7 @@ final class BrowserWindow: NSWindow {
         }
         guard mode == .tabs, c.pager == nil else { return false }
         mode = .drawer
+        browser.pool.beginTracking()
         c.drawer.begin()
       } else {
         guard mode == .tabs || mode == .spaces else { return false }
@@ -144,9 +166,11 @@ final class BrowserWindow: NSWindow {
           let ids =
             scope == .tabs ? model.selectedSpace?.tabs.map(\.id) ?? [] : model.spaces.map(\.id)
           let selected = scope == .tabs ? model.activeTabId ?? "" : model.activeSpaceId
+          displayedTab = nil
           c.pager = Pager(scope: scope, ids: ids, selected: selected)
         }
         guard c.pager != nil else { return false }
+        browser.pool.beginTracking()
         c.pager?.begin(source)
       }
     }
@@ -168,7 +192,9 @@ final class BrowserWindow: NSWindow {
   }
   private func pan() {
     if let pager = c.pager, pager.scope == .tabs {
-      browser.pool.pan(pager, tabs: c.model?.selectedSpace?.tabs ?? [])
+      browser.pool.pan(pager)
+      guard displayedTab != pager.current else { return }
+      displayedTab = pager.current
       if let tab = c.model?.selectedSpace?.tabs.first(where: { $0.id == pager.current }) {
         let text = URL.web(tab.url)?.host ?? tab.title
         if c.text != text { c.text = text }
@@ -196,24 +222,45 @@ final class BrowserWindow: NSWindow {
   func setDrawer(_ open: Bool) {
     guard !c.wide, c.drawer.open != open else { return }
     let travel = c.travel
+    browser.pool.beginTracking()
     c.drawer.begin()
     c.drawer.end(stageVelocityY: travel * (open ? -6 : 6), travel: travel, at: CACurrentMediaTime())
     wake()
   }
 
   @objc private func frame(_ display: CADisplayLink) {
-    let time = display.timestamp
-    if c.drawer.flying { c.drawer.frame(at: time) }
+    lastDisplay = CACurrentMediaTime()
+    advance(display, at: lastDisplay)
+  }
+
+  private func advance(_ display: CADisplayLink, at time: Double) {
+    if c.drawer.flying {
+      c.drawer.frame(at: time)
+      if !c.drawer.flying && browser.pool.tracking && c.pager == nil {
+        Task { [weak browser] in
+          guard let browser, !browser.c.drawer.tracking, !browser.c.drawer.flying,
+            browser.c.pager == nil
+          else { return }
+          browser.pool.endTracking()
+          browser.refresh()
+        }
+      }
+    }
     if c.pager?.flying == true {
       let commit = c.pager?.frame(at: time)
       pan()
       if c.pager?.flying == false {
-        c.pager = nil
-        if let commit {
-          // Submit outside the frame callback, only for the final selection.
-          browser.send(commit.scope == .tabs ? .activateTab(commit.id) : .switchSpace(commit.id))
-        } else {
-          browser.refresh()
+        Task { [weak browser] in
+          guard let browser, !browser.closed, browser.c.pager?.input == nil,
+            browser.c.pager?.flying == false
+          else { return }
+          browser.c.pager = nil
+          browser.pool.endTracking()
+          if let commit {
+            browser.send(commit.scope == .tabs ? .activateTab(commit.id) : .switchSpace(commit.id))
+          } else {
+            browser.refresh()
+          }
         }
       }
     }

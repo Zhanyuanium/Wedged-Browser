@@ -13,10 +13,12 @@
 
         func addInstallActions(to sheet: UIAlertController) {
             sheet.item("Import CRX or ZIP") { [weak self] in
-                self?.pick(.package)
+                guard let self, !self.isPrivate else { return }
+                self.pick(.package)
             }
             sheet.item("Install from HTTPS or Chrome Web Store") { [weak self] in
-                self?.prompt("Install Extension", hint: "HTTPS URL or Chrome Web Store ID") { [weak self] value in
+                guard let self, !self.isPrivate else { return }
+                prompt("Install Extension", hint: "HTTPS URL or Chrome Web Store ID") { [weak self] value in
                     Task { await self?.download(value) }
                 }
             }
@@ -120,7 +122,8 @@
             server.newConnectionHandler = { [weak server] connection in
                 connection.start(queue: .global())
                 DispatchQueue.global().asyncAfter(deadline: .now() + 5) { connection.cancel() }
-                connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { [weak server] data, _, _, _ in
+                connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) {
+                    [weak server] data, _, _, _ in
                     guard let port = server?.port, let data, let request = String(data: data, encoding: .utf8),
                         request.hasPrefix("GET \(path) HTTP/1.1\r\n"),
                         request.lowercased().contains("\r\nhost: 127.0.0.1:\(port.rawValue)\r\n")

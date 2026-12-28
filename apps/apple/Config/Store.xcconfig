@@ -1,6 +1,5 @@
 #include "Base.xcconfig"
 SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) STORE_COMPLIANT
-EXCLUDED_SOURCE_FILE_NAMES = $(inherited) DirectOnly */DirectOnly/* */DirectOnly/**/*
 ENABLE_APP_SANDBOX[sdk=macosx*] = YES
 CODE_SIGN_ENTITLEMENTS[sdk=macosx*] = WedgedMac/Store.entitlements
 CODE_SIGN_INJECT_BASE_ENTITLEMENTS[sdk=macosx*] = NO

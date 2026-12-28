@@ -74,39 +74,99 @@ public final class ChobitsuBridge: NSObject, WKScriptMessageHandler {
     private let receive: @MainActor (WKFrameInfo, String) -> Void
     private weak var controller: WKUserContentController?
     private var script: WKUserScript?
+    private var discovery: WKUserScript?
+    private var inspected: [WKFrameInfo] = []
 
     public init(receive: @escaping @MainActor (WKFrameInfo, String) -> Void) {
         self.receive = receive
     }
 
-    public func install(on controller: WKUserContentController, bundledSource: String) {
-        detach()
-        let source = """
-            \(bundledSource)
-            ;(() => {
-              const post = value => window.webkit.messageHandlers.\(Self.channel).postMessage(value);
-              window.chobitsu.setOnMessage(message => post(message));
-              new PerformanceObserver(list => {
+    private weak var view: WKWebView?
+    private static let source: Result<String, Error> = Result {
+        let modules = try ["chobitsu", "RequestTimeRanges"].map { name in
+            guard let file = Bundle.module.url(forResource: name, withExtension: "js") else {
+                throw CocoaError(.fileNoSuchFile)
+            }
+            return try String(contentsOf: file, encoding: .utf8)
+        }
+        return """
+            (() => {
+              if (window.wedgedDetachInspector) return;
+              if (!window.chobitsu) {
+                \(modules[0])
+              }
+              ;\(modules[1])
+              const api = window.chobitsu;
+              const post = packet => window.webkit?.messageHandlers?.wedgedInspector?.postMessage(packet);
+              const observer = new PerformanceObserver(list => {
                 for (const entry of list.getEntries()) {
-                  post(JSON.stringify({method:'Wedged.resourceTiming',params:entry.toJSON()}));
+                  post(JSON.stringify({method:'Wedged.resourceTiming',params:{
+                    name:entry.name.slice(0,2048),startTime:entry.startTime,duration:entry.duration,
+                    phases:window.wedgedRanges(entry)}}));
                 }
-              }).observe({type:'resource', buffered:true});
+              });
+              window.wedgedDetachInspector = () => {
+                observer.disconnect();
+                api.setOnMessage(() => {});
+                api.sendRawMessage(JSON.stringify({id:-2,method:'Runtime.disable',params:{}}));
+                delete window.wedgedDetachInspector;
+              };
+              api.setOnMessage(post);
+              post(JSON.stringify({method:'Wedged.frame'}));
+              api.sendRawMessage(JSON.stringify({id:-1,method:'Runtime.enable',params:{}}));
+              observer.observe({type:'resource',buffered:true});
+              const ready = () => post(JSON.stringify({method:'Wedged.ready'}));
+              if (document.readyState === 'loading') addEventListener('DOMContentLoaded',ready,{once:true});
+              else ready();
             })();
             """
-        let script = WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: false)
+    }
+
+    public func attach(_ web: WKWebView) throws {
+        detach()
+        let source = try Self.source.get()
+        let controller = web.configuration.userContentController
+        let script = WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true)
         self.script = script
+        self.view = web
         self.controller = controller
         controller.add(self, name: Self.channel)
         controller.addUserScript(script)
+        web.evaluateJavaScript(source, completionHandler: nil)
+    }
+
+    /// Discover subframes only when explicitly requested. Each frame sends
+    /// a tiny registration, then only selected frames get the inspector.
+    public func discoverFrames() {
+        guard let controller, discovery == nil else { return }
+        let source = """
+            if (self !== top) webkit.messageHandlers.wedgedInspector.postMessage('{"method":"Wedged.subframe"}');
+            """
+        let registration = WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: false)
+        discovery = registration
+        controller.addUserScript(registration)
+        view?.reload()
+    }
+
+    public func inspect(_ frame: WKFrameInfo) throws {
+        guard !frame.isMainFrame, let view, view === frame.webView, discovery != nil,
+            !inspected.contains(where: { $0 === frame }), inspected.count < 32
+        else { return }
+        inspected.append(frame)
+        view.evaluateJavaScript(try Self.source.get(), in: frame, in: .page, completionHandler: nil)
     }
 
     public func userContentController(
         _ userContentController: WKUserContentController,
         didReceive message: WKScriptMessage
     ) {
-        guard userContentController === controller, message.name == Self.channel,
+        guard userContentController === controller, message.name == Self.channel, message.webView === view,
+            message.frameInfo.isMainFrame || discovery != nil,
             let packet = message.body as? String
         else { return }
+        if message.frameInfo.isMainFrame, packet == #"{"method":"Wedged.frame"}"# {
+            inspected.removeAll()
+        }
         receive(message.frameInfo, packet)
     }
 
@@ -121,8 +181,16 @@ public final class ChobitsuBridge: NSObject, WKScriptMessageHandler {
 
     public func detach() {
         guard let controller, let script else { return }
+        for frame in inspected {
+            view?.evaluateJavaScript(
+                "window.wedgedDetachInspector?.()", in: frame, in: .page, completionHandler: nil)
+        }
+        inspected.removeAll()
+        view?.evaluateJavaScript("window.wedgedDetachInspector?.()", completionHandler: nil)
+        view = nil
         controller.removeScriptMessageHandler(forName: Self.channel)
-        let retained = controller.userScripts.filter { $0 !== script }
+        let retained = controller.userScripts.filter { $0 !== script && $0 !== discovery }
+        discovery = nil
         controller.removeAllUserScripts()
         for other in retained { controller.addUserScript(other) }
         self.controller = nil

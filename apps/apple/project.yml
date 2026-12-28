@@ -15,8 +15,6 @@ targetTemplates:
   Shell:
     type: application
     productName: Wedged
-    sources:
-      - path: ${target_name}
     configFiles:
       Debug: Config/Debug.xcconfig
       Release: Config/Release.xcconfig
@@ -25,37 +23,99 @@ targetTemplates:
       - package: WedgedAppleCore
         products: [WedgedCoreBridge, WedgedMotion, WedgedDesignSystem, WedgedLocalServer, WedgedContentBlocking]
     settings:
-      base:
-        INFOPLIST_FILE: ${target_name}/Info.plist
-targets:
-  WedgedMac:
-    templates: [Shell]
+      configs:
+        Store:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: "$(inherited) STORE_BUILD"
+    scheme:
+      configVariants: []
+  Mac:
     platform: macOS
+    sources:
+      - path: WedgedMac
+        excludes: [Tests, DirectOnly]
     settings:
       base:
         SDKROOT: macosx
-  WedgediOS:
-    templates: [Shell]
+        INFOPLIST_FILE: WedgedMac/Info.plist
+        CODE_SIGN_ENTITLEMENTS: WedgedMac/WedgedMac.entitlements
+      configs:
+        Store:
+          CODE_SIGN_ENTITLEMENTS: WedgedMac/Store.entitlements
+  Mobile:
     platform: iOS
+    sources:
+      - path: WedgediOS
+        excludes: [Tests, DirectOnly]
     settings:
       base:
         SDKROOT: iphoneos
+        INFOPLIST_FILE: WedgediOS/Info.plist
+        CODE_SIGN_ENTITLEMENTS: WedgediOS/WedgediOS.entitlements
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_INCLUDE_ALL_APPICON_ASSETS: YES
-schemes:
+  # [STORE-GATE] Xcode source membership is per target, never per configuration.
+  Direct:
+    settings:
+      base:
+        PRODUCT_NAME: $(TARGET_NAME)
+      configs:
+        Debug:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG DIRECT_DIST
+        Release:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: DIRECT_DIST
+    preBuildScripts:
+      - name: Reject Store distribution
+        basedOnDependencyAnalysis: false
+        script: |
+          if [ "$CONFIGURATION" = Store ]; then
+            echo "error: Use the standard application target for Store builds"
+            exit 1
+          fi
+targets:
   WedgedMac:
-    build:
-      targets:
-        WedgedMac: all
-    run:
-      config: Debug
-    archive:
-      config: Release
+    templates: [Shell, Mac]
   WedgediOS:
-    build:
-      targets:
-        WedgediOS: all
-    run:
-      config: Debug
-    archive:
-      config: Release
+    templates: [Shell, Mobile]
+    scheme:
+      testTargets: [WedgediOSUITests]
+  WedgedMacDirect:
+    templates: [Shell, Mac, Direct]
+    sources: [WedgedMac/DirectOnly]
+  WedgediOSDirect:
+    templates: [Shell, Mobile, Direct]
+    sources: [WedgediOS/DirectOnly]
+  WedgedMacSmoke:
+    templates: [Shell, Mac, Direct]
+    sources: [WedgedMac/DirectOnly, WedgedMac/Tests]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.doubao.wedged.smoke
+      configs:
+        Debug:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG DIRECT_DIST WEDGED_SMOKE
+  WedgediOSSmoke:
+    templates: [Shell, Mobile, Direct]
+    sources: [WedgediOS/DirectOnly, WedgediOS/Tests/PersistenceSmoke.swift]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.doubao.wedged.smoke
+      configs:
+        Debug:
+          SWIFT_ACTIVE_COMPILATION_CONDITIONS: DEBUG DIRECT_DIST WEDGED_SMOKE
+  WedgediOSUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [WedgediOS/Tests/ViewportTests.swift]
+    dependencies:
+      - target: WedgediOS
+    settings:
+      base:
+        SDKROOT: iphoneos
+        IPHONEOS_DEPLOYMENT_TARGET: "27.0"
+        GENERATE_INFOPLIST_FILE: YES
+        PRODUCT_BUNDLE_IDENTIFIER: app.doubao.wedged.uitests
+        PRODUCT_NAME: WedgediOSUITests
+        ALWAYS_SEARCH_USER_PATHS: NO
+        SWIFT_VERSION: "6.0"
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: WEDGED_UI_TESTS
+        TEST_TARGET_NAME: WedgediOS

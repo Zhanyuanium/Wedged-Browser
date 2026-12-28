@@ -1,16 +1,18 @@
 import AppKit
-import WedgedCoreBridge
 import UserNotifications
+import WedgedCoreBridge
 
-#if (DIRECT_DIST && STORE_COMPLIANT) || (!DIRECT_DIST && !STORE_COMPLIANT)
+#if (STORE_BUILD && !STORE_COMPLIANT) || (DIRECT_DIST && STORE_COMPLIANT) || (!DIRECT_DIST && !STORE_COMPLIANT)
   #error("Select exactly one distribution track")
+#endif
+#if STORE_BUILD
+    private typealias RequiredStoreBindings = WedgedCoreBridge.StoreCompliantBindings
 #endif
 
 @main @MainActor
 final class WedgedMacApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
   private var browsers: [Browser] = []
   private var active: Browser? { (NSApp.keyWindow as? BrowserWindow)?.browser ?? browsers.first }
-  private var quitting = false
   private var terminationPending = false
   private var readyToExit = false
   private var closing: [ObjectIdentifier: Task<Bool, Never>] = [:]
@@ -32,9 +34,11 @@ final class WedgedMacApp: NSObject, NSApplicationDelegate, UNUserNotificationCen
     NSApp.activate()
     buildMenu()
     UNUserNotificationCenter.current().delegate = self
-    #if DEBUG
+    #if WEDGED_SMOKE
       let seed = CommandLine.arguments.contains("--wedged-persistence-seed")
-      if (seed || CommandLine.arguments.contains("--wedged-persistence-verify")), let browser = browsers.first {
+      if seed || CommandLine.arguments.contains("--wedged-persistence-verify"),
+        let browser = browsers.first
+      {
         Task { await MacSmoke.persistence(browser, seed: seed) }
       } else if CommandLine.arguments.contains("--wedged-smoke"), let browser = browsers.first {
         Task { await MacSmoke.run(browser) }
@@ -50,16 +54,13 @@ final class WedgedMacApp: NSObject, NSApplicationDelegate, UNUserNotificationCen
   func open(start: URL? = nil, profile: Profile = .primary, standalone: Bool = false) -> Browser {
     // Standalone windows share website data but must never replace the browser's active tab.
     let shared = browsers.first { !$0.standalone && $0.profile == profile }
-    let store = standalone ? BrowserStore(configuration: .init(dbPath: ":memory:"))
-      : shared?.store ?? BrowserStore(configuration: .init(dbPath: profile.database?.path ?? ":memory:"))
+    let store =
+      standalone
+      ? BrowserStore(configuration: .init(dbPath: ":memory:"))
+      : shared?.store
+        ?? BrowserStore(configuration: .init(dbPath: profile.database?.path ?? ":memory:"))
     let browser = Browser(store: store, start: start, profile: profile, standalone: standalone)
     browsers.append(browser)
-    browser.onClose = { [weak self] closed in
-      guard let self else { return }
-      browsers.removeAll { $0 === closed }
-      if !browsers.contains(where: { $0.store === closed.store }) { drain(closed.store) }
-      if browsers.isEmpty { NSApp.terminate(nil) }
-    }
     return browser
   }
   func application(_ application: NSApplication, open urls: [URL]) {
@@ -75,22 +76,50 @@ final class WedgedMacApp: NSObject, NSApplicationDelegate, UNUserNotificationCen
     #endif
   }
 
-  private func armDeadline() {
-    guard !quitting else { return }
-    quitting = true
-    // Last-resort process deadline independent of a blocked main actor or worker destructor.
-    DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: .now() + .milliseconds(400)) {
-      Darwin._exit(EXIT_SUCCESS)
+  private var checkpointTasks: [ObjectIdentifier: Task<Void, Never>] = [:]
+  private var quitBudget: ShutdownBudget?
+
+  private func armDeadline() -> ShutdownBudget {
+    if let quitBudget { return quitBudget }
+    let budget = ShutdownBudget()
+    quitBudget = budget
+    DispatchQueue.global(qos: .userInteractive).asyncAfter(deadline: budget.deadline) {
+      Darwin._exit(EXIT_FAILURE)
+    }
+    return budget
+  }
+
+  func willClose(_ browser: Browser) {
+    guard browsers.contains(where: { $0 === browser }) else { return }
+    browsers.removeAll { $0 === browser }
+    let budget = browsers.isEmpty ? armDeadline() : ShutdownBudget()
+    checkpoint(browser, budget)
+    if !browsers.contains(where: { $0.store === browser.store }) { drain(browser.store, budget) }
+    if browsers.isEmpty { NSApp.terminate(nil) }
+  }
+
+  private func checkpoint(_ browser: Browser, _ budget: ShutdownBudget) {
+    let id = ObjectIdentifier(browser)
+    guard checkpointTasks[id] == nil else { return }
+    browser.prepareToClose()
+    checkpointTasks[id] = Task {
+      await budget.checkpoint {
+        guard let page = browser.pool.current, page.dirty else { return }
+        page.pauseCapture()
+        _ = try? await page.checkpoint()
+      }
+      browser.shutdown()
+      checkpointTasks[id] = nil
     }
   }
-  func willClose(_ browser: Browser) {
-    if browsers.count == 1 && browsers.first === browser { armDeadline() }
-  }
-  private func drain(_ store: BrowserStore) {
+
+  private func drain(_ store: BrowserStore, _ budget: ShutdownBudget) {
     let id = ObjectIdentifier(store)
     guard closing[id] == nil else { return }
+    let checkpoints = Array(checkpointTasks.values)
     closing[id] = Task {
-      let done = await store.closeWithTimeoutMs(500)
+      for task in checkpoints { await task.value }
+      let done = await store.closeWithTimeoutMs(budget.remainingForRust)
       closing[id] = nil
       return done
     }
@@ -100,23 +129,21 @@ final class WedgedMacApp: NSObject, NSApplicationDelegate, UNUserNotificationCen
     if readyToExit { return .terminateNow }
     guard !terminationPending else { return .terminateCancel }
     terminationPending = true
-    armDeadline()
-    for browser in browsers {
-      drain(browser.store)
-      browser.shutdown()
-    }
+    let budget = armDeadline()
+    for browser in browsers { checkpoint(browser, budget) }
+    for browser in browsers { drain(browser.store, budget) }
     let tasks = Array(closing.values)
     Task {
       var drained = true
       for task in tasks where !(await task.value) { drained = false }
-      #if DEBUG
+      if !drained { NSLog("Profile drain exceeded its deadline") }
+      #if WEDGED_SMOKE
         print("PROFILE_DRAINED", drained)
         fflush(nil)
       #endif
       readyToExit = true
       sender.terminate(nil)
     }
-    // Return to the normal run loop so MainActor can resume after the worker drains.
     return .terminateCancel
   }
 

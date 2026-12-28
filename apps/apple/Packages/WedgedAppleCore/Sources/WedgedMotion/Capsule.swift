@@ -23,6 +23,11 @@ public struct CapsulePose: Sendable {
         return dx * dx + dy * dy <= radius * radius
     }
 
+    public func scaled(by factor: CGFloat) -> Self {
+        Self(frame: frame.insetBy(dx: frame.width * (1 - factor) / 2, dy: frame.height * (1 - factor) / 2),
+             radius: radius * factor, elevation: elevation)
+    }
+
     public func interpolated(to row: Self, progress: Double) -> Self {
         let t = min(1, max(0, progress))
         func blend(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a + (b - a) * t }

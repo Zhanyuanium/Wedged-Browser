@@ -98,6 +98,7 @@ public struct AddressBar: View {
     private let shrink: Double
     private let pose: CapsulePose?
     @FocusState private var editing: Bool
+    @State private var draft = ""
 
     public init(
         state: AddressBarState, anchor: CGRect, panelHeight: CGFloat, text: String,
@@ -123,12 +124,16 @@ public struct AddressBar: View {
                 TextField(
                     "Search or enter address",
                     text: Binding(
-                        get: { text }, set: { interaction.handle(.edit($0)) }
+                        get: { state.focused ? draft : text },
+                        set: { value in
+                            draft = value
+                            interaction.handle(.edit(value))
+                        }
                     )
                 )
                 .textFieldStyle(.plain)
                 .focused($editing)
-                .onSubmit { interaction.handle(.submit(text)) }
+                .onSubmit { interaction.handle(.submit(draft)) }
                 .onChange(of: editing) { _, value in
                     if value != state.focused { interaction.handle(value ? .focus : .dismiss) }
                 }
@@ -159,7 +164,10 @@ public struct AddressBar: View {
         .position(x: anchor.midX, y: anchor.midY)
         .animation(pose == nil ? .interactiveSpring() : nil, value: anchor)
         .animation(.interactiveSpring(), value: state)
-        .onChange(of: state.focused, initial: true) { _, value in editing = value }
+        .onChange(of: state.focused, initial: true) { _, value in
+            if value { draft = text }
+            editing = value
+        }
     }
 
     private func control(
@@ -172,5 +180,31 @@ public struct AddressBar: View {
             .opacity(visibility)
             .allowsHitTesting(visibility > 0.5)
             .accessibilityHidden(visibility <= 0.5)
+    }
+}
+
+/// Mirror the address bar's chrome without mounting extra fields or shortcuts.
+public struct NeighborCapsule: View {
+    let text: String
+    let progress: Double
+    public init(text: String, progress: Double) {
+        self.text = text
+        self.progress = progress
+    }
+
+    public var body: some View {
+        GeometryReader { proxy in
+            GlassChrome(radius: proxy.size.height / 2) {
+                HStack(spacing: 0) {
+                    Image(systemName: "shield").frame(width: 32).opacity(1 - progress)
+                    Text(text).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                    ForEach(["square.on.square", "plus", "ellipsis"], id: \.self) {
+                        Image(systemName: $0).frame(width: 32).opacity(1 - progress)
+                    }
+                }
+                .padding(.horizontal, 12)
+                .frame(width: proxy.size.width, height: proxy.size.height)
+            }
+        }.allowsHitTesting(false).accessibilityHidden(true)
     }
 }

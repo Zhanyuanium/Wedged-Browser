@@ -1,10 +1,11 @@
 #if DEBUG
   import WebKit
   import WedgedCoreBridge
+  import WedgedDesignSystem
   import WedgedMotion
   import WedgedLocalServer
 
-  // Run the Debug executable with --wedged-smoke. Uses only loopback HTTP and in-process events.
+  // Run the WedgedMacSmoke Debug executable with --wedged-smoke. Uses only loopback HTTP and in-process events.
   @MainActor enum MacSmoke {
     // Run seed and verify in separate processes with the same disposable WEDGED_DB_PATH.
     static func persistence(_ browser: Browser, seed: Bool) async {
@@ -78,6 +79,8 @@
           model.selectedSpace?.name == "Persistence", URL.web(tab.url)?.path == "/persistence",
           let surface = browser.pool.current, surface.key.tab == tab.id,
           surface.web.backForwardList.currentItem?.url.absoluteString == tab.url,
+          let history = try await browser.store.history(for: surface.token),
+          history.entries[Int(history.currentIndex)].url == tab.url,
           let saved = try await browser.store.checkpoint(for: surface.token, url: tab.url),
           NSImage(data: saved.snapshot)?.isValid == true
         else { throw CocoaError(.coderInvalidValue) }
@@ -279,6 +282,9 @@
         await wait { web.title == "Secure Module" }
         check(web.title == "Secure Module", "loopback secure context + ES module")
         check(web.interactionState is Data, "WebKit interaction state representation")
+        let content = web.configuration.userContentController
+        let ordinary = content.userScripts.map(\.source)
+        check(!ordinary.contains { $0.contains("Runtime.enable") }, "no browsing instrumentation")
         let tools = InspectorSession()
         try tools.attach(web)
         await wait { !tools.document.isEmpty }
@@ -286,7 +292,8 @@
         tools.evaluate("6 * 7")
         await wait { tools.log.contains("42") }
         check(tools.log.contains("42"), "Chobitsu console")
-        tools.close()
+        tools.detach()
+        check(content.userScripts.map(\.source) == ordinary, "detach preserves page scripts")
         try await browser.store.importCustomFilterList(name: "Probe", rawRules: "/probe.mjs$script")
         try await browser.pool.reloadRules()
         web.reload()

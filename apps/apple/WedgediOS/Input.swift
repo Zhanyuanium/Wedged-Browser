@@ -1,5 +1,6 @@
 import SwiftUI
 import WedgedCoreBridge
+import WedgedDesignSystem
 import WedgedMotion
 
 enum Grab { case capsule, tabs, drawer, spaces }
@@ -36,7 +37,7 @@ extension BrowserController: UIGestureRecognizerDelegate {
             let frames =
                 [barFrame.offsetBy(dx: bar.transform.tx, dy: 0)]
                 + neighbors.compactMap {
-                    $0.view.isHidden ? nil : $0.view.frame
+                    $0.view.isHidden ? nil : barFrame.offsetBy(dx: $0.view.center.x - barFrame.midX, dy: 0)
                 }
             let caught = frames.contains { pill(at: $0).acceptsStart(point, in: safe, viewport: view.bounds) }
             if pool.tracking && caught {
@@ -79,6 +80,7 @@ extension BrowserController: UIGestureRecognizerDelegate {
                 tabPager?.begin(source)
                 bindNeighbors()
             } else {
+                chrome.follower = .init()
                 drawer.begin()
             }
         case .spaces:
@@ -132,11 +134,16 @@ extension BrowserController: UIGestureRecognizerDelegate {
             let commit = tabPager?.frame(at: time)
             positionPages()
             if tabPager?.flying == false {
-                if let commit, let model = store.model { pool.select(commit.id, in: model) }
-                pool.finishTracking()
-                bar.transform = .identity
-                for neighbor in neighbors { neighbor.view.isHidden = true }
-                if let commit { settled(commit) } else { refreshChrome() }
+                Task { [weak self] in
+                    guard let self, pool.tracking, tabPager?.input == nil, tabPager?.flying == false else {
+                        return
+                    }
+                    if let commit, let model = store.model { pool.select(commit.id, in: model) }
+                    pool.finishTracking()
+                    bar.transform = .identity
+                    for neighbor in neighbors { neighbor.view.isHidden = true }
+                    if let commit { settled(commit) } else { refreshChrome() }
+                }
             }
         }
         if spacePager?.flying == true {
@@ -155,7 +162,7 @@ extension BrowserController: UIGestureRecognizerDelegate {
         if let active {
             active.follower.frame(at: time)
             following = active.follower.progress != active.follower.target
-            if !exposed && chrome.follower.progress != active.follower.progress {
+            if !exposed && !pool.tracking && chrome.follower.progress != active.follower.progress {
                 chrome.follower = active.follower
                 positionFocusTarget()
             }
@@ -180,7 +187,7 @@ extension BrowserController: UIGestureRecognizerDelegate {
         }
         chrome.text = title(pager.current)
         for (index, id) in [pager.previous, pager.next].enumerated() {
-            neighbors[index].rootView = Neighbor(text: title(id))
+            neighbors[index].rootView = NeighborCapsule(text: title(id), progress: chrome.follower.progress)
             neighbors[index].view.center = CGPoint(
                 x: barFrame.midX + tabGeometry.offset(slot: index == 0 ? -1 : 1, progress: pager.progress),
                 y: barFrame.midY)
@@ -232,12 +239,15 @@ extension BrowserController: UIGestureRecognizerDelegate {
 
     func togglePanel() {
         if wide {
+            guard store.sidebarCollapsible else { return }
             sidebar.toggle()
             positionChrome()
             return
         }
+        chrome.follower = .init()
         drawer.begin()
-        drawer.end(stageVelocityY: drawer.open ? 6 * travel : -6 * travel, travel: travel, at: CACurrentMediaTime())
+        drawer.end(
+            stageVelocityY: drawer.open ? 6 * travel : -6 * travel, travel: travel, at: CACurrentMediaTime())
         wake()
     }
 

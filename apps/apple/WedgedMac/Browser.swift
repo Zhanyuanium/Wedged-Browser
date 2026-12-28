@@ -33,12 +33,13 @@ final class Browser: NSWindowController, NSWindowDelegate {
   private var ready = false
   var project: LocalProject?
   var pendingProject: (url: URL, file: URL?)?
-  var onClose: ((Browser) -> Void)?
   var standalone: Bool { c.standalone }
 
   private let initialURL: URL?
 
-  init(store: BrowserStore, start: URL? = nil, profile: Profile = .primary, standalone: Bool = false) {
+  init(
+    store: BrowserStore, start: URL? = nil, profile: Profile = .primary, standalone: Bool = false
+  ) {
     self.profile = profile
     self.store = store
     initialURL = start
@@ -81,10 +82,12 @@ final class Browser: NSWindowController, NSWindowDelegate {
     Task {
       do {
         try await store.send(.refresh)
+        try await store.getSettings()
         if initialURL != nil || store.model?.activeTabId == nil {
-          try await store.send(.openTab(
-            url: initialURL?.absoluteString ?? "about:blank", spaceId: nil,
-            parentTabId: nil, activate: true, pinned: false))
+          try await store.send(
+            .openTab(
+              url: initialURL?.absoluteString ?? "about:blank", spaceId: nil,
+              parentTabId: nil, activate: true, pinned: false))
         }
         guard !closed else { return }
         do { try await pool.reloadRules() } catch { report(error) }
@@ -97,7 +100,10 @@ final class Browser: NSWindowController, NSWindowDelegate {
     guard ready, !closed else { return }
     c.bounds = stage.bounds
     c.bottomInset = stage.safeAreaInsets.bottom
-    if c.wide { c.drawer = .init() }
+    if c.wide {
+      c.drawer = .init()
+      if c.pager == nil && pool.tracking { pool.endTracking() }
+    }
     overlay?.frame = stage.bounds
     let right = c.wide ? c.tools.width : 0
     pool.frame = CGRect(
@@ -111,18 +117,18 @@ final class Browser: NSWindowController, NSWindowDelegate {
   func windowDidResignKey(_ notification: Notification) { if ready { input.finish() } }
   func windowWillClose(_ notification: Notification) {
     (NSApp.delegate as? WedgedMacApp)?.willClose(self)
-    shutdown()
-    onClose?(self)
   }
-  func shutdown() {
-    guard !closed else { return }
+  func prepareToClose() {
     closed = true
     (window as? BrowserWindow)?.browser = nil
     if ready {
       input.close()
-      c.pane?.close()
-      pool.close()
+      c.pane?.detach()
+      pool.prepareToClose()
     }
+  }
+  func shutdown() {
+    if ready { pool.close() }
     project?.stop()
     project = nil
     c.owner = nil
@@ -134,13 +140,20 @@ final class Browser: NSWindowController, NSWindowDelegate {
       do {
         try await store.send(command)
         guard let self, !closed else { return }
-        if case .createSpace = command, store.model?.activeTabId == nil {
-          try await store.send(.openTab(
-            url: "about:blank", spaceId: nil, parentTabId: nil, activate: true, pinned: false))
+        if store.model?.activeTabId == nil {
+          try await store.send(
+            .openTab(
+              url: "about:blank", spaceId: nil, parentTabId: nil, activate: true, pinned: false))
         }
         refresh()
         switch command {
-        case .toggleSiteAllowlist, .setAdblockEnabled: try await pool.reloadRules()
+        case .toggleSiteAllowlist, .setAdblockEnabled, .updateSetting:
+          try await store.getSettings()
+          try await pool.reloadRules()
+          if !store.sidebarCollapsible {
+            c.collapsed = false
+            layout()
+          }
         default: break
         }
         completion?()
@@ -152,10 +165,10 @@ final class Browser: NSWindowController, NSWindowDelegate {
   }
 
   func refresh() {
-    guard ready, !closed, let model = store.model else { return }
+    guard ready, !closed, !pool.tracking, let model = store.model else { return }
     if model.activeTabId != c.model?.activeTabId { closeInspector() }
     c.model = model
-    pool.reconcile(model, tracking: c.pager != nil)
+    pool.reconcile(model)
     loadPendingProject()
     if !c.focused && c.pager == nil { c.text = label }
     input.wake()
@@ -172,6 +185,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
   }
 
   func toggleSidebar() {
+    guard store.sidebarCollapsible else { return }
     c.collapsed.toggle()
     c.hover = false
     layout()
@@ -205,6 +219,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
       guard !c.focused else { return }
       dismissDrawer()
       c.drawer = .init()
+      if c.pager == nil && pool.tracking { pool.endTracking() }
       c.focused = true
       c.text = URL.web(c.model?.selected?.url)?.absoluteString ?? ""
       query(c.text)
@@ -220,7 +235,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
       c.text = text
       query(text)
     case .submit(let text):
-      guard let url = URL.address(text) else { return }
+      guard let url = URL.address(text, search: store.searchTemplate) else { return }
       handle(.dismiss)
       if project != nil || pool.current == nil {
         openPage(url)
@@ -272,15 +287,20 @@ final class Browser: NSWindowController, NSWindowDelegate {
       item.state = checked ? .on : .off
       item.representedObject = value
     }
+    add("Settings…", #selector(showSettings))
     add("Block Content", #selector(toggleBlocking), checked: pool.blocker.enabled)
     if let host = pool.current?.web.url?.host {
-      add("Allow \(host)", #selector(toggleHost), checked: pool.blocker.allowlist.contains(host))
+      add(
+        "Allow \(host)", #selector(toggleHost),
+        checked: pool.blocker.allowlist.contains(host.lowercased()))
     }
     add("Import Filter List…", #selector(importRules))
     menu.addItem(.separator())
     add("Load Safari Web Extension…", #selector(loadExtension))
     #if DIRECT_DIST
-      if !profile.isPrivate && !standalone { add("Install CRX or ZIP…", #selector(importExtension)) }
+      if !profile.isPrivate && !standalone {
+        add("Install CRX or ZIP…", #selector(importExtension))
+      }
     #endif
     for (id, name) in pool.extensions.native.sorted(by: { $0.key < $1.key }) {
       add(name, #selector(extensionAction), value: id)
@@ -302,6 +322,19 @@ final class Browser: NSWindowController, NSWindowDelegate {
     }
     menu.popUp(positioning: nil, at: .init(x: c.bar.midX, y: c.bar.maxY), in: stage)
   }
+  @objc func showSettings() { c.settingsVisible = true }
+
+  func perform(_ action: TabAction) {
+    switch action {
+    case .command(let command): send(command)
+    case .close(let id): closeTab(id)
+    case .suspend(let id): pool.suspend(id)
+    case .inspect(let id):
+      dismissDrawer()
+      send(.activateTab(id)) { [weak self] in self?.inspect() }
+    }
+  }
+
   @objc func toggleBlocking() { send(.setAdblockEnabled(!pool.blocker.enabled)) }
   @objc func toggleHost() {
     if let host = pool.current?.web.url?.host { send(.toggleSiteAllowlist(host: host)) }
@@ -323,7 +356,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
   @objc func importRules() {
     guard let window else { return }
     let panel = NSOpenPanel()
-    panel.allowedContentTypes = [.plainText, .json, .init(filenameExtension: "adblock") ?? .text]
+    panel.allowedContentTypes = [.plainText, .init(filenameExtension: "adblock") ?? .text]
     panel.beginSheetModal(for: window) { [weak self] response in
       guard response == .OK, let url = panel.url, let self else { return }
       Task {
@@ -331,13 +364,9 @@ final class Browser: NSWindowController, NSWindowDelegate {
           let granted = url.startAccessingSecurityScopedResource()
           defer { if granted { url.stopAccessingSecurityScopedResource() } }
           let rules = try await Task.detached { try String(contentsOf: url, encoding: .utf8) }.value
-          if url.pathExtension.lowercased() == "json" {
-            try await pool.blocker.replace(revision: UUID().uuidString, batches: [rules])
-          } else {
-            try await store.importCustomFilterList(name: url.lastPathComponent, rawRules: rules)
-            refresh()
-            try await pool.reloadRules()
-          }
+          try await store.importCustomFilterList(name: url.lastPathComponent, rawRules: rules)
+          refresh()
+          try await pool.reloadRules()
           pool.current?.web.reload()
         } catch { report(error) }
       }
@@ -362,25 +391,18 @@ final class Browser: NSWindowController, NSWindowDelegate {
   }
   func closeInspector() {
     guard let inspector = c.pane else { return }
-    inspector.close()
+    inspector.detach()
     c.pane = nil
     layout()
   }
 
   func manifest() async throws -> WebAppManifest {
     guard let web = pool.current?.web, let url = URL.web(web.url?.absoluteString),
-      !profile.isPrivate, project == nil else { throw URLError(.badURL) }
-    let script = """
-      const link = document.querySelector('link[rel~="manifest"]');
-      if (!link) return JSON.stringify({name: document.title});
-      const response = await fetch(link.href, {signal: AbortSignal.timeout(5000)});
-      if (!response.ok) throw Error("Cannot load web app manifest");
-      return await response.text();
-      """
-    let json = try await web.callAsyncJavaScript(script, arguments: [:], contentWorld: .defaultClient)
-    guard let json = json as? String, web === pool.current?.web, web.url == url, !closed
-    else { throw CancellationError() }
-    return try await store.parsePwaManifest(manifestJson: json, pageUrl: url.absoluteString)
+      !profile.isPrivate, project == nil
+    else { throw URLError(.badURL) }
+    let result = try await store.manifest(in: web)
+    guard web === pool.current?.web, web.url == url, !closed else { throw CancellationError() }
+    return result
   }
 
   func register(_ manifest: WebAppManifest) async throws -> PwaAppInfo {

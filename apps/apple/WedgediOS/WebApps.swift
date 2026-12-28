@@ -122,16 +122,7 @@ extension BrowserController {
             let root = pool.profile.database?.deletingLastPathComponent(), project == nil
         else { throw URLError(.badURL) }
         let token = surface.token
-        let script = """
-            const link = document.querySelector('link[rel~="manifest"]');
-            if (!link) return JSON.stringify({name: document.title});
-            const response = await fetch(link.href, {signal: AbortSignal.timeout(5000)});
-            if (!response.ok) throw Error("Cannot load web app manifest");
-            return await response.text();
-            """
-        let value = try await surface.web.callAsyncJavaScript(script, arguments: [:], contentWorld: .defaultClient)
-        guard let json = value as? String else { throw CocoaError(.fileReadCorruptFile) }
-        let manifest = try await store.parsePwaManifest(manifestJson: json, pageUrl: page.absoluteString)
+        let manifest = try await store.manifest(in: surface.web)
         guard active === surface, token == surface.token, surface.web.url == page, !isBackground
         else { throw CancellationError() }
         return try await store.preparePwaInstallForPlatform(

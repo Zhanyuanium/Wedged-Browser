@@ -13,7 +13,8 @@
             XCTAssertTrue(field.waitForExistence(timeout: 8))
             field.tap()
             field.typeText("http://127.0.0.1:\(port.rawValue)/\(name)\n")
-            XCTAssertTrue(app.webViews.staticTexts["Page \(name)"].firstMatch.waitForExistence(timeout: 15))
+            let loaded = app.webViews.staticTexts["Page \(name)"].firstMatch.waitForExistence(timeout: 15)
+            XCTAssertTrue(loaded, app.alerts.firstMatch.debugDescription)
         }
 
         private func swipe(_ sign: CGFloat) {
@@ -32,6 +33,7 @@
             for _ in 0..<100 where (server.port?.rawValue ?? 0) == 0 { try await Task.sleep(for: .milliseconds(20)) }
             let port = try XCTUnwrap(server.port)
             XCTAssertGreaterThan(port.rawValue, 0)
+            app.launchEnvironment["WEDGED_DB_PATH"] = ":memory:"
             app.launch()
             open("one", port: port)
             app.buttons["New tab"].tap()
@@ -39,8 +41,8 @@
             defer { XCUIDevice.shared.orientation = .portrait }
             if app.frame.width >= 740 {
                 app.buttons["Close"].firstMatch.tap()
-                XCTAssertTrue(app.buttons["Show sidebar"].waitForExistence(timeout: 4))
-                app.buttons["Show sidebar"].tap()
+                XCTAssertTrue(app.buttons["Tabs"].waitForExistence(timeout: 4))
+                app.buttons["Tabs"].tap()
                 app.buttons["Menu"].tap()
                 app.buttons["Inspect Page"].tap()
                 XCTAssertTrue(app.buttons["Sources"].waitForExistence(timeout: 5))
@@ -71,7 +73,7 @@
             let listener = try NWListener(using: parameters)
             listener.newConnectionHandler = { connection in
                 connection.start(queue: .global())
-                connection.receive(minimumIncompleteLength: 9, maximumLength: 4096) { bytes, _, _, _ in
+                connection.receive(minimumIncompleteLength: 16, maximumLength: 4096) { bytes, _, _, _ in
                     let request = String(decoding: bytes ?? Data(), as: UTF8.self)
                     let path: String
                     if request.hasPrefix("GET /one ") { path = "one" }
@@ -90,7 +92,10 @@
                         "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(html.utf8.count)\r\nConnection: close\r\n\r\n"
                     connection.send(
                         content: Data((header + html).utf8),
-                        completion: .contentProcessed { _ in connection.cancel() })
+                        completion: .contentProcessed { error in
+                            if let error { print("Fixture response failed", error) }
+                            connection.cancel()
+                        })
                 }
             }
             listener.start(queue: .global())

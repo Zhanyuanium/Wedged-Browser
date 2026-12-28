@@ -1,4 +1,4 @@
-#if DEBUG && targetEnvironment(simulator)
+#if WEDGED_SMOKE && targetEnvironment(simulator)
     import Network
     import WebKit
     import WedgedCoreBridge
