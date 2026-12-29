@@ -713,6 +713,11 @@ public sealed partial class MainPage : Page
 
     private static string NormalizeInputToUrl(string input)
     {
+        if (LocalFileUri.TryNormalize(input, out var fileUri))
+        {
+            return fileUri;
+        }
+
         var trimmed = input.Trim();
         if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
             trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
@@ -1150,7 +1155,9 @@ public sealed partial class MainPage : Page
 
         var vm = _currentViewModel;
         var activeTab = FindActiveTab(vm);
-        var host = activeTab is not null && Uri.TryCreate(activeTab.Url, UriKind.Absolute, out var uri)
+        var host = activeTab is not null &&
+                   Uri.TryCreate(activeTab.Url, UriKind.Absolute, out var uri) &&
+                   !uri.IsFile
             ? uri.Host
             : string.Empty;
 

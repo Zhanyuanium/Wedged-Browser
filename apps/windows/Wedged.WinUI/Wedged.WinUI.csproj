@@ -21,7 +21,7 @@
 
     <!-- Distribution track: DIRECT_DIST (default) or STORE_COMPLIANT -->
     <WedgedDistributionTrack Condition="'$(WedgedDistributionTrack)' == ''">DIRECT_DIST</WedgedDistributionTrack>
-    <DefineConstants>$(DefineConstants);$(WedgedDistributionTrack)</DefineConstants>
+    <DefineConstants>$(DefineConstants);$(WedgedDistributionTrack);DISABLE_XAML_GENERATED_MAIN</DefineConstants>
   </PropertyGroup>
 
   <PropertyGroup Condition="'$(Configuration)' == 'Release'">

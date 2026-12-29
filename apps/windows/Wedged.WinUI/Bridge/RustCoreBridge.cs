@@ -8,8 +8,23 @@ namespace Wedged.WinUI.Bridge;
 
 public sealed class RustCoreBridge : IWedgedCoreService
 {
+    private sealed record LocalFileTabOverlay(
+        string Url,
+        string Title,
+        string? FaviconUrl,
+        bool IsLoading,
+        bool CanGoBack,
+        bool CanGoForward,
+        bool IsAudible,
+        string PlaceholderEngineUrl
+    );
+
     private static WedgedJsonContext Json => WedgedJsonContext.Default;
     private readonly WedgedEngine _engine;
+    private readonly object _localGate = new();
+    private readonly Dictionary<string, LocalFileTabOverlay> _localFileTabs = new();
+    private readonly Dictionary<string, NavigationHistorySnapshot> _localFileSnapshots = new();
+    private readonly List<NavigationHistoryEntry> _localFileHistory = [];
 
     public RustCoreBridge(string? dbPath = null, string? deviceNodeId = null)
     {
@@ -42,9 +57,81 @@ public sealed class RustCoreBridge : IWedgedCoreService
     private static T Read<T>(byte[] bytes, JsonTypeInfo<T> type) where T : class =>
         JsonSerializer.Deserialize(bytes, type) ?? throw new JsonException("Missing Rust response.");
 
+    private BrowserViewModel ApplyLocalOverlays(BrowserViewModel state)
+    {
+        lock (_localGate)
+        {
+            if (_localFileTabs.Count == 0)
+            {
+                return state;
+            }
+
+            var spaces = new List<SpaceSnapshot>(state.Spaces.Count);
+            var anyChanged = false;
+            foreach (var space in state.Spaces)
+            {
+                var pinnedChanged = false;
+                var pinned = new List<TabNodeSnapshot>(space.PinnedTabs.Count);
+                foreach (var tab in space.PinnedTabs)
+                {
+                    if (_localFileTabs.TryGetValue(tab.Id, out var overlay))
+                    {
+                        pinned.Add(ApplyTabOverlay(tab, overlay));
+                        pinnedChanged = true;
+                    }
+                    else
+                    {
+                        pinned.Add(tab);
+                    }
+                }
+
+                var treeChanged = false;
+                var tree = new List<TabNodeSnapshot>(space.TreeTabs.Count);
+                foreach (var tab in space.TreeTabs)
+                {
+                    if (_localFileTabs.TryGetValue(tab.Id, out var overlay))
+                    {
+                        tree.Add(ApplyTabOverlay(tab, overlay));
+                        treeChanged = true;
+                    }
+                    else
+                    {
+                        tree.Add(tab);
+                    }
+                }
+
+                if (pinnedChanged || treeChanged)
+                {
+                    spaces.Add(space with { PinnedTabs = pinned, TreeTabs = tree });
+                    anyChanged = true;
+                }
+                else
+                {
+                    spaces.Add(space);
+                }
+            }
+
+            return anyChanged ? state with { Spaces = spaces } : state;
+        }
+    }
+
+    private static TabNodeSnapshot ApplyTabOverlay(TabNodeSnapshot tab, LocalFileTabOverlay overlay) =>
+        tab with
+        {
+            Url = overlay.Url,
+            Title = overlay.Title,
+            FaviconUrl = overlay.FaviconUrl ?? tab.FaviconUrl,
+            IsLoading = overlay.IsLoading,
+            CanGoBack = overlay.CanGoBack,
+            CanGoForward = overlay.CanGoForward,
+            IsAudible = overlay.IsAudible,
+            IsLocalProject = false,
+            LocalOrigin = null,
+        };
+
     private BrowserViewModel Publish(byte[] bytes)
     {
-        var state = Read(bytes, Json.BrowserViewModel);
+        var state = ApplyLocalOverlays(Read(bytes, Json.BrowserViewModel));
         StateChanged?.Invoke(state);
         return state;
     }
@@ -57,40 +144,168 @@ public sealed class RustCoreBridge : IWedgedCoreService
         return record;
     }
 
-    public BrowserViewModel GetViewModel() => Read(_engine.GetViewModel(), Json.BrowserViewModel);
+    public BrowserViewModel GetViewModel() => ApplyLocalOverlays(Read(_engine.GetViewModel(), Json.BrowserViewModel));
 
     public BrowserViewModel CreateSpace(string name, string iconGlyph = "\uE774", string accentHex = "#4CC2FF") =>
         Publish(_engine.CreateSpace(name, iconGlyph, accentHex));
 
     public BrowserViewModel SwitchSpace(string spaceId) => Publish(_engine.SwitchSpace(spaceId));
-    public BrowserViewModel DeleteSpace(string spaceId) => Publish(_engine.DeleteSpace(spaceId));
+
+    public BrowserViewModel DeleteSpace(string spaceId)
+    {
+        var state = Read(_engine.DeleteSpace(spaceId), Json.BrowserViewModel);
+        PruneClosedTabOverlays(state);
+        var projected = ApplyLocalOverlays(state);
+        StateChanged?.Invoke(projected);
+        return projected;
+    }
 
     public TabNodeSnapshot OpenTab(string url, string? spaceId = null, string? parentTabId = null,
-        bool activate = true, bool pinned = false) =>
-        PublishRecord(_engine.OpenTab(url, spaceId, parentTabId, activate, pinned), Json.TabNodeSnapshot);
+        bool activate = true, bool pinned = false)
+    {
+        var isLocalFile = LocalFileUri.TryNormalize(url, out var fileUri);
+        var targetUrl = isLocalFile ? fileUri : url;
+        var record = Read(_engine.OpenTab(targetUrl, spaceId, parentTabId, activate, pinned), Json.TabNodeSnapshot);
+        if (isLocalFile && !LocalFileUri.IsFileUri(record.Url))
+        {
+            var initialTitle = LocalFileUri.GetDisplayTitle(fileUri);
+            var overlay = new LocalFileTabOverlay(
+                fileUri,
+                initialTitle,
+                record.FaviconUrl,
+                record.IsLoading,
+                record.CanGoBack,
+                record.CanGoForward,
+                record.IsAudible,
+                record.Url);
+            lock (_localGate)
+            {
+                _localFileTabs[record.Id] = overlay;
+            }
+            record = ApplyTabOverlay(record, overlay);
+        }
+
+        StateChanged?.Invoke(GetViewModel());
+        return record;
+    }
 
     public BrowserViewModel ActivateTab(string tabId) => Publish(_engine.ActivateTab(tabId));
-    public BrowserViewModel CloseTab(string tabId) => Publish(_engine.CloseTab(tabId));
+
+    public BrowserViewModel CloseTab(string tabId)
+    {
+        lock (_localGate)
+        {
+            _localFileTabs.Remove(tabId);
+            _localFileSnapshots.Remove(tabId);
+        }
+        return Publish(_engine.CloseTab(tabId));
+    }
+
     public BrowserViewModel TogglePinTab(string tabId) => Publish(_engine.TogglePinTab(tabId));
 
     public BrowserViewModel MoveTab(string tabId, string targetSpaceId, string? newParentTabId, int targetIndex) =>
         Publish(_engine.MoveTab(tabId, targetSpaceId, newParentTabId, targetIndex));
 
     public BrowserViewModel UpdateTabNavigation(string tabId, string url, string title, string? faviconUrl,
-        bool isLoading, bool canGoBack, bool canGoForward, bool isAudible = false) =>
-        Publish(_engine.UpdateTabNavigation(tabId, url, title, faviconUrl, isLoading, canGoBack, canGoForward, isAudible));
+        bool isLoading, bool canGoBack, bool canGoForward, bool isAudible = false)
+    {
+        if (LocalFileUri.TryNormalize(url, out var fileUri))
+        {
+            var resolvedTitle = string.IsNullOrWhiteSpace(title)
+                ? LocalFileUri.GetDisplayTitle(fileUri)
+                : title;
+            try
+            {
+                var bytes = _engine.UpdateTabNavigation(
+                    tabId, fileUri, resolvedTitle, faviconUrl, isLoading, canGoBack, canGoForward, isAudible);
+                lock (_localGate)
+                {
+                    _localFileTabs.Remove(tabId);
+                }
+                return Publish(bytes);
+            }
+            catch (WedgedFfiException.Core)
+            {
+                lock (_localGate)
+                {
+                    var previous = _localFileTabs.GetValueOrDefault(tabId);
+                    var recordVisit = !isLoading &&
+                        (previous is null || previous.Url != fileUri || previous.IsLoading || previous.Title == previous.Url);
+                    _localFileTabs[tabId] = new LocalFileTabOverlay(
+                        fileUri,
+                        resolvedTitle,
+                        faviconUrl ?? previous?.FaviconUrl,
+                        isLoading,
+                        canGoBack,
+                        canGoForward,
+                        isAudible,
+                        previous?.PlaceholderEngineUrl ?? string.Empty);
+                    if (recordVisit)
+                    {
+                        _localFileHistory.RemoveAll(h => string.Equals(h.Url, fileUri, StringComparison.Ordinal));
+                        _localFileHistory.Insert(0, new NavigationHistoryEntry(fileUri, resolvedTitle));
+                    }
+                }
+
+                var projected = GetViewModel();
+                StateChanged?.Invoke(projected);
+                return projected;
+            }
+        }
+
+        lock (_localGate)
+        {
+            _localFileTabs.Remove(tabId);
+        }
+        return Publish(_engine.UpdateTabNavigation(tabId, url, title, faviconUrl, isLoading, canGoBack, canGoForward, isAudible));
+    }
 
     public BrowserViewModel SetTabMemoryTier(string tabId, TabMemoryTier tier) =>
         Publish(_engine.SetTabMemoryTier(tabId, (int)tier));
 
     public void SaveTabHistorySnapshot(string tabId, NavigationHistorySnapshot snapshot)
     {
-        _engine.SaveTabHistorySnapshot(tabId, JsonSerializer.SerializeToUtf8Bytes(snapshot, Json.NavigationHistorySnapshot));
+        var hasFileEntries = snapshot.Entries.Any(e => LocalFileUri.IsFileUri(e.Url));
+        if (!hasFileEntries)
+        {
+            lock (_localGate)
+            {
+                _localFileSnapshots.Remove(tabId);
+            }
+            _engine.SaveTabHistorySnapshot(tabId, JsonSerializer.SerializeToUtf8Bytes(snapshot, Json.NavigationHistorySnapshot));
+            StateChanged?.Invoke(GetViewModel());
+            return;
+        }
+
+        try
+        {
+            _engine.SaveTabHistorySnapshot(tabId, JsonSerializer.SerializeToUtf8Bytes(snapshot, Json.NavigationHistorySnapshot));
+            lock (_localGate)
+            {
+                _localFileSnapshots.Remove(tabId);
+            }
+        }
+        catch (WedgedFfiException.Core)
+        {
+            lock (_localGate)
+            {
+                _localFileSnapshots[tabId] = snapshot;
+            }
+        }
         StateChanged?.Invoke(GetViewModel());
     }
 
-    public NavigationHistorySnapshot? GetTabHistorySnapshot(string tabId) =>
-        JsonSerializer.Deserialize(_engine.GetTabHistorySnapshot(tabId), Json.NavigationHistorySnapshot);
+    public NavigationHistorySnapshot? GetTabHistorySnapshot(string tabId)
+    {
+        lock (_localGate)
+        {
+            if (_localFileSnapshots.TryGetValue(tabId, out var localSnapshot))
+            {
+                return localSnapshot;
+            }
+        }
+        return JsonSerializer.Deserialize(_engine.GetTabHistorySnapshot(tabId), Json.NavigationHistorySnapshot);
+    }
 
     public IReadOnlyList<(string TabId, TabMemoryTier TargetTier)> EvaluateMemoryPolicyTick(long nowUnixMs)
     {
@@ -116,8 +331,101 @@ public sealed class RustCoreBridge : IWedgedCoreService
         }
     }
 
-    public IReadOnlyList<OmniBarSuggestion> QueryOmniBar(string query, int limit = 10) =>
-        Read(_engine.QueryOmniBar(query, limit), Json.IReadOnlyListOmniBarSuggestion);
+    public IReadOnlyList<OmniBarSuggestion> QueryOmniBar(string query, int limit = 10)
+    {
+        var engineResults = Read(_engine.QueryOmniBar(query, limit), Json.IReadOnlyListOmniBarSuggestion);
+        var trimmed = query.Trim();
+        if (string.IsNullOrEmpty(trimmed) || limit <= 0)
+        {
+            return engineResults;
+        }
+
+        var hasLocalNav = LocalFileUri.TryNormalize(trimmed, out var fileUri);
+        List<OmniBarSuggestion>? localMatches = null;
+        HashSet<string>? overriddenTabIds = null;
+
+        lock (_localGate)
+        {
+            if (!hasLocalNav && _localFileTabs.Count == 0 && _localFileHistory.Count == 0)
+            {
+                return engineResults;
+            }
+
+            localMatches = new List<OmniBarSuggestion>();
+            if (hasLocalNav && !engineResults.Any(r => r.Kind == OmniBarSuggestionKind.NavigateUrl &&
+                string.Equals(r.UrlOrAction, fileUri, StringComparison.OrdinalIgnoreCase)))
+            {
+                localMatches.Add(new OmniBarSuggestion(
+                    "nav",
+                    OmniBarSuggestionKind.NavigateUrl,
+                    fileUri,
+                    LocalFileUri.GetDisplayTitle(fileUri),
+                    fileUri,
+                    100));
+            }
+
+            if (_localFileTabs.Count > 0)
+            {
+                overriddenTabIds = new HashSet<string>(_localFileTabs.Keys, StringComparer.Ordinal);
+                foreach (var (tabId, overlay) in _localFileTabs)
+                {
+                    if (overlay.Title.Contains(trimmed, StringComparison.OrdinalIgnoreCase) ||
+                        overlay.Url.Contains(trimmed, StringComparison.OrdinalIgnoreCase))
+                    {
+                        var boost = string.Equals(overlay.Title, trimmed, StringComparison.OrdinalIgnoreCase) ? 4
+                            : overlay.Title.StartsWith(trimmed, StringComparison.OrdinalIgnoreCase) ? 2 : 0;
+                        localMatches.Add(new OmniBarSuggestion(
+                            $"tabs_fts:{tabId}",
+                            OmniBarSuggestionKind.OpenTab,
+                            overlay.Title,
+                            overlay.Url,
+                            overlay.Url,
+                            90 + boost,
+                            tabId));
+                    }
+                }
+            }
+
+            for (var i = 0; i < _localFileHistory.Count; i++)
+            {
+                var entry = _localFileHistory[i];
+                if (entry.Title.Contains(trimmed, StringComparison.OrdinalIgnoreCase) ||
+                    entry.Url.Contains(trimmed, StringComparison.OrdinalIgnoreCase))
+                {
+                    var boost = string.Equals(entry.Title, trimmed, StringComparison.OrdinalIgnoreCase) ? 4
+                        : entry.Title.StartsWith(trimmed, StringComparison.OrdinalIgnoreCase) ? 2 : 0;
+                    localMatches.Add(new OmniBarSuggestion(
+                        $"local_history:{i}",
+                        OmniBarSuggestionKind.History,
+                        entry.Title,
+                        entry.Url,
+                        entry.Url,
+                        70 + boost));
+                }
+            }
+        }
+
+        if (localMatches.Count == 0 && overriddenTabIds is null)
+        {
+            return engineResults;
+        }
+
+        foreach (var item in engineResults)
+        {
+            if (item.Kind == OmniBarSuggestionKind.OpenTab &&
+                item.TabId is not null &&
+                overriddenTabIds?.Contains(item.TabId) == true)
+            {
+                continue;
+            }
+            localMatches.Add(item);
+        }
+
+        return localMatches
+            .OrderByDescending(r => r.Score)
+            .Take(limit)
+            .ToList();
+    }
 
     public IReadOnlyList<SettingDescriptor> GetSettings() =>
         Read(_engine.GetSettings(), Json.IReadOnlyListSettingDescriptor);
@@ -160,4 +468,28 @@ public sealed class RustCoreBridge : IWedgedCoreService
     public IReadOnlyList<PwaAppInfo> ListPwaApps() => Read(_engine.ListPwaApps(), Json.IReadOnlyListPwaAppInfo);
     public string GetSyncStatusJson() => _engine.GetSyncStatusJson();
     public void Dispose() => _engine.Dispose();
+
+    private void PruneClosedTabOverlays(BrowserViewModel state)
+    {
+        lock (_localGate)
+        {
+            if (_localFileTabs.Count == 0 && _localFileSnapshots.Count == 0)
+            {
+                return;
+            }
+
+            var liveIds = state.Spaces
+                .SelectMany(s => s.PinnedTabs.Concat(s.TreeTabs))
+                .Select(t => t.Id)
+                .ToHashSet(StringComparer.Ordinal);
+            foreach (var key in _localFileTabs.Keys.Where(k => !liveIds.Contains(k)).ToList())
+            {
+                _localFileTabs.Remove(key);
+            }
+            foreach (var key in _localFileSnapshots.Keys.Where(k => !liveIds.Contains(k)).ToList())
+            {
+                _localFileSnapshots.Remove(key);
+            }
+        }
+    }
 }

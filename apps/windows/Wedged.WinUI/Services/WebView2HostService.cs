@@ -257,7 +257,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
                     catch (Exception ex) { Debug.WriteLine(ex); }
                     if (snapshot != null && (uint)snapshot.CurrentIndex < snapshot.Entries.Count &&
                         Uri.TryCreate(snapshot.Entries[snapshot.CurrentIndex].Url, UriKind.Absolute, out var saved) &&
-                        saved.Scheme is "https" or "http")
+                        saved.Scheme is "https" or "http" or "file")
                     {
                         if (string.IsNullOrWhiteSpace(url) || url == "about:blank") url = saved.AbsoluteUri;
                         if (url == saved.AbsoluteUri) tab.Restore = snapshot;
@@ -343,14 +343,10 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         if (controller.Bounds != bounds) controller.Bounds = bounds;
     }
 
-    private void Navigate(Tab tab, string url)
+    private static void Navigate(Tab tab, string url)
     {
-        if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.IsFile)
-        {
-            Suggest(tab, uri);
-            return;
-        }
-        tab.Page.Navigate(url);
+        var target = LocalFileUri.TryNormalize(url, out var fileUri) ? fileUri : url;
+        tab.Page.Navigate(target);
     }
 
     public Task NavigateActiveAsync(string url)
@@ -438,7 +434,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
 
     private async Task SaveAsync(Tab tab)
     {
-        if (tab.Loading || !IsWebPage(tab.Page.Source)) return;
+        if (tab.Loading || !IsNavigablePage(tab.Page.Source)) return;
         using var result = JsonDocument.Parse(await tab.Page.CallDevToolsProtocolMethodAsync("Page.getNavigationHistory", "{}"));
         if (tab.Closed) return;
         var history = result.RootElement;
