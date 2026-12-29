@@ -305,7 +305,11 @@ fn installs_crx_local_origin_and_pwa_with_persistent_shortcut() {
     };
     #[cfg(not(feature = "direct-dist"))]
     {
-        assert!(engine.set_extension_enabled("missing-ext".into(), false).is_err());
+        assert!(
+            engine
+                .set_extension_enabled("missing-ext".into(), false)
+                .is_err()
+        );
         assert!(engine.remove_extension("missing-ext".into()).is_err());
     }
     let project: LocalProjectInfo = decode(
@@ -678,4 +682,164 @@ fn concurrent_callers_share_one_profile() {
     let vm: BrowserViewModel = decode(engine.get_view_model().unwrap());
     assert_eq!(vm.adblock.total_blocked_count, 8);
     assert_eq!(vm.device_node_id, node);
+}
+
+#[test]
+fn direct_file_uris_roundtrip_across_omnibar_navigation_and_sqlite_restart() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = path(&dir.path().join("local_files.db"));
+    let engine = WedgedEngine::open(db.clone(), None).unwrap();
+
+    let win_url = "file:///C:/Users/doubao/Desktop/demo.html";
+    let mac_url = "file:///Users/doubao/Documents/report.html";
+    let android_url = "file:///storage/emulated/0/Download/preview.html";
+    let unc_url = "file://nas-server/public/index.html";
+
+    for uri in [win_url, mac_url, android_url, unc_url] {
+        let suggestions: Vec<OmniBarSuggestion> =
+            decode(engine.query_omni_bar(uri.into(), 5).unwrap());
+        assert_eq!(suggestions[0].kind, OmniBarSuggestionKind::NavigateUrl);
+        assert_eq!(suggestions[0].url_or_action, uri);
+    }
+
+    let win_tab: TabNodeSnapshot = decode(
+        engine
+            .open_tab(win_url.into(), None, None, true, false)
+            .unwrap(),
+    );
+    assert_eq!(win_tab.url, win_url);
+    assert!(!win_tab.is_local_project);
+    assert_eq!(win_tab.local_origin, None);
+
+    let mac_tab: TabNodeSnapshot = decode(
+        engine
+            .open_tab(mac_url.into(), None, None, true, false)
+            .unwrap(),
+    );
+    assert_eq!(mac_tab.url, mac_url);
+
+    let _unc_tab: TabNodeSnapshot = decode(
+        engine
+            .open_tab(unc_url.into(), None, None, false, false)
+            .unwrap(),
+    );
+
+    engine
+        .update_tab_navigation(
+            win_tab.id.clone(),
+            android_url.into(),
+            "Android Local File".into(),
+            None,
+            false,
+            true,
+            false,
+            false,
+        )
+        .unwrap();
+
+    // Empty string and about:blank must never overwrite a valid file:// tab URL.
+    for blank in ["", "about:blank"] {
+        let vm: BrowserViewModel = decode(
+            engine
+                .update_tab_navigation(
+                    win_tab.id.clone(),
+                    blank.into(),
+                    blank.into(),
+                    None,
+                    false,
+                    true,
+                    false,
+                    false,
+                )
+                .unwrap(),
+        );
+        let persisted = vm.spaces[0]
+            .tree_tabs
+            .iter()
+            .find(|t| t.id == win_tab.id)
+            .unwrap();
+        assert_eq!(persisted.url, android_url);
+        assert_eq!(persisted.title, "Android Local File");
+    }
+
+    for dangerous in [
+        "javascript:alert(1)",
+        "data:text/html,<script>alert(1)</script>",
+    ] {
+        assert!(
+            engine
+                .update_tab_navigation(
+                    win_tab.id.clone(),
+                    dangerous.into(),
+                    "Spoof".into(),
+                    None,
+                    false,
+                    false,
+                    false,
+                    false,
+                )
+                .is_err()
+        );
+    }
+
+    let snapshot = json!({
+        "currentIndex": 1,
+        "entries": [
+            {"url": win_url, "title": "Win Demo"},
+            {"url": android_url, "title": "Android Local File"}
+        ],
+        "scrollX": 0.0,
+        "scrollY": 128.5
+    });
+    engine
+        .save_tab_history_snapshot(win_tab.id.clone(), snapshot.to_string().into_bytes())
+        .unwrap();
+
+    let cosmetic: CosmeticFilterResult =
+        decode(engine.get_cosmetic_filters(win_url.into()).unwrap());
+    assert!(cosmetic.hide_selectors.is_empty());
+    assert!(cosmetic.injected_script.is_empty());
+
+    let local_subresource: AdblockCheckResult = decode(
+        engine
+            .check_adblock_url(
+                "file:///C:/Users/doubao/Desktop/doubleclick.js".into(),
+                win_url.into(),
+                "script".into(),
+            )
+            .unwrap(),
+    );
+    assert!(!local_subresource.blocked);
+    assert!(blocked(&engine, win_url));
+
+    assert!(engine.close_with_timeout_ms(500));
+
+    let reopened = WedgedEngine::open(db, None).unwrap();
+    let vm: BrowserViewModel = decode(reopened.get_view_model().unwrap());
+    let urls: Vec<_> = vm.spaces[0]
+        .tree_tabs
+        .iter()
+        .map(|t| t.url.as_str())
+        .collect();
+    assert_eq!(urls, [android_url, mac_url, unc_url]);
+
+    let restored_snapshot: NavigationHistorySnapshot = decode(
+        reopened
+            .get_tab_history_snapshot(win_tab.id.clone())
+            .unwrap(),
+    );
+    assert_eq!(json!(restored_snapshot), snapshot);
+
+    let hits: Vec<OmniBarSuggestion> =
+        decode(reopened.query_omni_bar("Android Local".into(), 10).unwrap());
+    assert!(hits.iter().any(|s| {
+        s.kind == OmniBarSuggestionKind::OpenTab
+            && s.tab_id.as_deref() == Some(win_tab.id.as_str())
+            && s.url_or_action == android_url
+    }));
+    assert!(
+        hits.iter().any(|s| {
+            s.kind == OmniBarSuggestionKind::History && s.url_or_action == android_url
+        })
+    );
 }

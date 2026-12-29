@@ -608,3 +608,243 @@ fn metadata_updates_keep_stable_ids() -> Result<()> {
     assert_eq!(ops[2].op_kind, OpKind::Delete);
     Ok(())
 }
+
+#[test]
+fn local_file_uris_navigate_persist_sync_and_reject_unsafe_schemes() -> Result<()> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join(format!("{}.db", new_id()));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let core = CoreRuntime::open(&path)?;
+
+    let valid_files = [
+        (
+            "file:///C:/Users/doubao/Desktop/index.html",
+            "file:///C:/Users/doubao/Desktop/index.html",
+        ),
+        (
+            "file://C:/Users/doubao/app.html?mode=dev#root",
+            "file:///C:/Users/doubao/app.html?mode=dev#root",
+        ),
+        (
+            "file:///Users/doubao/Documents/spec.html",
+            "file:///Users/doubao/Documents/spec.html",
+        ),
+        (
+            "file:///storage/emulated/0/Download/offline.html",
+            "file:///storage/emulated/0/Download/offline.html",
+        ),
+        (
+            "file://localhost/Users/doubao/notes.html",
+            "file:///Users/doubao/notes.html",
+        ),
+        (
+            "file://fileserver/share/team/handbook.html",
+            "file://fileserver/share/team/handbook.html",
+        ),
+    ];
+
+    for (raw, canonical) in valid_files {
+        let suggestions = core.query_omni_bar(raw, 5)?;
+        assert_eq!(
+            suggestions[0].kind,
+            OmniBarSuggestionKind::NavigateUrl,
+            "{raw}"
+        );
+        assert_eq!(suggestions[0].url_or_action, canonical, "{raw}");
+        let tab = core.open_tab(raw, None, None, true, false)?;
+        assert_eq!(tab.url, canonical);
+        assert!(!tab.is_local_project);
+        assert_eq!(tab.local_origin, None);
+    }
+
+    for malformed in [
+        "file:",
+        "file://",
+        "file:///",
+        "file://server",
+        "file://server/",
+        "file:///C:/bad%00.html",
+        "javascript:alert(1)",
+        "data:text/html,<script>alert(1)</script>",
+    ] {
+        let suggestions = core.query_omni_bar(malformed, 5)?;
+        assert!(
+            suggestions
+                .iter()
+                .all(|s| s.kind != OmniBarSuggestionKind::NavigateUrl),
+            "unexpected NavigateUrl for {malformed}"
+        );
+    }
+
+    let win_tab = core.open_tab(
+        "file:///C:/Users/doubao/index.html",
+        None,
+        None,
+        true,
+        false,
+    )?;
+    core.update_tab_navigation(
+        &win_tab.id,
+        Navigation {
+            url: "file:///Users/doubao/Sites/dashboard.html".into(),
+            title: "Local Dashboard".into(),
+            can_go_back: true,
+            ..Default::default()
+        },
+    )?;
+
+    // Blank or about:blank transient callbacks must never overwrite a valid tab URL/title.
+    for blank in ["", "   ", "about:blank", "ABOUT:BLANK"] {
+        let vm = core.update_tab_navigation(
+            &win_tab.id,
+            Navigation {
+                url: blank.into(),
+                title: blank.into(),
+                is_loading: true,
+                ..Default::default()
+            },
+        )?;
+        let current = vm.spaces[0]
+            .tree_tabs
+            .iter()
+            .find(|t| t.id == win_tab.id)
+            .unwrap();
+        assert_eq!(current.url, "file:///Users/doubao/Sites/dashboard.html");
+        assert_eq!(current.title, "Local Dashboard");
+        assert!(current.is_loading);
+    }
+
+    // Incomplete blank history snapshots must not overwrite a valid tab's recovery state.
+    assert!(
+        core.save_tab_history_snapshot(
+            &win_tab.id,
+            NavigationHistorySnapshot {
+                current_index: 0,
+                entries: vec![NavigationHistoryEntry {
+                    url: "about:blank".into(),
+                    title: String::new(),
+                }],
+                scroll_x: 0.0,
+                scroll_y: 0.0,
+            },
+        )
+        .is_err()
+    );
+
+    let snapshot = NavigationHistorySnapshot {
+        current_index: 2,
+        entries: vec![
+            NavigationHistoryEntry {
+                url: "about:blank".into(),
+                title: String::new(),
+            },
+            NavigationHistoryEntry {
+                url: "file:///C:/Users/doubao/index.html".into(),
+                title: "Windows Entry".into(),
+            },
+            NavigationHistoryEntry {
+                url: "file:///Users/doubao/Sites/dashboard.html".into(),
+                title: "Local Dashboard".into(),
+            },
+        ],
+        scroll_x: 12.5,
+        scroll_y: 240.0,
+    };
+    core.save_tab_history_snapshot(&win_tab.id, snapshot.clone())?;
+    core.add_bookmark("UNC Manual", "file://fileserver/share/manual.html")?;
+
+    // Dangerous schemes must be rejected across navigation, bookmarks, snapshots, and remote sync.
+    for dangerous in [
+        "javascript:alert(1)",
+        "JAVASCRIPT://%0aalert(1)",
+        "data:text/html,<script>alert(1)</script>",
+        "vbscript:msgbox(1)",
+    ] {
+        assert!(
+            core.update_tab_navigation(
+                &win_tab.id,
+                Navigation {
+                    url: dangerous.into(),
+                    title: "Spoof".into(),
+                    ..Default::default()
+                },
+            )
+            .is_err(),
+            "{dangerous}"
+        );
+        assert!(core.add_bookmark("Bad", dangerous).is_err(), "{dangerous}");
+        assert!(
+            core.save_tab_history_snapshot(
+                &win_tab.id,
+                NavigationHistorySnapshot {
+                    current_index: 0,
+                    entries: vec![NavigationHistoryEntry {
+                        url: dangerous.into(),
+                        title: "Bad".into(),
+                    }],
+                    scroll_x: 0.0,
+                    scroll_y: 0.0,
+                },
+            )
+            .is_err(),
+            "{dangerous}"
+        );
+    }
+
+    let before_restart = core.get_view_model()?;
+    let ops = core.pending_ops(500)?;
+    let replica = CoreRuntime::in_memory()?;
+    let template_tab_op = ops
+        .iter()
+        .find(|op| op.entity_type == EntityType::Tab && op.entity_id == win_tab.id)
+        .unwrap()
+        .clone();
+    for dangerous in [
+        "javascript:alert(1)",
+        "data:text/html,<script>alert(1)</script>",
+    ] {
+        let mut forged = template_tab_op.clone();
+        forged.op_id = new_id();
+        let Some(Entity::Tab(ref mut tab)) = forged.payload else {
+            panic!()
+        };
+        tab.url = dangerous.into();
+        assert!(replica.apply_remote_op(forged).is_err());
+    }
+    for op in ops {
+        replica.apply_remote_op(op)?;
+    }
+    assert!(replica.get_view_model()?.spaces.iter().any(|s| {
+        s.tree_tabs
+            .iter()
+            .any(|t| t.url == "file:///Users/doubao/Sites/dashboard.html")
+    }));
+
+    drop(core);
+    let restored = CoreRuntime::open(&path)?;
+    assert_eq!(restored.get_view_model()?, before_restart);
+    assert_eq!(
+        restored.get_tab_history_snapshot(&win_tab.id)?,
+        Some(snapshot)
+    );
+    let hits = restored.query_omni_bar("Dashboard", 10)?;
+    assert!(hits.iter().any(|s| {
+        s.kind == OmniBarSuggestionKind::OpenTab
+            && s.url_or_action == "file:///Users/doubao/Sites/dashboard.html"
+    }));
+    assert!(hits.iter().any(|s| {
+        s.kind == OmniBarSuggestionKind::History
+            && s.url_or_action == "file:///Users/doubao/Sites/dashboard.html"
+    }));
+    assert!(
+        restored
+            .query_omni_bar("UNC Manual", 10)?
+            .iter()
+            .any(|s| s.kind == OmniBarSuggestionKind::Bookmark
+                && s.url_or_action == "file://fileserver/share/manual.html")
+    );
+    drop(restored);
+    std::fs::remove_file(path).unwrap();
+    Ok(())
+}

@@ -95,6 +95,7 @@ fn blocks_real_networks_offline_and_passes_content() {
     for url in [
         "https://news.example/content.js",
         "https://doubleclick.net.example/foo",
+        "file:///C:/Users/doubao/ads/doubleclick.js",
         "invalid",
     ] {
         assert_eq!(
@@ -102,6 +103,15 @@ fn blocks_real_networks_offline_and_passes_content() {
             Default::default()
         );
     }
+    assert!(
+        engine
+            .check_network_urls(AD, "file:///Users/doubao/index.html", "script")
+            .blocked
+    );
+    assert_eq!(
+        engine.cosmetic_resources_for_url("file:///Users/doubao/index.html"),
+        Default::default()
+    );
 }
 
 #[test]

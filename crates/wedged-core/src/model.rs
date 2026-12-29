@@ -146,6 +146,7 @@ pub fn view(model: &Model) -> BrowserViewModel {
         .as_ref()
         .and_then(|id| model.tabs.get(id))
         .and_then(|t| url::Url::parse(&t.url).ok())
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
         .and_then(|url| url.host_str().map(String::from));
     BrowserViewModel {
         active_space_id: model.active_space_id.clone(),

@@ -93,9 +93,17 @@ impl Entity {
                     && valid_key(&t.order_key)
                     && valid_id(&t.space_id)
                     && t.parent_tab_id.as_deref().is_none_or(valid_id)
-                    && !is_file(&t.url)
+                    && valid_navigable_url(&t.url)
             }
-            Self::Pwa(p) => p.id == id && !is_file(&p.start_url),
+            Self::Pwa(p) => {
+                p.id == id
+                    && (p.start_url.is_empty()
+                        || (!p
+                            .start_url
+                            .chars()
+                            .any(|c| c.is_whitespace() || c.is_control())
+                            && url::Url::parse(&p.start_url).is_ok_and(|u| is_web_url(&u))))
+            }
             Self::LocalProject(p) => {
                 p.id == id
                     && !p.folder_hash.is_empty()
@@ -110,17 +118,8 @@ impl Entity {
                     }
             }
             Self::Setting { key, value } => crate::schema::valid_setting(key, value),
-            Self::Navigation(s) => {
-                s.scroll_x.is_finite()
-                    && s.scroll_y.is_finite()
-                    && (if s.entries.is_empty() {
-                        matches!(s.current_index, -1 | 0)
-                    } else {
-                        (s.current_index as usize) < s.entries.len()
-                    })
-                    && s.entries.iter().all(|entry| !is_file(&entry.url))
-            }
-            Self::History(entry) | Self::Bookmark(entry) => !is_file(&entry.url),
+            Self::Navigation(s) => valid_navigation_snapshot(s),
+            Self::History(entry) | Self::Bookmark(entry) => valid_navigable_url(&entry.url),
             Self::Session { space_id, tab_id } => {
                 valid_id(space_id) && tab_id.as_deref().is_none_or(valid_id)
             }
@@ -163,8 +162,66 @@ fn valid_project_entry(project: &LocalProjectInfo) -> bool {
         && url::Url::parse(&project.entry_url).is_ok_and(|url| url.as_str() == project.entry_url)
 }
 
-fn is_file(input: &str) -> bool {
-    url::Url::parse(input).is_ok_and(|u| u.scheme() == "file")
+pub(crate) fn is_blank_url(input: &str) -> bool {
+    let trimmed = input.trim();
+    trimmed.is_empty() || trimmed.eq_ignore_ascii_case("about:blank")
+}
+
+pub(crate) fn parse_file_url(input: &str) -> Option<url::Url> {
+    if !input
+        .as_bytes()
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b"file://"))
+        || input.chars().any(|c| c.is_whitespace() || c.is_control())
+    {
+        return None;
+    }
+    let rest = &input[7..];
+    if rest.is_empty() || rest.starts_with(['?', '#']) {
+        return None;
+    }
+    let url = url::Url::parse(input).ok()?;
+    (url.scheme() == "file"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.port().is_none()
+        && !url
+            .path()
+            .as_bytes()
+            .windows(3)
+            .any(|w| w.eq_ignore_ascii_case(b"%00"))
+        && url.path().split('/').any(|segment| !segment.is_empty()))
+    .then_some(url)
+}
+
+pub(crate) fn is_web_url(url: &url::Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+        && url.host_str().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+}
+
+pub(crate) fn valid_navigable_url(input: &str) -> bool {
+    if input.is_empty() || input.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        return false;
+    }
+    if input.eq_ignore_ascii_case("about:blank") || parse_file_url(input).is_some() {
+        return true;
+    }
+    url::Url::parse(input).is_ok_and(|url| is_project_url(&url) || is_web_url(&url))
+}
+
+pub(crate) fn valid_navigation_snapshot(s: &NavigationHistorySnapshot) -> bool {
+    s.scroll_x.is_finite()
+        && s.scroll_y.is_finite()
+        && if s.entries.is_empty() {
+            matches!(s.current_index, -1 | 0)
+        } else {
+            usize::try_from(s.current_index).is_ok_and(|i| i < s.entries.len())
+                && s.entries
+                    .iter()
+                    .all(|entry| valid_navigable_url(&entry.url))
+        }
 }
 
 pub(crate) fn valid_id(id: &str) -> bool {

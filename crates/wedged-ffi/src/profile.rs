@@ -56,6 +56,7 @@ pub(crate) fn host(site: &str) -> Result<String> {
         url::Url::parse(&format!("https://{site}"))
     };
     url.ok()
+        .filter(|url| matches!(url.scheme(), "http" | "https"))
         .and_then(|url| url.host_str().map(|s| s.trim_end_matches('.').to_owned()))
         .filter(|s| !s.is_empty())
         .ok_or_else(|| WedgedFfiError::Invalid("invalid site host".into()))
