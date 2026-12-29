@@ -29,6 +29,7 @@ import androidx.webkit.WebViewFeature
 import app.doubao.wedged.core.CoreService
 import app.doubao.wedged.core.DocumentScript
 import app.doubao.wedged.core.GetHandler
+import app.doubao.wedged.core.HistoryItem
 import app.doubao.wedged.core.Navigation
 import app.doubao.wedged.core.ScriptMessage
 import app.doubao.wedged.core.ScrollDelta
@@ -242,6 +243,33 @@ class AndroidWebViewHost private constructor(
 
     override fun navigate(lease: WebViewLease, action: Navigation) {
         surface(lease)?.navigate(action)
+    }
+
+    override fun backForwardHistory(lease: WebViewLease): List<HistoryItem> =
+        surface(lease)?.backForwardHistory().orEmpty()
+
+    override fun goBackOrForward(lease: WebViewLease, steps: Int) {
+        surface(lease)?.goBackOrForward(steps)
+    }
+
+    override fun findInPage(
+        lease: WebViewLease,
+        query: String,
+        onResult: (activeMatchOrdinal: Int, numberOfMatches: Int) -> Unit,
+    ) {
+        surface(lease)?.findInPage(query, onResult)
+    }
+
+    override fun findNextInPage(lease: WebViewLease, forward: Boolean) {
+        surface(lease)?.findNextInPage(forward)
+    }
+
+    override fun clearFindInPage(lease: WebViewLease) {
+        surface(lease)?.clearFindInPage()
+    }
+
+    override fun updateBottomClearance(lease: WebViewLease, clearanceCssPx: Int) {
+        surface(lease)?.updateBottomClearance(clearanceCssPx)
     }
 
     override fun preview(owner: SurfaceOwner): Bitmap? {

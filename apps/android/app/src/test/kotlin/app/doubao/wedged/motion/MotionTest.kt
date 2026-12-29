@@ -380,4 +380,54 @@ class MotionTest {
         assertTrue(session.onSample(streamDelta, uptimeDeltaMs = 8L, pressed = true, precision = true))
         assertEquals(32f / 400f, motion.progress, 1e-6f)
     }
+
+    @Test fun multiSpaceStripDragAndNotchedWheelCrossTenPlusSpaces() {
+        val twelveSpaces = (1..12).map { "s$it" } + listOf(NEW_SPACE_SENTINEL_ID)
+        val motion = BrowserMotionController().apply { bind(ids, "b", twelveSpaces, "s2") }
+
+        // Multi-space continuous drag across 5 spaces in one gesture on the Space strip (Doc 07 §4 & §8.6)
+        motion.beginTrack(MotionTrack.Spaces, InputSource.Touch, 1, stridePx = 50f, multiStep = true)
+        repeat(10) { motion.drag(26f) } // +260px / 50px = +5.2 spaces -> from s2 to s7 (+0.2)
+        assertEquals("s7", motion.flight.value!!.currentId)
+        motion.settle(0f)
+        repeat(120) { motion.advance(1f / 120) }
+        val landed = motion.commits.tryReceive().getOrThrow()
+        assertEquals("s7", landed.id)
+        motion.acknowledge(landed, "s7")
+        motion.bind(ids, "b", twelveSpaces, "s7")
+
+        // Notched mouse wheel steps exactly one Space per notch
+        assertEquals(1, notchedWheelStep(Offset(0f, 1f), verticalTrack = true))
+        assertEquals(-1, notchedWheelStep(Offset(-1f, 0f), verticalTrack = false))
+        motion.stepByWheel(MotionTrack.Spaces, 1)
+        repeat(6) { motion.advance(1f / 120) }
+        motion.stepByWheel(MotionTrack.Spaces, 1) // rapid second notch mid-flight!
+        repeat(140) { motion.advance(1f / 120) }
+        assertEquals("s9", motion.commits.tryReceive().getOrThrow().id)
+    }
+
+    @Test fun interruptibleToolbarMorphAndPointerKindImmediateUpdate() {
+        val motion = controller()
+        assertTrue(motion.lastInputIsTouch)
+        motion.recordPointerKind(isTouch = false)
+        assertFalse(motion.lastInputIsTouch)
+        motion.recordPointerKind(isTouch = true)
+        assertTrue(motion.lastInputIsTouch)
+
+        // Drag sidebar past 350dp -> morph starts rising toward 1f; interrupt mid-way below 325dp -> smoothly reverses
+        motion.dragSidebarTo(380f, collapsible = true)
+        motion.endSidebarResize(collapsed = false)
+        assertTrue(motion.verticalToolbarLatched)
+        repeat(12) { motion.advance(1f / 120) }
+        val midMorph = motion.toolbarMorphProgress
+        assertTrue(midMorph in 0.05f..0.95f)
+
+        motion.dragSidebarTo(284f, collapsible = true)
+        motion.endSidebarResize(collapsed = false)
+        assertFalse(motion.verticalToolbarLatched)
+        // Immediate frame after reversal has zero jump from midMorph
+        assertEquals(midMorph, motion.toolbarMorphProgress, 1e-5f)
+        repeat(180) { motion.advance(1f / 120) }
+        assertEquals(0f, motion.toolbarMorphProgress, 1e-3f)
+    }
 }

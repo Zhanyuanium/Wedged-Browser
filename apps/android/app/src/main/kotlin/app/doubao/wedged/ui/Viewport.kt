@@ -3,12 +3,15 @@ package app.doubao.wedged.ui
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.*
@@ -19,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import app.doubao.wedged.core.*
 import app.doubao.wedged.localfiles.LocalDocument
 import app.doubao.wedged.motion.BrowserMotionController
+import app.doubao.wedged.motion.NEW_TAB_SENTINEL_ID
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -105,7 +109,7 @@ private fun BrowserSession.BindSurface(host: WebViewHost) {
                 mountedExternal.remove(target)
                 if (lease == target) lease = null
                 releaseAllGrants(target)
-                runCatching { local?.close() }
+                try { local?.close() } catch (_: Exception) {}
                 local = null
                 try { services.extensions?.detach(target) } catch (e: Exception) { report(e) }
                 if (host.isCurrent(target)) host.release(target)
@@ -127,14 +131,13 @@ private fun BrowserSession.BindSurface(host: WebViewHost) {
                         try {
                             local = localService.attach(project.id, target)
                         } catch (_: SecurityException) {
-                            authorized = false // Keep the lease for SAF reauthorization.
+                            authorized = false
                         }
                     }
                 }
                 try { services.extensions?.attach(target) } catch (e: Exception) { report(e) }
                 if (!host.isCurrent(target) || id != model.activeTabId) return@collectLatest
                 if (!tab.isLocalProject) {
-                    // Reattach the same origin after pool eviction. A restored URL alone never grants access.
                     val source = document ?: LocalDocument.expired(tab.url)
                     if (source != null) {
                         loadedExternal = tab.url == "about:blank" || source.matches(tab.url)
@@ -150,7 +153,7 @@ private fun BrowserSession.BindSurface(host: WebViewHost) {
                     launch {
                         services.localProjects.revokedProjectIds.collect { revoked ->
                             if (pid in revoked && local != null) {
-                                runCatching { local?.close() }
+                                try { local?.close() } catch (_: Exception) {}
                                 local = null
                                 if (parentDismissed?.first == target) parentDismissed = null
                                 try { services.localProjects.attach(pid, target).close() } catch (_: SecurityException) {}
@@ -158,7 +161,6 @@ private fun BrowserSession.BindSurface(host: WebViewHost) {
                         }
                     }
                 } else null
-                // This job belongs to the window and survives active-tab selection changes.
                 launch(start = CoroutineStart.UNDISPATCHED) {
                     try {
                         combine(host.leases, core.viewModel) { live, state ->
@@ -181,7 +183,13 @@ private fun BrowserSession.BindSurface(host: WebViewHost) {
 }
 
 @Composable
-internal fun BrowserSession.Pages(stage: Stage, center: String?, inspecting: Boolean) {
+internal fun BrowserSession.Pages(
+    stage: Stage,
+    layout: ChromeLayout,
+    swipeSequence: List<String>,
+    center: String?,
+    inspecting: Boolean,
+) {
     val host = services.webViewHost
     if (host != null) BindSurface(host)
     val target = current()
@@ -189,12 +197,23 @@ internal fun BrowserSession.Pages(stage: Stage, center: String?, inspecting: Boo
     val density = LocalDensity.current
     val direction = LocalLayoutDirection.current
     val bars = WindowInsets.systemBars.union(WindowInsets.displayCutout)
-    val start = with(density) { maxOf(stage.sidebar, bars.getLeft(density, direction).toFloat()).toDp() }
+
+    val start = with(density) { maxOf(layout.webStartInsetPx, bars.getLeft(density, direction).toFloat()).toDp() }
     val end = if (inspecting) 0.dp else with(density) { bars.getRight(density, direction).toDp() }
     val top = with(density) { bars.getTop(density).toDp() }
     val bottom = with(density) { bars.getBottom(density).toDp() }
-    val tabs = remember(model.space) { model.space?.tabs.orEmpty() }
-    val index = tabs.indexOfFirst { it.id == center }
+
+    // Doc 07 §7: Update page bottom-control clearance ONCE per settled state, never per frame!
+    val settled = motion.isMotionSettled
+    val clearanceDp = layout.settledBottomClearanceDp
+    LaunchedEffect(target, settled, clearanceDp) {
+        if (settled && target != null && host != null) {
+            host.updateBottomClearance(target, clearanceDp)
+        }
+    }
+
+    val allTabsById = remember(model.space) { model.space?.tabs.orEmpty().associateBy { it.id } }
+    val centerIndex = swipeSequence.indexOf(center ?: model.activeTabId).coerceAtLeast(0)
     var retryVisible by remember(model.activeTabId, retry, target) { mutableStateOf(false) }
     LaunchedEffect(model.activeTabId, retry, target) {
         if (host != null && target == null) {
@@ -203,44 +222,162 @@ internal fun BrowserSession.Pages(stage: Stage, center: String?, inspecting: Boo
         }
     }
     val track = stage.tabs
-    Box(Modifier.fillMaxWidth(if (inspecting) .58f else 1f).fillMaxHeight()
-        .padding(start = start, top = top, end = end, bottom = bottom).clipToBounds().graphicsLayer {
-        val back = if (!focused && panel == null && motion.drawerProgress == 0f) motion.backProgress else 0f
-        translationX = size.width * .1f * back
-        scaleX = 1f - .05f * back
-        scaleY = scaleX
-    }) {
-        val liveIndex = tabs.indexOfFirst { it.id == model.activeTabId } - index
-        val liveModifier = Modifier.fillMaxSize().graphicsLayer {
-            translationX = track.offset(liveIndex, motion.tabProgress())
-        }
+    val activeSeqIdx = swipeSequence.indexOf(model.activeTabId)
+
+    Box(
+        modifier = Modifier
+            .fillMaxWidth(if (inspecting) 0.58f else 1f)
+            .fillMaxHeight()
+            .padding(start = start, top = top, end = end, bottom = bottom)
+            .clipToBounds()
+            .graphicsLayer {
+                val back = if (!focused && panel == null && floatingMenu == null && motion.drawerProgress == 0f) {
+                    motion.backProgress
+                } else 0f
+                translationX = size.width * 0.08f * back
+                scaleX = 1f - 0.04f * back
+                scaleY = scaleX
+            },
+    ) {
+        val liveRelativeIndex = if (activeSeqIdx >= 0) activeSeqIdx - centerIndex else 0
+        val liveModifier = Modifier
+            .fillMaxSize()
+            .graphicsLayer {
+                translationX = track.offset(liveRelativeIndex, motion.tabProgress())
+            }
+        val activeTabNode = model.tab
+        val isBlankNewTab = activeTabNode != null &&
+            activeTabNode.url == "about:blank" &&
+            !activeTabNode.isLoading &&
+            !activeTabNode.isLocalProject &&
+            documents?.tabs?.containsKey(activeTabNode.id) != true
         if (target != null && host != null) {
             Box(liveModifier.nestedScroll(scroll)) {
                 host.Viewport(target, Modifier.fillMaxSize()) { delta ->
                     if (target == current()) scroll.fromHost(delta)
                 }
+                if (isBlankNewTab) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(MaterialTheme.colorScheme.surface),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        NewTabCanvasPlaceholder(onSearchClick = ::edit)
+                    }
+                }
             }
         } else {
-            Box(liveModifier, contentAlignment = Alignment.Center) {
-                if (model.tab == null) {
-                    FilledTonalButton({ edit() }) { Text("Search or enter address") }
-                } else if (host == null) Text("WebView unavailable")
-                else if (retryVisible) TextButton({ retry++ }) { Text("Retry page") }
+            Box(liveModifier.background(MaterialTheme.colorScheme.surface), contentAlignment = Alignment.Center) {
+                if (model.tab == null || model.tab?.url == "about:blank") {
+                    NewTabCanvasPlaceholder(onSearchClick = ::edit)
+                } else if (host == null) {
+                    Text("WebView unavailable")
+                } else if (retryVisible) {
+                    FilledTonalButton({ retry++ }) { Text("重新加载页面") }
+                }
             }
         }
+
+        // Adjacent tab snapshots & trailing swipe-past-last-tab New Tab preview card (Doc 07 §2.3)
         for (i in -1..1) {
-            val tab = tabs.getOrNull(index + i) ?: continue
-            if (tab.id == model.activeTabId && (target != null || retryVisible || host == null)) continue
-            key(tab.id) {
-                val bitmap = host?.preview(SurfaceOwner(profile, tab.id, SurfaceRole.Tab))?.asImageBitmap()
-                Box(Modifier.fillMaxSize().graphicsLayer {
-                    translationX = track.offset(i, motion.tabProgress())
-                }.background(MaterialTheme.colorScheme.surface), contentAlignment = Alignment.Center) {
-                    if (bitmap != null) Image(bitmap, null, Modifier.fillMaxSize(),
-                        alignment = Alignment.TopStart, contentScale = ContentScale.Crop)
-                    else if (host != null) Text(tab.title.ifBlank { tab.url })
-                    else Text("WebView unavailable")
+            val slotId = swipeSequence.getOrNull(centerIndex + i) ?: continue
+            if (slotId == model.activeTabId && (target != null || retryVisible || host == null)) continue
+            key(slotId) {
+                if (slotId == NEW_TAB_SENTINEL_ID) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                translationX = track.offset(i, motion.tabProgress())
+                            }
+                            .background(MaterialTheme.colorScheme.surfaceContainerLowest),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        NewTabCanvasPlaceholder(onSearchClick = null)
+                    }
+                } else {
+                    val tab = allTabsById[slotId] ?: continue
+                    val bitmap = host?.preview(SurfaceOwner(profile, tab.id, SurfaceRole.Tab))?.asImageBitmap()
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                translationX = track.offset(i, motion.tabProgress())
+                            }
+                            .background(MaterialTheme.colorScheme.surface),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (bitmap != null) {
+                            Image(
+                                bitmap = bitmap,
+                                contentDescription = null,
+                                modifier = Modifier.fillMaxSize(),
+                                alignment = Alignment.TopStart,
+                                contentScale = ContentScale.Crop,
+                            )
+                        } else if (tab.url == "about:blank") {
+                            NewTabCanvasPlaceholder(onSearchClick = null)
+                        } else {
+                            Text(
+                                text = tab.title.ifBlank { tab.url },
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
                 }
+            }
+        }
+
+        // Subtle status-bar safe-area legibility scrim in narrow mode without backdrop blur (zero WebView flicker!)
+        if (!stage.wide && top > 0.dp) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(28.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            0f to MaterialTheme.colorScheme.surface.copy(alpha = 0.35f),
+                            1f to Color.Transparent,
+                        ),
+                    ),
+            )
+        }
+    }
+}
+
+@Composable
+private fun NewTabCanvasPlaceholder(onSearchClick: (() -> Unit)?) {
+    Column(
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.primaryContainer,
+            modifier = Modifier.size(64.dp),
+        ) {
+            Box(contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = WedgedIcons.Add,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                    modifier = Modifier.size(30.dp),
+                )
+            }
+        }
+        Text(
+            text = "新标签页",
+            style = MaterialTheme.typography.titleMedium,
+            color = MaterialTheme.colorScheme.onSurface,
+        )
+        if (onSearchClick != null) {
+            FilledTonalButton(onClick = onSearchClick) {
+                Icon(WedgedIcons.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+                Text("输入网址或搜索")
             }
         }
     }

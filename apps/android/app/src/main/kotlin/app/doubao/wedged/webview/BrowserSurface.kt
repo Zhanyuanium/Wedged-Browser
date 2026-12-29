@@ -17,6 +17,7 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import app.doubao.wedged.core.CoreService
 import app.doubao.wedged.core.DocumentScript
+import app.doubao.wedged.core.HistoryItem
 import app.doubao.wedged.core.Navigation
 import app.doubao.wedged.core.NavigationHistorySnapshot
 import app.doubao.wedged.core.SurfaceOwner
@@ -408,6 +409,97 @@ internal class BrowserSurface(
         }
     }
 
+    fun backForwardHistory(): List<HistoryItem> {
+        val list = view.copyBackForwardList()
+        val current = list.currentIndex
+        if (list.size <= 0) return emptyList()
+        return (0 until list.size).mapNotNull { i ->
+            val item = list.getItemAtIndex(i) ?: return@mapNotNull null
+            val url = item.url?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            HistoryItem(
+                offset = i - current,
+                title = item.title?.takeIf { it.isNotBlank() } ?: url,
+                url = url,
+                isCurrent = i == current,
+            )
+        }.asReversed()
+    }
+
+    fun goBackOrForward(steps: Int) {
+        if (steps == 0) return
+        loadState.onExplicitLoadOrNavigate()
+        val previousRestore = restore
+        restore = null
+        previousRestore?.cancel()
+        scroll = null
+        val list = view.copyBackForwardList()
+        val index = list.currentIndex + steps
+        if (index !in 0 until list.size) return
+        val url = pageUrl(list.getItemAtIndex(index)?.url) ?: return
+        prepareDocument(url) {
+            view.goBackOrForward(steps)
+        }
+    }
+
+    fun findInPage(query: String, onResult: (Int, Int) -> Unit) {
+        view.setFindListener { activeOrdinal, count, _ ->
+            if (valid()) onResult(activeOrdinal, count)
+        }
+        if (query.isBlank()) {
+            view.clearMatches()
+            onResult(0, 0)
+        } else {
+            view.findAllAsync(query)
+        }
+    }
+
+    fun findNextInPage(forward: Boolean) {
+        view.findNext(forward)
+    }
+
+    fun clearFindInPage() {
+        view.setFindListener(null)
+        view.clearMatches()
+    }
+
+    private var appliedBottomClearancePx: Int = -1
+
+    /**
+     * Updates webpage bottom-control clearance ONCE per settled chrome state (Doc 07 §7 & Doc 03 §3.3).
+     * Never mutates the native WebView View height and never runs per-frame.
+     */
+    fun updateBottomClearance(clearanceCssPx: Int) {
+        val clamped = clearanceCssPx.coerceIn(0, 120)
+        if (appliedBottomClearancePx == clamped && pageUrl(view.url) != null) return
+        appliedBottomClearancePx = clamped
+        if (pageUrl(view.url) == null) return
+        applyBottomClearanceScript(clamped)
+    }
+
+    private fun applyBottomClearanceScript(px: Int) {
+        val js = """
+            (() => {
+              const px = $px;
+              const root = document.documentElement;
+              if (!root) return;
+              root.style.setProperty('--wedged-bottom-clearance', px + 'px');
+              root.style.scrollPaddingBottom = px > 0 ? (px + 'px') : '';
+              let st = document.getElementById('__wedged_clearance_style__');
+              if (px <= 0) {
+                if (st) st.remove();
+                return;
+              }
+              if (!st) {
+                st = document.createElement('style');
+                st.id = '__wedged_clearance_style__';
+                (document.head || root).appendChild(st);
+              }
+              st.textContent = 'html { --wedged-bottom-clearance: ' + px + 'px; scroll-padding-bottom: ' + px + 'px; } body { padding-bottom: max(env(safe-area-inset-bottom, 0px), ' + px + 'px) !important; }';
+            })();
+        """.trimIndent()
+        try { view.evaluateJavascript(js, null) } catch (_: Throwable) {}
+    }
+
     private fun prepareDocument(url: String, action: (() -> Unit)?): Boolean {
         val previousPrepare = prepare
         prepare = null
@@ -582,6 +674,9 @@ internal class BrowserSurface(
                 return
             }
             publish()
+            if (appliedBottomClearancePx > 0) {
+                applyBottomClearanceScript(appliedBottomClearancePx)
+            }
             val target = scroll
             scroll = null
             val version = document
