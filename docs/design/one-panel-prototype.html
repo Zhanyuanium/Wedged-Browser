@@ -42,8 +42,9 @@ body{margin:16px auto;padding:0 12px;max-width:1200px;background:var(--paseo-bg)
 /* panel: sidebar and tab list are the same object */
 .pn{position:absolute;display:flex;flex-direction:column;gap:8px;background:var(--paseo-surface);z-index:2;overflow:hidden}
 .w .pn{border-right:1px solid var(--paseo-border)}
-.mac .pn,.mac .col{background:color-mix(in srgb,var(--paseo-surface) 74%,transparent);backdrop-filter:blur(26px) saturate(1.6);border:1px solid var(--paseo-border)}
-.mac .col{border-right:0}background:color-mix(in srgb,var(--paseo-surface) 93%,var(--paseo-accent))}
+.mac .pn{background:color-mix(in srgb,var(--paseo-surface) 74%,transparent);backdrop-filter:blur(26px) saturate(1.6);border:1px solid var(--paseo-border)}
+.mac .col{background:color-mix(in srgb,var(--paseo-fg) 4%,transparent)}
+.win .pn{background:color-mix(in srgb,var(--paseo-surface) 93%,var(--paseo-accent))}
 .and .pn{background:color-mix(in srgb,var(--paseo-surface) 92%,var(--paseo-accent))}
 .n .pn{box-shadow:0 0 24px rgba(0,0,0,.18)}
 .n.bot .pn{border-radius:26px 26px 0 0}.n.tp .pn{border-radius:0 0 26px 26px}
@@ -53,6 +54,8 @@ body{margin:16px auto;padding:0 12px;max-width:1200px;background:var(--paseo-bg)
 .pane{position:absolute;inset:0;display:flex;flex-direction:column;gap:8px}
 .ls{flex:1;min-height:0;overflow-y:auto;scrollbar-width:none;position:relative;display:flex;flex-direction:column;gap:3px;border-radius:var(--rr)}
 .bot .ls:before{content:"";margin-top:auto}
+.ls{-webkit-mask:linear-gradient(transparent,#000 var(--ft,0px),#000 calc(100% - var(--fb,0px)),transparent);mask:linear-gradient(transparent,#000 var(--ft,0px),#000 calc(100% - var(--fb,0px)),transparent)}
+.pager.mv{-webkit-mask:linear-gradient(90deg,transparent,#000 var(--fx),#000 calc(100% - var(--fx)),transparent);mask:linear-gradient(90deg,transparent,#000 var(--fx),#000 calc(100% - var(--fx)),transparent)}
 .pins{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;flex:none}
 .pins div{position:relative;height:42px;border-radius:var(--r);background:color-mix(in srgb,var(--paseo-fg) 7%,transparent);display:grid;place-items:center;cursor:pointer}
 .pins .on{background:color-mix(in srgb,var(--paseo-accent) 26%,transparent)}
@@ -82,8 +85,9 @@ button.tb{width:42px;display:grid;place-items:center;cursor:pointer}
 .col{position:absolute;z-index:3;pointer-events:none;background:color-mix(in srgb,var(--paseo-surface) 90%,var(--paseo-fg) 5%);border-right:1px solid var(--paseo-border)}
 .st.duo .col{background:none;border:0;backdrop-filter:none}
 .cam{position:absolute;top:20px;left:50%;width:19px;height:19px;margin-left:-10px;border-radius:50%;background:#000}.tm{position:absolute;top:50px;left:0;right:0;text-align:center;font-weight:600;font-size:12px}
-.tl{position:absolute;z-index:5;display:flex;gap:8px;pointer-events:none}.tl b{width:12px;height:12px;border-radius:50%}
-.cbt{position:absolute;right:0;top:0;display:flex;z-index:5;opacity:.18;transition:opacity .15s}.cbt:hover{opacity:1}.cbt b{width:44px;height:32px;display:grid;place-items:center;font-weight:400;font-size:12px}
+.tl{position:absolute;z-index:8;display:flex;gap:8px;}.tl i{position:absolute;inset:-15px -12px;border-radius:21px}.tl b{position:relative;width:12px;height:12px;border-radius:50%}
+.cbt{position:absolute;right:10px;top:8px;display:flex;gap:2px;padding:4px;z-index:8;border-radius:12px}.cbt b{width:38px;height:28px;border-radius:8px;display:grid;place-items:center}.cbt b:hover{background:color-mix(in srgb,var(--paseo-fg) 10%,transparent)}.cbt b:last-child:hover{background:#c42b1c;color:#fff}.cbt .ic{width:12px;height:12px;stroke-width:1.3}
+.sn{position:absolute;top:0;width:220px;height:14px;z-index:7;touch-action:none}.touch .sn{height:18px}.mac .sn{left:0}.win .sn{right:0}
 /* space wheel */
 .str{overflow:hidden;touch-action:none;cursor:grab}
 .vw{position:absolute;inset:0;--k:#000 24%,#000 76%;-webkit-mask:linear-gradient(var(--dir),transparent,var(--k),transparent);mask:linear-gradient(var(--dir),transparent,var(--k),transparent)}
@@ -115,6 +119,7 @@ button.tb{width:42px;display:grid;place-items:center;cursor:pointer}
 .eg{position:absolute;top:0;bottom:0;width:16px;z-index:4;cursor:ew-resize;touch-action:none;display:grid;place-items:center}
 .eg b{width:4px;height:44px;border-radius:2px;background:var(--paseo-muted);opacity:.6}
 #nt{margin-top:12px;color:var(--paseo-muted);min-height:36px}
+@media(max-width:600px){#nt div{display:none}}
 </style>
 <div class="ui"><div class="ctl" id="ctl"></div><div class="both"><div class="st n" id="N"></div><div class="st w" id="W"></div></div><div id="nt"></div></div>
 <script>
@@ -122,10 +127,11 @@ const root=document.documentElement;
 if(!getComputedStyle(root).getPropertyValue('--paseo-fg').trim()){root.style.cssText='color-scheme:light dark;--paseo-fg:CanvasText;--paseo-bg:Canvas;--paseo-surface:color-mix(in srgb,Canvas 95%,CanvasText);--paseo-muted:color-mix(in srgb,Canvas 42%,CanvasText);--paseo-border:color-mix(in srgb,Canvas 85%,CanvasText);--paseo-accent:LinkText;--paseo-accent-fg:Canvas';}
 const CFG={sem:'a',pos:'bottom',dev:'apple',inp:'auto',strip:'bleed',lang:/^zh/i.test(navigator.language)?'zh':'en'};
 const OPT={sem:['地址栏样式',{a:'独立（默认）',b:'融入标签页'}],pos:['地址栏位置',{bottom:'底部',top:'顶部'}],dev:['平台',{apple:'iPhone + Mac',google:'Android + Windows',duo:'iPhone Duo'}],inp:['输入方式',{auto:'自动',touch:'触控',mouse:'指针'}],strip:['Duo 右侧',{bleed:'网页铺满',ext:'边缘扩散'}],lang:['语言',{zh:'中文',en:'English'}]};
-const NOTE={a:'独立：地址栏只显示网址，列表只显示标题。点固定标签时，图标高亮，网址照常出现在地址栏里。',b:'融入标签页：当前行就是地址栏。试着点一个固定标签：它没有自己的行，所以会从图标旁边展开一行，显示标题和网址；切回普通标签后，这一行自动消失。'};
+const NOTE={a:'独立：地址栏只显示网址，列表只显示标题。点固定标签时，图标高亮，网址照常出现在地址栏里。',i:'窗口控件：Mac 收起侧边栏后，把指针移到左上角（或手指从左上角往里拉），控件会浮进来；Windows 在右上角，随时可用。',b:'融入标签页：当前行就是地址栏。试着点一个固定标签：它没有自己的行，所以会从图标旁边展开一行，显示标题和网址；切回普通标签后，这一行自动消失。'};
 const EN={'地址栏样式':'Address bar','独立（默认）':'Separate (default)','融入标签页':'Merged into tab','地址栏位置':'Position','底部':'Bottom','顶部':'Top','平台':'Platform','输入方式':'Input','自动':'Auto','触控':'Touch','指针':'Pointer','Duo 右侧':'Duo side','网页铺满':'Page bleed','边缘扩散':'Edge extension','语言':'Language','展开 / 收起':'Open / close','加宽 / 还原侧边栏':'Widen / restore sidebar',
 '独立：地址栏只显示网址，列表只显示标题。点固定标签时，图标高亮，网址照常出现在地址栏里。':'Separate: the address bar shows only the address and the list shows only titles. Opening a pinned tab highlights its tile, and its address appears in the bar as usual.',
 '融入标签页：当前行就是地址栏。试着点一个固定标签：它没有自己的行，所以会从图标旁边展开一行，显示标题和网址；切回普通标签后，这一行自动消失。':'Merged: the active row is the address bar. Try a pinned tab: it has no row of its own, so one unfolds next to its tile and disappears when you return to a normal tab.',
+'窗口控件：Mac 收起侧边栏后，把指针移到左上角（或手指从左上角往里拉），控件会浮进来；Windows 在右上角，随时可用。':'Window controls: with the Mac sidebar closed, move the pointer to the top left (or pull inward from that corner with a finger) and they float in. On Windows they are at the top right at any time.',
 '个人':'Personal','工作':'Work','研究':'Research','阅读':'Reading','购物':'Shopping','旅行':'Travel','家庭':'Family','新空间':'New space','邮件':'Mail','代码仓库':'Repository','社区':'Community','笔记':'Notes','Wedged 设计讨论':'Wedged design review','Liquid Glass 规范':'Liquid Glass guide','控件层级':'Control hierarchy','Fluent 列表控件':'Fluent list controls','老论坛（不安全）':'Old forum (not secure)','周末食谱':'Weekend recipes','天气':'Weather','播客':'Podcasts','PR 审查':'PR review','CI 运行记录':'CI runs','发布清单':'Release checklist','弹簧动力学笔记':'Spring dynamics notes','论文列表':'Paper list','稍后再看':'Read later','新标签页':'New tab','输入网址或搜索':'Search or enter address','新建标签页':'New tab',
 '分享':'Share','复制链接':'Copy link','固定标签页':'Pin tab','在页面中查找':'Find in page','内容拦截':'Content blocking','已开启':'On','扩展':'Extensions','安装为 Web App':'Install as web app','开发者工具':'Developer tools','此页面':'This page','无痕窗口':'Private window','历史记录':'History','下载内容':'Downloads','新建窗口':'New window','展开 / 收起标签页':'Open / close tab list','设置':'Settings','前进':'Forward','没有更多历史':'No more history','上一页':'previous page','更早':'earlier','继续浏览':'Continue','搜索':'Search','历史':'History','已打开的标签页':'Open tab','wedged 设计':'wedged design','键盘':'Keyboard','网页自己的底部按钮':"The page's own bottom button",'关闭标签页':'Close tab','返回':'Back','更多':'More','刷新':'Reload','拖动收起':'Drag to close','拖动调整宽度，点按收起 / 展开':'Drag to resize, click to open or close'};
 const tr=s=>CFG.lang!='en'?s:s.endsWith('首页')?tr(s.slice(0,-2))+' home':EN[s]??s;
@@ -135,7 +141,7 @@ const TT=[[['Wedged 设计讨论','wedged.app','W#4568c4',0],['Liquid Glass 规�
 const mkS=(s,i)=>({n:s.slice(0,-7),c:s.slice(-7),a:0,pa:null,pins:PINS.slice(i%3),t:TT[i]||[[s.slice(0,2)+'首页','home.example',s[0]+s.slice(-7),0],['稍后再看','later.example','S#5b5b5b',0]]});
 const title=t=>!t?tr('新标签页'):tr(t[0])+(t.f?' · '+tr(t.f>1?'更早':'上一页'):'');
 const NEW=()=>['新标签页','输入网址或搜索','＋#6b7280',0];
-const PATH={back:'M10 3 5 8l5 5',fwd:'m6 3 5 5-5 5',re:'M13 8a5 5 0 1 1-1.6-3.7M13 2v3h-3',x:'M4 4l8 8M12 4l-8 8',more:'M3 8h.01M8 8h.01M13 8h.01',plus:'M8 3v10M3 8h10'};
+const PATH={back:'M10 3 5 8l5 5',fwd:'m6 3 5 5-5 5',re:'M13 8a5 5 0 1 1-1.6-3.7M13 2v3h-3',x:'M4 4l8 8M12 4l-8 8',more:'M3 8h.01M8 8h.01M13 8h.01',plus:'M8 3v10M3 8h10',min:'M3 8h10',max:'M3.5 3.5h9v9h-9z'};
 const ic=n=>`<svg class="ic" viewBox="0 0 16 16"><path d="${PATH[n]}"${n=='more'?' stroke-width="2.6"':''}/></svg>`,fv=f=>`<b class="fv" style="background:${f.slice(1)}">${f[0]}</b>`;
 const L=(a,b,t)=>a+(b-a)*t,C=(a,l,h)=>Math.max(l,Math.min(h,a)),MX=(p,q,t)=>({x:L(p.x,q.x,t),y:L(p.y,q.y,t),w:L(p.w,q.w,t),h:L(p.h,q.h,t)}),PT=(p,q,t)=>({x:L(p.x,q.x,t),y:L(p.y,q.y,t)});
 const cv=document.createElement('canvas').getContext('2d'),tw=s=>{cv.font='14px system-ui,sans-serif';return cv.measureText(s).width+3};
@@ -145,7 +151,7 @@ const xb=()=>`<div class="x" role="button" aria-label="${tr('关闭标签页')}"
 class Lab{
 constructor(el,wide){this.el=el;this.wide=wide;this.H=528;this.S=JSON.parse(JSON.stringify(SP.map(mkS)));this.k=0;const s=(x,k,c)=>({x,to:x,v:0,k,c});
 // o panel open, e editing, m scroll-minimised, x tab, z space, b A->B, s sidebar width, dy row hand-over
-this.o=s(1,280,31);this.e=s(0,340,35);this.m=s(0,400,40);this.x=s(0,300,33);this.z=s(0,300,33);this.b=s(0,300,33);this.s=s(276,300,34);this.dy=s(0,300,33);this.fw=s(0,300,33);this.dir=0;this.acc=0;this.build();
+this.o=s(1,280,31);this.e=s(0,340,35);this.m=s(0,400,40);this.x=s(0,300,33);this.z=s(0,300,33);this.b=s(0,300,33);this.s=s(276,300,34);this.dy=s(0,300,33);this.fw=s(0,300,33);this.iv=s(0,500,35);this.dir=0;this.acc=0;this.build();
 const im=e=>{if(CFG.inp=='auto')this.input(e.pointerType=='mouse'?'mouse':'touch')};el.addEventListener('pointermove',im);el.addEventListener('pointerdown',im);new ResizeObserver(()=>this.place()).observe(el)}
 get sp(){return this.S[this.k]}
 get cur(){const s=this.sp;return s.pa!=null?s.pins[s.pa]:s.t[s.a]}
@@ -154,12 +160,12 @@ hist(d){const t=this.cur,f=(t.f||0)+d;if(f<0||f>2||d>0&&!this.canBack)return;t.f
 q(s){return this.el.querySelector(s)}
 all(s){return this.el.querySelectorAll(s)}
 input(v){this.el.classList.toggle('mouse',v=='mouse');this.el.classList.toggle('touch',v!='mouse')}
-build(){const w=this.wide,top=CFG.pos=='top',duo=this.duo=CFG.dev=='duo';this.mac=w&&CFG.dev=='apple';const win=w&&CFG.dev=='google';this.R=win?8:21;this.b.x=this.b.to=duo?1:w&&this.s.to>=350?1:0;this.dy.x=0;
+build(){const w=this.wide,top=CFG.pos=='top',duo=this.duo=CFG.dev=='duo';this.mac=w&&CFG.dev=='apple';const win=w&&CFG.dev=='google';this.R=win?8:21;this.b.x=this.b.to=duo?1:w&&this.s.to>=350?1:0;this.dy.x=0;clearTimeout(this.it);this.iv.x=this.iv.to=this.iv.v=0;
 this.el.className=`st ${w?'w':'n'} s${CFG.sem} ${top?'tp':'bot'} ${duo?'duo':''} ${this.mac?'mac':win?'win':!w&&CFG.dev=='google'?'and':''}`;this.input(CFG.inp=='auto'?(w&&!duo?'mouse':'touch'):CFG.inp);
 const as=CFG.sem=='b'?'':'<div style="height:42px;flex:none"></div>',gr=w?'':`<div class="gr" title="${tr('拖动收起')}"></div>`,pg='<div class="pager"></div>';
 const fit=this.S.every(s=>tw(tr(s.n))<=40),it=v=>this.S.map((s,i)=>`<div class="it" data-s="${i}" title="${tr(s.n)}">${v&&!fit?[...tr(s.n)][0]:tr(s.n)}</div>`).join('')+'<div class="it" data-ns>＋</div>',str=c=>`<div class="tb g str ${c}"><div class="vw"><div class="lens"></div><div class="trk">${it(c=='vs')}</div></div></div>`;
-this.el.innerHTML=`<div class="web"></div>${w||duo?'':'<div class="blur"></div><div class="clk">9:41</div>'}<div class="pd"></div>${win?'<div class="cbt"><b>─</b><b>□</b><b>✕</b></div>':''}
-<div class="pn">${top?as+pg+gr:gr+pg+as}</div><div class="col">${duo?'<div class="cam"></div><div class="tm">9:41</div>':''}</div>${this.mac?'<div class="tl"><b style="background:#ff5f57"></b><b style="background:#febc2e"></b><b style="background:#28c840"></b></div>':''}${w?`<div class="eg" title="${tr('拖动调整宽度，点按收起 / 展开')}"><b></b></div>`:''}
+this.el.innerHTML=`<div class="web"></div>${w||duo?'':'<div class="blur"></div><div class="clk">9:41</div>'}<div class="pd"></div>${win?`<div class="cbt g"><b>${ic('min')}</b><b>${ic('max')}</b><b>${ic('x')}</b></div>`:''}
+<div class="pn">${top?as+pg+gr:gr+pg+as}</div><div class="col">${duo?'<div class="cam"></div><div class="tm">9:41</div>':''}</div>${this.mac?'<div class="tl"><i class="g"></i><b style="background:#ff5f57"></b><b style="background:#febc2e"></b><b style="background:#28c840"></b></div>':''}${this.mac||win?'<div class="sn"></div>':''}${w?`<div class="eg" title="${tr('拖动调整宽度，点按收起 / 展开')}"><b></b></div>`:''}
 <button class="tb g bk" aria-label="${tr('返回')}">${ic('back')}</button><button class="tb g fw" aria-label="${tr('前进')}">${ic('fwd')}</button>${str('hs')}${str('vs')}<button class="tb g mo" aria-label="${tr('更多')}">${ic('more')}</button>
 <div class="dim"></div><div class="sl"></div><div class="sg g">${[['wedged.app','继续浏览'],['wedged 设计','搜索'],['weather.example','历史'],['周末食谱','已打开的标签页']].map(r=>`<div class="rw"><span>${tr(r[0])}</span><small>${tr(r[1])}</small></div>`).join('')}</div>${w&&!duo?'':`<div class="kb">${tr('键盘')}</div>`}<div class="mn g"></div>`;
 this.panes(1);this.caps();this.events();this.place();this.reveal();this.place()}
@@ -168,7 +174,8 @@ const big=(t,a,s='')=>`<div class="rw act" ${a} ${s}>${fv(t[2])}<div class="tw">
 this.q('.pager').innerHTML=this.S.map(s=>{const pins=`<div class="pins">${s.pins.map((p,i)=>`<div data-p="${i}" class="${s.pa==i?'on':''}" title="${tr(p[0])}">${fv(p[2])}</div>`).join('')}</div>`,pr=b&&s.pa!=null?big(s.pins[s.pa],'data-pr'):'';
 const t=s.t.map((t,i)=>{const on=s.pa==null&&i==s.a,ml=`style="margin-left:${t[3]*16}px"`;return on&&b?big(t,`data-t="${i}"`,ml):`<div class="rw${on?' act':''}" data-t="${i}" ${ml}>${fv(t[2])}<span>${tr(t[0])}</span>${xb()}</div>`}).join('');
 const l=`<div class="ls">${t}<div class="rw nw" data-new>${ic('plus')}<span>${tr('新建标签页')}</span></div></div>`;return`<div class="pane">${top?pins+pr+l:l+pr+pins}</div>`}).join('');
-this.all('.ls').forEach((l,i)=>{l.scrollTop=first?(top?0:1e4):old[i]??0;l.onscroll=()=>{if(!this.raf)this.place()}})}
+this.all('.ls').forEach((l,i)=>{l.scrollTop=first?(top?0:1e4):old[i]??0;l.onscroll=()=>{this.fade(l);if(!this.raf)this.place()}})}
+fade(l){const y=l.scrollTop,r=l.scrollHeight-l.clientHeight-y;l.style.setProperty('--ft',C(y,0,24)+'px');l.style.setProperty('--fb',C(r,0,24)+'px')}
 reveal(){const l=this.all('.ls')[this.k],a=l?.querySelector('.act');if(a){const y=a.offsetTop,h=a.offsetHeight;if(y<l.scrollTop)l.scrollTop=y;else if(y+h>l.scrollTop+l.clientHeight)l.scrollTop=y+h-l.clientHeight}}
 // An active pinned page joins the swipe sequence at its head; other pinned pages stay out of it.
 caps(){const s=this.sp;this.po=s.pa!=null?1:0;this.sq=s.pa;const T=[...(this.po?[s.pins[s.pa]]:[]),...s.t,0];this.n=T.length-1;this.x.x=this.x.to=this.po?0:s.a;this.x.v=0;
@@ -185,21 +192,21 @@ toggle(v){this.o.to=v??(this.o.to>.5?0:1);this.m.to=0;this.e.to=0;this.menu();th
 menu(kind,a){const m=this.q('.mn');if(!kind){m.style.display='none';this.mk=0;return}this.mk=kind;m.innerHTML=MENU[kind](this).map(r=>r?`<button data-g="${r[2]||''}">${tr(r[0])}<em>${tr(r[1]||'')}</em></button>`:'<hr>').join('');m.style.display='block';const W=this.el.clientWidth;m.style.left=C(a.x,8,W-224)+'px';const below=a.y<this.H/2,mx=this.H-m.offsetHeight-8;m.style.top=below?Math.min(a.y+a.h+8,mx)+'px':'';m.style.bottom=below?'':Math.min(this.H-a.y+8,mx)+'px';this.ma=a;
 m.querySelectorAll('button').forEach(b=>b.onclick=()=>{const g=b.dataset.g;if(g=='addr')this.menu('addr',this.ma);else if(g=='tog')this.toggle();else{this.menu();if(g=='fwd')this.hist(-1);if(g=='back')this.hist(1)}})}
 off(n){let x=0,y=0;const pn=this.q('.pn');while(n&&n!=pn){x+=n.offsetLeft;y+=n.offsetTop;n=n.offsetParent}return{x:x+pn.clientLeft,y:y+pn.clientTop}}
-geo(){const W=this.el.clientWidth,H=this.H,w=this.wide,duo=this.duo,mac=this.mac,top=CFG.pos=='top',sb=CFG.sem=='b',I=mac?8:0,Q=w?10:14,P=Q+I,sT=w||duo?(duo?12:10+I):44,sB=w?10+I:18,h=42,cw=duo?66:mac?70:60,AW=duo?W-cw:W;
-const o=this.o.x,oc=C(o,0,1),b=C(this.b.x,0,1),e=C(this.e.x,0,1),m=C(this.m.x,0,1),ty=H-sB-h,pw=w?C(this.s.x,180,Math.max(180,AW-40)):W,mv=w&&!duo?b:0,p1=C(mv*2,0,1),p2=C(mv*2-1,0,1),q=C(mv*3.5,0,1),up=C(p2*2,0,1),lx=w&&!duo?I+q*cw:0,cx=AW/2;
-const row=duo?0:w?(1-C(p2*1.6-.6,0,1))*50:top?0:50,lit=mac&&(sb||!top)?(1-b)*28:0,px={x:lx,w:pw-lx,y:w?I:top?0:sT+54,b:w?H-I:top?H-sB-h-(duo?-20:58):H};
-const pn=this.q('.pn'),ps=pn.style;ps.left=px.x+'px';ps.width=px.w+'px';ps.top=px.y+'px';ps.height=px.b-px.y+'px';const pr=Q+(duo&&!w?cw:0);ps.padding=w?`${10+(duo?2:0)+lit}px ${Q}px ${10+row}px`:top?`${sT}px ${pr}px 0 ${Q}px`:`0 ${pr}px ${sB+row}px ${Q}px`;if(mac)ps.borderRadius=`${18*(1-q)}px 18px 18px ${18*(1-q)}px`;
-const col={x:duo?W-cw+(cw-h)/2:I+(cw-h)/2,y0:duo?84:mac?I+38:12,y1:H-(duo?22:12+I)-h},rb={x:P,y:ty},rm={x:pw-Q-h,y:ty};
-let rest,bk,mo;const rw=Math.min(420,AW-2*P),ry=top?sT:ty;
+geo(){const W=this.el.clientWidth,H=this.H,w=this.wide,duo=this.duo,mac=this.mac,top=CFG.pos=='top',sb=CFG.sem=='b',I=mac?8:0,Q=w?10:14,P=Q+I,sT=w||duo?(duo?12:10+I):44,sB=w?10+I:18,h=42,cw=duo?66:mac?76:60,AW=duo?W-cw:W;
+const o=this.o.x,oc=C(o,0,1),b=C(this.b.x,0,1),e=C(this.e.x,0,1),m=C(this.m.x,0,1),ty=H-sB-h,pw=w?C(this.s.x,180,Math.max(180,AW-40)):W,mv=w&&!duo?b:0,p1=C(mv*2,0,1),p2=C(mv*2-1,0,1),q=C(mv*3.5,0,1),up=C(p2*2,0,1),lx=w&&!duo?I+q*cw:0;
+const row=duo?0:w?(1-C(p2*1.6-.6,0,1))*50:top?0:50,lit=mac&&(sb||!top)?(1-b)*28:0,tly=mac&&top&&!sb?25:14,px={x:lx,w:pw-lx,bx:w?I:0,y:w?I:top?0:sT+54,b:w?H-I:top?H-sB-h-(duo?-20:58):H};
+const pn=this.q('.pn'),ps=pn.style;ps.left=px.bx+'px';ps.width=px.x+px.w-px.bx+'px';ps.top=px.y+'px';ps.height=px.b-px.y+'px';const pr=Q+(duo&&!w?cw:0);ps.padding=w?`${10+(duo?2:0)+lit}px ${Q}px ${10+row}px ${Q+px.x-px.bx}px`:top?`${sT}px ${pr}px 0 ${Q}px`:`0 ${pr}px ${sB+row}px ${Q}px`;if(mac)ps.borderRadius='18px';
+const col={x:duo?W-cw+(cw-h)/2:I+(cw-h)/2,y0:duo?84:mac?I+tly+24:12,y1:H-(duo?22:12+I)-h},rb={x:P,y:ty},rm={x:pw-Q-h,y:ty};
+const LM=mac&&top?I+84:P,RM=top&&w&&CFG.dev=='google'?146:P,cx=C(AW/2,LM+Math.min(420,AW-LM-RM)/2,AW-RM-Math.min(420,AW-LM-RM)/2),ec=Math.min(560,AW-LM-RM),lp=mac&&top&&!sb?(1-q)*64:0;let rest,bk,mo;const rw=Math.min(420,AW-LM-RM),ry=top?sT:ty;
 if(duo){rest=w?{x:cx-rw/2,y:ry,w:rw,h}:{x:P,y:ry,w:AW-2*P,h};bk={x:col.x,y:col.y0};mo={x:col.x,y:col.y1}}
 else if(w){rest={x:cx-rw/2+h+8,y:ry,w:rw-2*h-16,h};bk=PT({x:cx-rw/2,y:ry},{x:L(rb.x,col.x,p1),y:L(rb.y,col.y0,p1**1.3)},oc);mo=PT({x:cx+rw/2-h,y:ry},{x:L(L(rm.x,col.x+h+6,p1),col.x,up),y:L(rm.y,col.y1,up)},oc)}
 else{rest=top?{x:P,y:sT,w:W-2*P,h}:{x:P+h+8,y:ty,w:W-2*P-2*h-16,h};bk={x:P,y:ty};mo={x:W-P-h,y:ty}}
-let open=null;if(sb){const l=this.all('.ls')[this.k],a=this.all('.pane')[this.k]?.querySelector('.act');if(a){const inl=l.contains(a),p=this.off(inl?l:a);open={x:px.x+p.x+(inl?a.offsetLeft:0),y:px.y+p.y+(inl?C(a.offsetTop-l.scrollTop,0,Math.max(0,l.clientHeight-52)):0)+this.dy.x,w:a.offsetWidth,h:52}}}
-if(!open){const lp=mac&&top?(1-b)*64:0;open={x:px.x+Q+lp,y:top?sT:H-sB-row-h,w:(w?px.w:AW)-2*Q-lp,h}}
+let open=null;if(sb){const l=this.all('.ls')[this.k],a=this.all('.pane')[this.k]?.querySelector('.act');if(a){const inl=l.contains(a),p=this.off(inl?l:a);open={x:px.bx+p.x+(inl?a.offsetLeft:0),y:px.y+p.y+(inl?C(a.offsetTop-l.scrollTop,0,Math.max(0,l.clientHeight-52)):0)+this.dy.x,w:a.offsetWidth,h:52}}}
+if(!open){open={x:px.x+Q+lp,y:top?sT:H-sB-row-h,w:(w?px.w:AW)-2*Q-lp,h}}
 const cap=this.all('.cp'),j=this.x.x,i0=C(Math.floor(j),0,cap.length-1),i1=Math.min(i0+1,cap.length-1),tq=L(+cap[i0].dataset.w,+cap[i1].dataset.w,C(j-i0,0,1)),MS=.72,mw=Math.min(tq,rest.w-84)*MS+18,mh=20;
 const mini={x:rest.x+rest.w/2-mw/2,y:top?(w||duo?6:sT-6):H-(w?6:12)-mh,w:mw,h:mh};let r=MX(MX(rest,mini,m),open,o);
-const kb=w&&!duo?0:170,sh=148,above=sb&&w&&!duo?open.y>H*.5&&o>.5||(!top&&o<=.5):!top,ew=w?Math.min(560,AW-(oc>.5?px.x+Q:P)-P):AW-2*P,ex=w?L(cx-Math.min(560,AW-2*P)/2,px.x+Q,oc):P,lo=sT+(above?sh+8:0),hi=H-(kb?kb+10:sB)-h-(above?0:sh+8);
-r=MX(r,{x:ex,y:C(r.y,lo,Math.max(lo,hi)),w:ew,h},e);return{W,H,P,Q,I,h,pw,ty,oc,e,m,b,top,r,rest,open,bk,mo,cw,AW,above,sh,px,col,MS,sb,sB,mv,p1,p2:duo?1:p2,q:duo?1:q,up:duo?1:up}}
+const kb=w&&!duo?0:170,sh=148,above=sb&&w&&!duo?open.y>H*.5&&o>.5||(!top&&o<=.5):!top,ew=w?Math.min(560,AW-(oc>.5?px.x+Q+lp:LM)-RM):AW-2*P,ex=w?L(C(AW/2-ec/2,LM,AW-RM-ec),px.x+Q+lp,oc):P,lo=sT+(above?sh+8:0),hi=H-(kb?kb+10:sB)-h-(above?0:sh+8);
+r=MX(r,{x:ex,y:C(r.y,lo,Math.max(lo,hi)),w:ew,h},e);return{W,H,P,Q,I,h,pw,ty,oc,e,m,b,top,r,rest,open,bk,mo,cw,AW,above,sh,px,col,tly,MS,sb,sB,mv,p1,p2:duo?1:p2,q:duo?1:q,up:duo?1:up}}
 strip(n,v,len){const I=[...n.querySelector('.trk').children],N=this.S.length,z=C(this.z.x,-.4,N-.6),i=C(Math.floor(z),0,N-1),j=Math.min(i+1,N-1),f=z-i,c=q=>v?q.offsetTop+q.offsetHeight/2:q.offsetLeft+q.offsetWidth/2,s=q=>v?q.offsetHeight-2:q.offsetWidth;
 const pos=L(c(I[i]),c(I[j]),f)+(i==j?f*46:0),sz=Math.min(len-6,L(s(I[i]),s(I[j]),C(f,0,1))),t=len/2-pos,fd=C((len-40)/90,0,1)*24,ln=n.querySelector('.lens').style;n.querySelector('.trk').style.transform=v?`translateY(${t}px)`:`translateX(${t}px)`;n.firstChild.style.setProperty('--k',`#000 ${fd}%,#000 ${100-fd}%`);ln[v?'top':'left']=(len-sz)/2+'px';ln[v?'height':'width']=sz+'px';ln.background=`color-mix(in srgb,${this.S[C(Math.round(z),0,N-1)].c} 45%,transparent)`;I.forEach((q,k)=>q.style.opacity=k<N?.55+.45*C(1-Math.abs(k-z),0,1):.65)}
 place(){const g=this.geo(),{W,H,oc,e,m,r,h,b,top,sb}=g,w=this.wide,duo=this.duo,mac=this.mac,el=this.el;this.g=g;el.classList.toggle('flat',w&&!duo&&oc>.6&&e<.4);
@@ -208,9 +215,10 @@ const wx=w?g.pw*oc:0,wl=mac?0:wx,ww=W-wl,ext=duo&&CFG.strip=='ext',web=this.q('.
 const mt=this.m.to>.5,sbm=duo?(top?14:mt?42:g.sB+52):w?(top||this.o.to>.5?14:mt?36:g.sB+52):mt?(top?14:42):g.sB+52;
 this.all('.pw').forEach((p,i)=>{const d=i-this.x.x;p.style.transform=`translateX(${d*(ww+16)}px)`;p.style.visibility=Math.abs(d)<1.02?'':'hidden';if(ext){p.firstChild.style.right=g.cw+'px';const x=p.children[1];x.style.width=g.cw+'px';x.firstChild.style.width=ww-g.cw+'px';if(!x.firstChild.style.transform)x.firstChild.style.transform='scaleX(-1)'}const s=p.querySelector('.site');if(s){s.style.bottom=sbm+'px';if(ext)s.style.right=g.cw+16+'px'}});
 const pn=this.q('.pn'),sx=(oc-1)*(g.pw+4);if(w)pn.style.transform=`translateX(${sx}px)`;else{const ph=g.px.b-g.px.y;pn.style.transform=`translateY(${(1-this.o.x)*(top?-1:1)*(ph+20)}px)`;pn.style.pointerEvents=oc>.5?'auto':'none';this.q('.pd').style.opacity=oc*.2}
-const pgw=this.q('.pager').clientWidth+12;this.all('.pane').forEach((p,i)=>{p.style.transform=`translateX(${(i-this.z.x)*pgw}px)`;p.style.visibility=Math.abs(i-this.z.x)<1.02?'':'hidden'});
+const pgw=this.q('.pager').clientWidth+12;this.all('.pane').forEach((p,i)=>{p.style.transform=`translateX(${(i-this.z.x)*pgw}px)`;const on=Math.abs(i-this.z.x)<1.02;p.style.visibility=on?'':'hidden';if(on)this.fade(p.querySelector('.ls'))});const fx=C(Math.abs(this.z.x-Math.round(this.z.x))*160,0,20),pe=this.q('.pager');pe.classList.toggle('mv',fx>.1);pe.style.setProperty('--fx',fx+'px');
 const co=this.q('.col').style;co.width=g.cw+'px';co.left=duo?W-g.cw+'px':g.I+'px';co.top=co.bottom=g.I+'px';co.opacity=g.q;co.transform=duo?'':`translateX(${sx}px)`;if(mac)co.borderRadius='18px 0 0 18px';
-const tl=this.q('.tl');if(tl){tl.style.transform=`translate(${g.I+L(12,9,b)+sx}px,${g.I+L(top&&!sb?25:14,14,b)}px)`;tl.style.opacity=oc*(1-e*.4)}
+const iv=this.iv.x,ia=C(iv,0,1),tl=this.q('.tl'),cb=this.q('.cbt'),sn=this.q('.sn');if(tl){const a=Math.max(oc*(1-e*.4),ia);tl.style.transform=`translate(${g.I+12}px,${g.I+g.tly-22*(1-iv)*(1-C(oc*8,0,1))}px)`;tl.style.opacity=a;tl.style.pointerEvents=a>.5?'auto':'none';tl.firstChild.style.opacity=1-oc;sn.style.display=oc>.5?'none':''}
+if(cb){cb.style.transform=`translateY(${-22*(1-iv)}px)`;cb.style.opacity=ia;cb.style.pointerEvents=ia>.5?'auto':'none'}
 const op=duo?1:(1-m*(1-oc))*(1-e),put=(n,x,y,a,s=1)=>{n.style.transform=`translate(${x}px,${y}px) scale(${s})`;n.style.opacity=a;n.style.pointerEvents=a>.5?'auto':'none';n.style.visibility=a<.01?'hidden':''};
 const fw=C(this.fw.x,0,1),fb=fw*b*(duo?1:oc);put(this.q('.bk'),g.bk.x,g.bk.y,op*(this.canBack?1:.45),L(.7,1,op));this.q('.bk').style.pointerEvents=op>.5?'auto':'none';put(this.q('.fw'),g.bk.x,g.bk.y+50*fb,op*fb,L(.7,1,fb));put(this.q('.mo'),g.mo.x,g.mo.y,op,L(.7,1,op));
 // One toolbar, two orientations. First half: Back rises, the strip folds right-to-left into the selected space with More riding its edge. Second half: the same square unfolds bottom-to-top and the address bar settles last.
@@ -227,7 +235,9 @@ rl.style.transform=`translate(${r.w-(sb?L(38,74,ob):38)}px,${cy-18}px)`;rl.style
 const ce=e>.5;if(ce!==this.ce){this.ce=ce;this.all('.cp .rl').forEach((n,i)=>{n.innerHTML=i<this.n?ic(ce?'x':'re'):''})}
 this.q('.sg').style.cssText=`width:${r.w}px;height:${g.sh}px;opacity:${e};visibility:${e<.01?'hidden':'visible'};transform:translate(${r.x}px,${g.above?r.y-g.sh-8:r.y+r.h+8}px) scaleY(${L(.85,1,e)});transform-origin:50% ${g.above?100:0}%`;
 const dm=this.q('.dim').style;dm.opacity=e*.6;dm.right=duo?g.cw+'px':0;dm.pointerEvents=e>.5?'auto':'none';if(w)this.q('.eg').style.left=C(g.pw*oc-8,0,W)+'px';const kb=this.q('.kb');if(kb)kb.style.transform=`translateY(${(1-e)*172}px)`}
-run(){if(this.raf)return;this.last=performance.now();this.raf=requestAnimationFrame(this.f=n=>{const d=C((n-this.last)/1000,0,.032)/4;this.last=n;this.fw.to=this.cur.f?1:0;let busy=0;for(const s of[this.o,this.e,this.m,this.x,this.z,this.b,this.s,this.dy,this.fw]){if(this.hold==s)continue;for(let i=0;i<4;i++){s.v+=(-s.k*(s.x-s.to)-s.c*s.v)*d;s.x+=s.v*d}if(Math.abs(s.x-s.to)<.0006&&Math.abs(s.v)<.01){s.x=s.to;s.v=0}else busy=1}
+// Window controls: hidden at rest, float in from the corner. Same timing as the Windows caption pill.
+isle(on,ms=0){clearTimeout(this.it);const f=()=>{this.iv.to=on;this.run()};ms?this.it=setTimeout(f,ms):f()}
+run(){if(this.raf)return;this.last=performance.now();this.raf=requestAnimationFrame(this.f=n=>{const d=C((n-this.last)/1000,0,.032)/4;this.last=n;this.fw.to=this.cur.f?1:0;let busy=0;for(const s of[this.o,this.e,this.m,this.x,this.z,this.b,this.s,this.dy,this.fw,this.iv]){if(this.hold==s)continue;for(let i=0;i<4;i++){s.v+=(-s.k*(s.x-s.to)-s.c*s.v)*d;s.x+=s.v*d}if(Math.abs(s.x-s.to)<.0006&&Math.abs(s.v)<.01){s.x=s.to;s.v=0}else busy=1}
 if(this.hold!=this.x){if(this.x.to==this.n&&this.x.x>this.n-.02)this.add();else if(this.po&&this.sp.pa==null&&this.x.x==this.x.to)this.caps()}this.place();this.raf=busy?requestAnimationFrame(this.f):0})}
 tab(t){this.x.to=t;if(t<this.n){const s=this.sp;if(this.po&&t==0)s.pa=this.sq;else{s.pa=null;s.a=t-this.po}this.panes();this.reveal()}}
 space(k){this.z.to=k;if(k!=this.k){this.k=k;this.dy.x=0;this.caps();this.reveal()}this.run()}
@@ -249,13 +259,15 @@ if(!w)this.drag(this.q('.gr'),{y:()=>yo(this.g.px.b-this.g.px.y),tap:()=>this.to
 const st=t=>{if(t.closest('[data-ns]')){this.S.push(mkS('新空间#6b7280',9));const k=this.S.length-1,o=this.o.x;this.build();this.o.x=o;this.space(k);return}const i=t.closest('[data-s]');if(i){const k=+i.dataset.s,same=k==this.k;this.space(k);if(!w&&(same||this.o.to<.5))this.toggle()}};
 const hs=this.q('.hs'),vs=this.q('.vs');this.drag(hs,{x:()=>zs(-54,1),tap:st});this.drag(vs,{y:()=>zs(-38,1),tap:st});this.wheel(hs,()=>zs(54));this.wheel(vs,()=>zs(38));
 const at=p=>({x:p.x,y:p.y,h:42});this.q('.mo').onclick=()=>this.mk?this.menu():this.menu('more',at(this.g.mo));const bk=this.q('.bk');bk.oncontextmenu=e=>{e.preventDefault();this.menu('back',at(this.g.bk))};this.drag(bk,{long:()=>this.menu('back',at(this.g.bk)),tap:()=>this.hist(1)});this.q('.fw').onclick=()=>this.hist(-1);
-this.q('.dim').onclick=this.q('.sg').onclick=()=>{this.e.to=0;this.run()};this.q('.web').onclick=()=>{if(!w&&this.o.to>.5)this.toggle(0)};this.q('.web').onpointerdown=()=>this.menu();
+this.q('.dim').onclick=this.q('.sg').onclick=()=>{this.e.to=0;this.run()};this.q('.web').onclick=()=>{if(!w&&this.o.to>.5)this.toggle(0)};this.q('.web').onpointerdown=()=>this.menu();this.el.onpointerdown=e=>{if(this.iv.to&&!e.target.closest('.tl,.cbt,.sn'))this.isle(0)};
+const sn=this.q('.sn');if(sn){let d=null;const ms=e=>e.pointerType=='mouse',inw=this.mac?1:-1;for(const n of[sn,this.q('.tl')||this.q('.cbt')]){n.onpointerenter=e=>{if(ms(e)&&(n==sn||this.iv.to))this.isle(1)};n.onpointerleave=e=>{if(ms(e))this.isle(0,320)}}
+sn.onpointerdown=e=>{if(!ms(e)){d={x:e.clientX,y:e.clientY};try{sn.setPointerCapture(e.pointerId)}catch{}}};sn.onpointermove=e=>{if(d&&Math.max(e.clientY-d.y,(e.clientX-d.x)*inw)>=16){d=null;this.isle(1);this.isle(0,3000)}};sn.onpointerup=sn.onpointercancel=()=>d=null}
 if(w)this.drag(this.q('.eg'),{x:1,tap:()=>this.toggle(),raw:(st,v)=>{const s=this.s;if(st==0){this.hold=s;s.v=0;return this.o.to>.5?s.x:0}if(st==1){this.o.to=v>130?1:0;s.x=C(v,200,460);if(!this.duo)this.b.to=s.x>=350||this.b.to&&s.x>=325?1:0;this.run();this.place()}else{this.hold=null;s.to=this.o.to?s.x:276;if(!this.o.to&&!this.duo)this.b.to=0;this.run()}}})}
 width(v){this.s.to=v;this.o.to=1;if(!this.duo)this.b.to=v>=350?1:0;this.run()}
 }
 const labs=[new Lab(document.getElementById('N'),false),new Lab(document.getElementById('W'),true)];
 function ctl(){const c=document.getElementById('ctl');c.innerHTML=Object.entries(OPT).filter(([k])=>k!='strip'||CFG.dev=='duo').map(([k,[n,o]])=>`<div><small>${tr(n)}</small><span class="seg">${Object.entries(o).map(([v,t])=>`<button data-k="${k}" data-v="${v}" aria-pressed="${CFG[k]==v}">${tr(t)}</button>`).join('')}</span></div>`).join('')+`<div><button class="go" id="tg">${tr('展开 / 收起')}</button>${CFG.dev=='duo'?'':'<button class="go" id="ab">'+tr('加宽 / 还原侧边栏')+'</button>'}</div>`;
-c.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>{CFG[b.dataset.k]=b.dataset.v;ctl();labs.forEach(l=>l.build())});c.querySelector('#tg').onclick=()=>{const v=labs[0].o.to>.5?0:1;labs.forEach(l=>l.toggle(v))};const ab=c.querySelector('#ab');if(ab)ab.onclick=()=>labs[1].width(labs[1].s.to>=350?276:380);document.getElementById('nt').textContent=tr(NOTE[CFG.sem])}
+c.querySelectorAll('[data-k]').forEach(b=>b.onclick=()=>{CFG[b.dataset.k]=b.dataset.v;ctl();labs.forEach(l=>l.build())});c.querySelector('#tg').onclick=()=>{const v=labs[0].o.to>.5?0:1;labs.forEach(l=>l.toggle(v))};const ab=c.querySelector('#ab');if(ab)ab.onclick=()=>labs[1].width(labs[1].s.to>=350?276:380);document.getElementById('nt').textContent=tr(NOTE[CFG.sem]);if(CFG.dev!='duo'){const i=document.createElement('div');i.textContent=tr(NOTE.i);document.getElementById('nt').append(i)}}
 ctl();
 </script>
 </html>

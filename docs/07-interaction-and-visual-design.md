@@ -58,6 +58,7 @@ Both are stored in the shared core settings and apply to wide and narrow alike.
 - The switch is automatic, with hysteresis so it cannot flicker (reference: vertical from 350, back to horizontal below 325). It is not a user setting.
 - **Forward** is a separate button in the vertical toolbar, present only while forward navigation is possible. In the horizontal toolbar it is in Back's long-press / right-click menu, which also lists history.
 - **Transformation, never a cross-fade**: Back rises first; the Spaces strip folds from right to left into the selected Space while More follows its edge; the same square then unfolds from bottom to top, and the address bar settles last. The sequence is one interruptible progress value and runs exactly in reverse.
+- **The sidebar is one continuous surface**: its outer edge never moves during the transformation. The vertical toolbar is a zone inside it that the list makes room for, not a second panel appearing beside it.
 - **iPhone Duo**: the vertical toolbar lives in the system side strip below the camera and status area, and the address capsule has the page edge to itself. Follow the system safe area for the side; never hard-code left or right.
 
 ## 4. Space Switcher
@@ -102,12 +103,14 @@ Structure is shared; material, shape, type, icons and controls are native.
 | Platform | Standard |
 | :--- | :--- |
 | **Windows** | Fluent Design. Mica for the panel, Acrylic for floating chrome, standard list selection with the accent indicator, Fluent corner radii. **The address bar is a rounded rectangle in every state, not a capsule.** Caption buttons follow [03](./03-responsive-ux-and-motion.md) §1 |
-| **macOS** | Liquid Glass. The sidebar floats and the page background continues beneath it. Window controls are the **native traffic lights at the top left**: beside a top address bar, on their own row otherwise, and at the head of the vertical toolbar |
+| **macOS** | Liquid Glass. The sidebar floats and the page background continues beneath it. Window controls are the **native traffic lights at the top left**: beside a top address bar, on their own row otherwise, and at the head of the vertical toolbar. **They stay on the same pixel while the toolbar transforms.** With the sidebar hidden they are hidden too, and return as a floating glass island at that same spot, mirroring the Windows caption island ([03](./03-responsive-ux-and-motion.md) §1) |
 | **iOS / iPadOS** | Liquid Glass capsules with a top progressive blur |
 | **Android** | Material 3 Expressive tonal surfaces, shapes and motion. Do not imitate glass |
 
 - Use platform icon sets and controls. Text characters must not stand in for icons.
 - **Page background extends, page content avoids**: beneath the macOS sidebar and the iPhone Duo side strip, the page background fills to the window edge while content respects the inset. Where the web engine cannot extend it, extend the page edge outward by mirroring and blurring. Never leave an empty band.
+- **Scrolling edges dissolve**: wherever chrome content scrolls or pages past a boundary (tab lists, the sidebar, both Space strips, long menus), it fades out progressively and is never cut by a hard line. The effect appears only on sides that still have content and grows with the distance scrolled, so a list at its end is fully legible. Each platform chooses its own treatment, such as a progressive blur or an alpha fade (reference depth: 24).
+- **The window control island never covers a top address bar**: the bar gives way on that side and stays centered whenever there is room.
 - The page's own bottom controls must stay clear of the chrome. Update that clearance once per settled state, never per frame.
 
 ## 8. Acceptance
@@ -115,10 +118,12 @@ Structure is shared; material, shape, type, icons and controls are native.
 Verify on real devices, in addition to the gates in [06](./06-packaging-assets-and-verification.md):
 
 1. All four combinations of address bar style and position work in both wide and narrow layouts, including an active pinned tab.
-2. Frame-by-frame video of the toolbar transformation shows no cross-fade, no jump at the hand-over and no overlap with the address bar, in both directions and when interrupted.
+2. Frame-by-frame video of the toolbar transformation shows no cross-fade, no jump at the hand-over and no overlap with the address bar, in both directions and when interrupted. The sidebar's outer edge and the macOS traffic lights stay on the same pixel throughout.
 3. During a tab swipe, no capsule leaves its slot, and its contents stay centered in every frame.
 4. The narrow panel can be closed one-handed without starting at a screen edge.
 5. With the keyboard open, the address bar and all visible suggestions are unobstructed.
 6. With 10 or more Spaces, both strips work by touch, touchpad and notched wheel.
-7. Switching between touch and pointer on the same device updates close buttons immediately.
-8. On iPhone Duo, both displays show no empty side band, and page content never sits beneath the toolbar.
+7. Every scrolling region dissolves at an edge that has more content and is crisp at an edge that does not, including during a Space swipe.
+8. The window control island on Windows and macOS works by pointer and by touch pull, and stays hidden otherwise.
+9. Switching between touch and pointer on the same device updates close buttons immediately.
+10. On iPhone Duo, both displays show no empty side band, and page content never sits beneath the toolbar.
