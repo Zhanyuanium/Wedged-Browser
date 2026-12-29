@@ -96,6 +96,11 @@ class AndroidWebViewHost private constructor(
 
     override fun currentLease(slot: Int) = pool.current(slot)
 
+    override fun touch(lease: WebViewLease) {
+        check(Looper.getMainLooper().isCurrentThread)
+        pool.touch(lease)
+    }
+
     override suspend fun acquire(owner: SurfaceOwner): WebViewLease? = withContext(Dispatchers.Main.immediate) {
         require(owner.profile.isNotBlank() && owner.id.isNotBlank())
         val storage = checkpoints

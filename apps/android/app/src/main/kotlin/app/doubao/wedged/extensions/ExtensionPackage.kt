@@ -12,8 +12,10 @@ import app.doubao.wedged.localfiles.validSegment
 import java.io.File
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
+import java.util.Locale
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -35,6 +37,7 @@ internal data class ScriptPlan(
     val grants: Set<String>,
     val connections: List<String>,
     val userMatches: List<String>,
+    val matchAboutBlank: Boolean = false,
 )
 
 internal data class UserscriptEntry(
@@ -135,7 +138,12 @@ private fun JsonObject.stringList(key: String): List<String> {
     }
 }
 
-internal class ExtensionPackage(val info: InstalledExtensionInfo) {
+internal fun extensionMime(path: String, fallback: String?) = when (path.substringAfterLast('.').lowercase()) {
+    "config", "drconf" -> "text/plain"
+    else -> contentType(path, fallback)
+}
+
+internal class ExtensionPackage(val info: InstalledExtensionInfo, locale: Locale = Locale.getDefault()) {
     val id: String = info.extensionId
     val domain: String = "$id.ext.wedged.local"
     val origin: String = "https://$domain"
@@ -182,12 +190,40 @@ internal class ExtensionPackage(val info: InstalledExtensionInfo) {
             permissions.filter(::isHostPattern)
         ).distinct()
 
-    val defaultPopupPath: String? = summary["action"]
-        ?.takeUnless { it is JsonNull }
-        ?.jsonObject
-        ?.optionalString("default_popup")
-        ?.takeIf { it.isNotEmpty() }
-        ?.also(::assetFile)
+    val manifest: JsonObject = if (File(root, "manifest.json").isFile) {
+        Json.parseToJsonElement(assetFile("manifest.json").readText()).jsonObject
+    } else {
+        JsonObject(summary.filterKeys { it !in setOf("extension_id", "origin", "background_module", "userscripts") })
+    }
+
+    val messages: JsonObject = run {
+        val translations = linkedMapOf<String, JsonElement>()
+        val locales = listOfNotNull(
+            if (locale.country.isNotEmpty()) "${locale.language}_${locale.country}" else null,
+            locale.language, manifest.optionalString("default_locale"), "en",
+        ).distinct()
+        for (language in locales) {
+            if (!language.matches(Regex("[a-zA-Z0-9_-]+"))) continue
+            val path = "_locales/$language/messages.json"
+            if (!File(root, path).isFile) continue
+            val file = assetFile(path)
+            if (file.length() > 2L * 1024 * 1024) continue
+            val entries = runCatching {
+                Json.parseToJsonElement(file.readText().removePrefix("\uFEFF")).jsonObject
+            }.getOrNull() ?: continue
+            for ((key, value) in entries) {
+                if (value is JsonObject && value["message"] is JsonPrimitive) {
+                    translations.putIfAbsent(key.lowercase(), value)
+                }
+            }
+        }
+        JsonObject(translations)
+    }
+
+    val defaultPopupPath: String? = sequenceOf(
+        summary["action"], manifest["action"], manifest["browser_action"],
+    ).mapNotNull { (it as? JsonObject)?.optionalString("default_popup") }
+        .firstOrNull { it.isNotEmpty() }?.let(::normalizeManifestAssetPath)
 
     private val backgroundObject: JsonObject? = summary["background"]
         ?.takeUnless { it is JsonNull }
@@ -251,6 +287,9 @@ internal class ExtensionPackage(val info: InstalledExtensionInfo) {
         }
     }
 
+    val declaredScripts = (summary["content_scripts"] as? JsonArray).orEmpty()
+        .flatMap { it.jsonObject.stringList("js") }.map { it.removePrefix("/") }.toSet()
+
     val scripts: List<ScriptPlan> = buildList {
         val entries = summary["content_scripts"]?.takeUnless { it is JsonNull }?.jsonArray ?: return@buildList
         for (index in entries.indices) {
@@ -260,6 +299,7 @@ internal class ExtensionPackage(val info: InstalledExtensionInfo) {
             originRules(manifestMatches)
             val manifestExcludes = entry.stringList("exclude_matches")
             val allFrames = entry.optionalBoolean("all_frames") ?: false
+            val matchBlank = entry.optionalBoolean("match_about_blank") ?: false
             val manifestTiming = normalizeRunAt(entry.optionalString("run_at")) ?: "document_idle"
             val manifestWorld = entry.optionalString("world") ?: "ISOLATED"
             require(manifestWorld == "MAIN" || manifestWorld == "ISOLATED") {
@@ -289,6 +329,7 @@ internal class ExtensionPackage(val info: InstalledExtensionInfo) {
                             matches = manifestMatches,
                             excludes = manifestExcludes,
                             frames = allFrames,
+                            matchAboutBlank = matchBlank,
                             timing = "document_start",
                             pageWorld = false,
                             grants = emptySet(),
@@ -311,6 +352,7 @@ internal class ExtensionPackage(val info: InstalledExtensionInfo) {
                             matches = manifestMatches,
                             excludes = manifestExcludes,
                             frames = allFrames,
+                            matchAboutBlank = matchBlank,
                             timing = manifestTiming,
                             pageWorld = manifestWorld == "MAIN",
                             grants = emptySet(),
@@ -346,6 +388,7 @@ internal class ExtensionPackage(val info: InstalledExtensionInfo) {
                                 matches = manifestMatches,
                                 excludes = excludes,
                                 frames = allFrames,
+                                matchAboutBlank = matchBlank,
                                 timing = timing,
                                 pageWorld = pageWorld,
                                 grants = grants,
@@ -362,8 +405,7 @@ internal class ExtensionPackage(val info: InstalledExtensionInfo) {
 
     private val accessible: List<Regex> = buildList {
         if (!File(root, "manifest.json").isFile) return@buildList
-        val rawManifest = Json.parseToJsonElement(assetFile("manifest.json").readText()).jsonObject
-        val entries = rawManifest["web_accessible_resources"]?.takeUnless { it is JsonNull }?.jsonArray
+        val entries = manifest["web_accessible_resources"]?.takeUnless { it is JsonNull }?.jsonArray
             ?: return@buildList
         for (entry in entries) {
             val patterns = when (entry) {
@@ -378,20 +420,25 @@ internal class ExtensionPackage(val info: InstalledExtensionInfo) {
         }
     }
 
-    fun assets(role: SurfaceRole, current: () -> Boolean): GetHandler {
+    internal fun requestedAsset(path: String, publicOnly: Boolean): File? {
+        if (publicOnly && accessible.none { it.matches(path) }) return null
+        return assetFile(path)
+    }
+
+    fun assets(role: SurfaceRole, current: () -> Boolean, ownsPage: () -> Boolean): GetHandler {
         val loader = WebViewAssetLoader.Builder().setDomain(domain).addPathHandler("/") { path ->
-            if (role == SurfaceRole.Tab && accessible.none { it.matches(path) }) return@addPathHandler missing()
             if (role == SurfaceRole.ExtensionBackground && path == BACKGROUND_DOCUMENT_PATH) {
                 val doc = backgroundDocumentHtml() ?: return@addPathHandler missing()
                 return@addPathHandler html(doc)
             }
-            val file = assetFile(path)
-            val mime = contentType(path, MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension))
+            val publicOnly = role == SurfaceRole.Tab && !ownsPage()
+            val file = requestedAsset(path, publicOnly) ?: return@addPathHandler missing()
+            val mime = extensionMime(path, MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension))
             val headers = mutableMapOf(
                 "Content-Security-Policy" to
                     "script-src 'self' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'",
             )
-            if (role == SurfaceRole.Tab) headers["Access-Control-Allow-Origin"] = "*"
+            if (publicOnly) headers["Access-Control-Allow-Origin"] = "*"
             WebResourceResponse(mime, null, 200, "OK", headers, file.inputStream())
         }.build()
         return GetHandler { request ->

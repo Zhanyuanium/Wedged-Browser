@@ -14,6 +14,7 @@
             android:name=".pwa.PwaStandaloneActivity"
             android:exported="true"
             android:documentLaunchMode="always"
+            android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout" />
         <activity
             android:name=".MainActivity"
@@ -29,7 +30,56 @@
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="content" android:mimeType="text/html" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:mimeType="text/html" />
+                <data android:mimeType="application/xhtml+xml" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="text/xml" />
+                <data android:mimeType="application/xml" />
+                <data android:mimeType="image/svg+xml" />
+                <data android:mimeType="application/json" />
+            </intent-filter>
+            <!-- Keep suffix constraints separate from the MIME-only match above. -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="file" />
+                <data android:scheme="content" />
+                <data android:host="*" android:mimeType="*/*" />
+                <data android:pathSuffix=".html" />
+                <data android:pathSuffix=".htm" />
+                <data android:pathSuffix=".xhtml" />
+                <data android:pathSuffix=".xht" />
+                <data android:pathSuffix=".txt" />
+                <data android:pathSuffix=".svg" />
+                <data android:pathSuffix=".xml" />
+                <data android:pathSuffix=".json" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="file" android:host="*" />
+                <data android:pathSuffix=".html" />
+                <data android:pathSuffix=".htm" />
+                <data android:pathSuffix=".xhtml" />
+                <data android:pathSuffix=".xht" />
+                <data android:pathSuffix=".txt" />
+                <data android:pathSuffix=".svg" />
+                <data android:pathSuffix=".xml" />
+                <data android:pathSuffix=".json" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="text/plain" />
+                <data android:mimeType="text/html" />
+                <data android:mimeType="application/xhtml+xml" />
+                <data android:mimeType="text/xml" />
+                <data android:mimeType="application/xml" />
+                <data android:mimeType="image/svg+xml" />
+                <data android:mimeType="application/json" />
+                <data android:mimeType="text/markdown" />
             </intent-filter>
         </activity>
     </application>

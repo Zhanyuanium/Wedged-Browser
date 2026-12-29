@@ -236,6 +236,12 @@ internal class BrowserSurface(
         suspended = previous?.suspended ?: false
         muted = previous?.muted ?: false
         loadState.syncInitialLoading((previous?.loading == true) && pageUrl(view.url) != null && view.progress < 100)
+        val zoomable = owner.role == SurfaceRole.Tab || owner.role == SurfaceRole.Pwa
+        view.settings.apply {
+            setSupportZoom(zoomable)
+            builtInZoomControls = zoomable
+            displayZoomControls = false
+        }
         view.webViewClient = Client()
         view.webChromeClient = object : WebChromeClient() {
             override fun onReceivedTitle(view: WebView, title: String?) {

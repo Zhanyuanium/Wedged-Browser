@@ -229,7 +229,7 @@ class ChromeTest {
         assertTrue(isExternalHtmlViewIntent(Intent.ACTION_VIEW, "content", "text/html"))
         assertTrue(isExternalHtmlViewIntent(Intent.ACTION_VIEW, "content", "text/html; charset=utf-8"))
         assertTrue(isExternalHtmlViewIntent(Intent.ACTION_VIEW, "content", null))
-        assertFalse(isExternalHtmlViewIntent(Intent.ACTION_VIEW, "file", "text/html"))
+        assertTrue(isExternalHtmlViewIntent(Intent.ACTION_VIEW, "file", "text/html"))
         assertFalse(isExternalHtmlViewIntent(Intent.ACTION_VIEW, "https", "text/html"))
         assertFalse(isExternalHtmlViewIntent(Intent.ACTION_VIEW, "content", "image/png"))
         assertFalse(isExternalHtmlViewIntent(Intent.ACTION_MAIN, "content", "text/html"))
@@ -389,7 +389,6 @@ private class FakeLocalProjectService : LocalProjectService {
     override val revokedProjectIds = MutableStateFlow<Set<String>>(emptySet())
     override suspend fun authorize(tree: Uri, entryRelativePath: String): LocalProjectInfo = error("unused")
     override suspend fun attach(projectId: String, lease: WebViewLease) = AutoCloseable {}
-    override suspend fun openExternalHtml(file: Uri, lease: WebViewLease) = AutoCloseable {}
     override fun dismissPrompt(prompt: FolderPrompt) { folderPrompt.compareAndSet(prompt, null) }
     override suspend fun authorizeAndReload(prompt: FolderPrompt, tree: Uri) = AutoCloseable {}
     override suspend fun revoke(projectId: String) { revokedProjectIds.value += projectId }

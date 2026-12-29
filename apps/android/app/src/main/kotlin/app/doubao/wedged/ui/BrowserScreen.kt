@@ -1,6 +1,5 @@
 package app.doubao.wedged.ui
 
-import android.net.Uri
 import android.window.BackEvent
 import android.window.OnBackAnimationCallback
 import android.window.OnBackInvokedDispatcher
@@ -14,7 +13,6 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.key.*
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -22,7 +20,10 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.unit.dp
 import app.doubao.wedged.core.*
+import app.doubao.wedged.localfiles.AndroidLocalDocuments
+import app.doubao.wedged.localfiles.OpenRequest
 import app.doubao.wedged.motion.*
+import kotlinx.coroutines.channels.ReceiveChannel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -31,14 +32,14 @@ import kotlinx.coroutines.withContext
  * The caller supplies the actual pool profile and optional document/manifest metadata.
  */
 @Composable
-fun BrowserScreen(
+internal fun BrowserScreen(
     services: PlatformServices,
     profile: String,
     modifier: Modifier = Modifier,
     parentEntry: String? = null,
     pwaCandidate: PwaManifestCandidate? = null,
-    externalHtml: Uri? = null,
-    onExternalHtmlConsumed: () -> Unit = {},
+    documents: AndroidLocalDocuments,
+    pending: ReceiveChannel<OpenRequest>,
 ) {
     val context = LocalContext.current
     val colors = if (isSystemInDarkTheme()) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
@@ -51,11 +52,18 @@ fun BrowserScreen(
             provided ?: BrowserMotionController()
         }
         val projection = services.core.viewModel.collectAsState()
-        val session = remember { BrowserSession(services, profile, motion, scope, projection) }
-        LaunchedEffect(session, externalHtml) {
-            if (externalHtml != null) {
-                session.openExternalHtml(externalHtml)
-                onExternalHtmlConsumed()
+        val session = remember { BrowserSession(services, profile, motion, scope, projection, documents) }
+        LaunchedEffect(session, pending) {
+            for (request in pending) {
+                try { session.openIncoming(request) } catch (e: Exception) { session.report(e) }
+            }
+        }
+        LaunchedEffect(session, documents) {
+            services.core.viewModel.collect { state ->
+                if (documents.tabs.isNotEmpty()) {
+                    val live = state.spaces.flatMap { it.tabs }.mapTo(HashSet()) { it.id }
+                    for (id in documents.tabs.keys.toList()) if (id !in live) documents.tabs.remove(id)
+                }
             }
         }
         MaterialTheme(colorScheme = colors, motionScheme = expressive) {
@@ -72,7 +80,6 @@ private fun BrowserSession.Window(parentEntry: String?, candidate: PwaManifestCa
     val direction = LocalLayoutDirection.current
     val gestures = WindowInsets.systemGestures.union(WindowInsets.displayCutout)
     val safe = WindowInsets.systemBars.union(WindowInsets.displayCutout)
-    val backdrop = rememberGraphicsLayer()
     val requester = remember { FocusRequester() }
     val scrollFactor = android.view.ViewConfiguration.get(LocalContext.current).scaledHorizontalScrollFactor
     val visual = motion.center
@@ -156,9 +163,9 @@ private fun BrowserSession.Window(parentEntry: String?, candidate: PwaManifestCa
         }) {
             val center = visual?.takeIf { it.first == MotionTrack.Tabs }?.second ?: model.activeTabId
             val selectedSpace = visual?.takeIf { it.first == MotionTrack.Spaces }?.second ?: model.activeSpaceId
-            Pages(stage, center, backdrop, stage.wide && panel == Panel.Inspector)
+            Pages(stage, center, stage.wide && panel == Panel.Inspector)
             NavigationTree(stage, selectedSpace, drawerVisible)
-            AddressBar(stage, center, backdrop)
+            AddressBar(stage, center)
             Panels(stage, parentEntry, candidate)
             error?.let { message ->
                 Snackbar(Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(12.dp),

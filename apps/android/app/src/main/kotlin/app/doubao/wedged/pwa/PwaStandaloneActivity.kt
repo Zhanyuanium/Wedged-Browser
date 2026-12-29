@@ -9,11 +9,18 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.lifecycle.Lifecycle
@@ -144,6 +151,7 @@ class PwaStandaloneActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        enableEdgeToEdge()
         lifecycleScope.launch {
             try {
                 val incoming = intent
@@ -164,20 +172,29 @@ class PwaStandaloneActivity : ComponentActivity() {
                     bind = { view ->
                         register(host, view, app, origin)
                         setContent {
-                            host.Viewport(view, Modifier.fillMaxSize()) {}
-                            if (ask.value) AlertDialog(
-                                onDismissRequest = { completePermission(false) },
-                                text = { Text("允许 $origin 在前台发送通知？") },
-                                confirmButton = {
-                                    TextButton(onClick = {
-                                        ask.value = false
-                                        permission.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                    }) { Text("允许") }
-                                },
-                                dismissButton = {
-                                    TextButton(onClick = { completePermission(false) }) { Text("拒绝") }
-                                },
-                            )
+                            val colors = if (isSystemInDarkTheme()) {
+                                dynamicDarkColorScheme(this@PwaStandaloneActivity)
+                            } else {
+                                dynamicLightColorScheme(this@PwaStandaloneActivity)
+                            }
+                            MaterialTheme(colorScheme = colors) {
+                                Surface(Modifier.fillMaxSize()) {
+                                    host.Viewport(view, Modifier.fillMaxSize().safeDrawingPadding()) {}
+                                    if (ask.value) AlertDialog(
+                                        onDismissRequest = { completePermission(false) },
+                                        text = { Text("允许 $origin 在前台发送通知？") },
+                                        confirmButton = {
+                                            TextButton(onClick = {
+                                                ask.value = false
+                                                permission.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                            }) { Text("允许") }
+                                        },
+                                        dismissButton = {
+                                            TextButton(onClick = { completePermission(false) }) { Text("拒绝") }
+                                        },
+                                    )
+                                }
+                            }
                         }
                         host.load(view, app.startUrl)
                     },
