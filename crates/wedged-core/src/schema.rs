@@ -197,6 +197,8 @@ pub struct BrowserViewModel {
 pub const SUSPEND: &str = "memory.suspendAfterSeconds";
 pub const DISPOSE: &str = "memory.disposeAfterSeconds";
 pub const SEARCH: &str = "ux.searchEngine";
+pub const ADDRESS_BAR_STYLE: &str = "address_bar.style";
+pub const ADDRESS_BAR_POSITION: &str = "address_bar.position";
 
 pub(crate) fn defaults() -> std::collections::BTreeMap<String, String> {
     [
@@ -204,6 +206,8 @@ pub(crate) fn defaults() -> std::collections::BTreeMap<String, String> {
         (SUSPEND, "300"),
         (DISPOSE, "1800"),
         ("ux.sidebarCollapsible", "true"),
+        (ADDRESS_BAR_STYLE, "independent"),
+        (ADDRESS_BAR_POSITION, "bottom"),
         (SEARCH, "https://www.bing.com/search?q={query}"),
         ("sync.enabled", "false"),
     ]
@@ -222,6 +226,8 @@ pub(crate) fn valid_setting(key: &str, value: &str) -> bool {
         "adblock.enabled" | "ux.sidebarCollapsible" | "sync.enabled" => {
             matches!(value, "true" | "false")
         }
+        ADDRESS_BAR_STYLE => matches!(value, "independent" | "integrated"),
+        ADDRESS_BAR_POSITION => matches!(value, "bottom" | "top"),
         _ => !key.trim().is_empty(),
     }
 }
@@ -274,6 +280,22 @@ pub fn settings(model: &Model) -> Vec<SettingDescriptor> {
             "Allow the sidebar to collapse.",
             Toggle,
             &[],
+        ),
+        descriptor(
+            ADDRESS_BAR_STYLE,
+            "Address Bar",
+            "Address bar style",
+            "Keep the address bar independent or integrate it into the active tab row.",
+            Choice,
+            &["independent", "integrated"],
+        ),
+        descriptor(
+            ADDRESS_BAR_POSITION,
+            "Address Bar",
+            "Address bar position",
+            "Dock the address bar at the bottom or top of the panel and viewport.",
+            Choice,
+            &["bottom", "top"],
         ),
         descriptor(
             SEARCH,

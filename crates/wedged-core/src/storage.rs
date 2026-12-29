@@ -290,7 +290,7 @@ fn load(conn: &Connection, device: &str) -> Result<Model> {
                 Entity::Tab(t) => {
                     model.tabs.insert(id, t);
                 }
-                Entity::Setting { key, value } => {
+                Entity::Setting { key, value } if schema::valid_setting(&key, &value) => {
                     model.settings.insert(key, value);
                 }
                 Entity::Extension(e) => {

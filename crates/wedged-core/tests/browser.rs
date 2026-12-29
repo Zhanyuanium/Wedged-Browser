@@ -848,3 +848,202 @@ fn local_file_uris_navigate_persist_sync_and_reject_unsafe_schemes() -> Result<(
     std::fs::remove_file(path).unwrap();
     Ok(())
 }
+
+#[test]
+fn address_bar_preferences_validate_persist_and_sync() -> Result<()> {
+    let mut model = Model::new("device");
+    assert_eq!(model.setting(ADDRESS_BAR_STYLE), Some("independent"));
+    assert_eq!(model.setting(ADDRESS_BAR_POSITION), Some("bottom"));
+
+    let descriptors = schema::settings(&model);
+    let style_desc = descriptors
+        .iter()
+        .find(|d| d.key == "address_bar.style")
+        .expect("missing address_bar.style descriptor");
+    assert_eq!(style_desc.section, "Address Bar");
+    assert_eq!(style_desc.title, "Address bar style");
+    assert!(!style_desc.description.is_empty());
+    assert_eq!(style_desc.kind, SettingItemKind::Choice);
+    assert!(!style_desc.bool_value);
+    assert_eq!(style_desc.string_value, "independent");
+    assert_eq!(style_desc.choices, ["independent", "integrated"]);
+
+    let pos_desc = descriptors
+        .iter()
+        .find(|d| d.key == "address_bar.position")
+        .expect("missing address_bar.position descriptor");
+    assert_eq!(pos_desc.section, "Address Bar");
+    assert_eq!(pos_desc.title, "Address bar position");
+    assert!(!pos_desc.description.is_empty());
+    assert_eq!(pos_desc.kind, SettingItemKind::Choice);
+    assert!(!pos_desc.bool_value);
+    assert_eq!(pos_desc.string_value, "bottom");
+    assert_eq!(pos_desc.choices, ["bottom", "top"]);
+
+    for (key, bad) in [
+        (ADDRESS_BAR_STYLE, ""),
+        (ADDRESS_BAR_STYLE, "separate"),
+        (ADDRESS_BAR_STYLE, "merged"),
+        (ADDRESS_BAR_STYLE, "Independent"),
+        (ADDRESS_BAR_STYLE, " independent "),
+        (ADDRESS_BAR_POSITION, ""),
+        (ADDRESS_BAR_POSITION, "left"),
+        (ADDRESS_BAR_POSITION, "right"),
+        (ADDRESS_BAR_POSITION, "Top"),
+        (ADDRESS_BAR_POSITION, " bottom "),
+    ] {
+        let before = model.clone();
+        let effects = update(
+            &mut model,
+            Event {
+                now_unix_ms: 1000,
+                action: Action::UpdateSetting {
+                    key: key.into(),
+                    value: bad.into(),
+                },
+            },
+        );
+        assert_eq!(effects, [Effect::Rejected("invalid setting")]);
+        assert_eq!(model, before);
+    }
+
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("target")
+        .join(format!("{}.db", new_id()));
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let core = CoreRuntime::open(&path)?;
+    assert_eq!(
+        core.get_setting("address_bar.style")?.as_deref(),
+        Some("independent")
+    );
+    assert_eq!(
+        core.get_setting("address_bar.position")?.as_deref(),
+        Some("bottom")
+    );
+
+    assert!(
+        core.update_setting("address_bar.style", "separate")
+            .is_err()
+    );
+    assert!(
+        core.update_setting("address_bar.position", "middle")
+            .is_err()
+    );
+
+    for (style, pos) in [
+        ("integrated", "bottom"),
+        ("independent", "top"),
+        ("integrated", "top"),
+    ] {
+        core.update_setting("address_bar.style", style)?;
+        core.update_setting("address_bar.position", pos)?;
+        assert_eq!(
+            core.get_setting("address_bar.style")?.as_deref(),
+            Some(style)
+        );
+        assert_eq!(
+            core.get_setting("address_bar.position")?.as_deref(),
+            Some(pos)
+        );
+    }
+
+    let ops = core.pending_ops(100)?;
+    let style_ops: Vec<_> = ops
+        .iter()
+        .filter(|op| {
+            matches!(
+                &op.payload,
+                Some(Entity::Setting { key, .. }) if key == "address_bar.style"
+            )
+        })
+        .collect();
+    let pos_ops: Vec<_> = ops
+        .iter()
+        .filter(|op| {
+            matches!(
+                &op.payload,
+                Some(Entity::Setting { key, .. }) if key == "address_bar.position"
+            )
+        })
+        .collect();
+    assert_eq!(style_ops.len(), 3);
+    assert!(
+        style_ops
+            .iter()
+            .all(|op| op.entity_id == style_ops[0].entity_id)
+    );
+    assert_eq!(pos_ops.len(), 3);
+    assert!(
+        pos_ops
+            .iter()
+            .all(|op| op.entity_id == pos_ops[0].entity_id)
+    );
+
+    let replica = CoreRuntime::in_memory()?;
+    for (key, bad) in [
+        ("address_bar.style", "separate"),
+        ("address_bar.style", ""),
+        ("address_bar.position", "left"),
+        ("address_bar.position", "TOP"),
+    ] {
+        let mut forged = style_ops[0].clone();
+        forged.op_id = new_id();
+        forged.entity_id = new_id();
+        forged.payload = Some(Entity::Setting {
+            key: key.into(),
+            value: bad.into(),
+        });
+        assert!(replica.apply_remote_op(forged).is_err());
+    }
+    assert_eq!(
+        replica.get_setting("address_bar.style")?.as_deref(),
+        Some("independent")
+    );
+    assert_eq!(
+        replica.get_setting("address_bar.position")?.as_deref(),
+        Some("bottom")
+    );
+
+    for op in ops {
+        replica.apply_remote_op(op)?;
+    }
+    assert_eq!(
+        replica.get_setting("address_bar.style")?.as_deref(),
+        Some("integrated")
+    );
+    assert_eq!(
+        replica.get_setting("address_bar.position")?.as_deref(),
+        Some("top")
+    );
+
+    drop(core);
+    let reopened = CoreRuntime::open(&path)?;
+    assert_eq!(
+        reopened.get_setting("address_bar.style")?.as_deref(),
+        Some("integrated")
+    );
+    assert_eq!(
+        reopened.get_setting("address_bar.position")?.as_deref(),
+        Some("top")
+    );
+    let restored_settings = reopened.get_settings()?;
+    assert_eq!(
+        restored_settings
+            .iter()
+            .find(|s| s.key == "address_bar.style")
+            .unwrap()
+            .string_value,
+        "integrated"
+    );
+    assert_eq!(
+        restored_settings
+            .iter()
+            .find(|s| s.key == "address_bar.position")
+            .unwrap()
+            .string_value,
+        "top"
+    );
+    drop(reopened);
+    std::fs::remove_file(path).unwrap();
+    Ok(())
+}

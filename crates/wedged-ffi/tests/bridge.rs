@@ -843,3 +843,65 @@ fn direct_file_uris_roundtrip_across_omnibar_navigation_and_sqlite_restart() {
         })
     );
 }
+
+#[test]
+fn address_bar_settings_roundtrip_over_ffi_wire() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = path(&dir.path().join("settings.db"));
+    let engine = WedgedEngine::open(db.clone(), None).unwrap();
+
+    let initial: Vec<SettingDescriptor> = decode(engine.get_settings().unwrap());
+    let style = initial
+        .iter()
+        .find(|s| s.key == "address_bar.style")
+        .unwrap();
+    assert_eq!(style.kind, SettingItemKind::Choice);
+    assert_eq!(style.string_value, "independent");
+    assert_eq!(style.choices, ["independent", "integrated"]);
+
+    let position = initial
+        .iter()
+        .find(|s| s.key == "address_bar.position")
+        .unwrap();
+    assert_eq!(position.kind, SettingItemKind::Choice);
+    assert_eq!(position.string_value, "bottom");
+    assert_eq!(position.choices, ["bottom", "top"]);
+
+    assert!(
+        engine
+            .update_setting("address_bar.style".into(), "floating".into())
+            .is_err()
+    );
+    assert!(
+        engine
+            .update_setting("address_bar.position".into(), "left".into())
+            .is_err()
+    );
+
+    engine
+        .update_setting("address_bar.style".into(), "integrated".into())
+        .unwrap();
+    engine
+        .update_setting("address_bar.position".into(), "top".into())
+        .unwrap();
+    assert!(engine.close_with_timeout_ms(500));
+
+    let reopened = WedgedEngine::open(db, None).unwrap();
+    let persisted: Vec<SettingDescriptor> = decode(reopened.get_settings().unwrap());
+    assert_eq!(
+        persisted
+            .iter()
+            .find(|s| s.key == "address_bar.style")
+            .unwrap()
+            .string_value,
+        "integrated"
+    );
+    assert_eq!(
+        persisted
+            .iter()
+            .find(|s| s.key == "address_bar.position")
+            .unwrap()
+            .string_value,
+        "top"
+    );
+}
