@@ -1,112 +1,89 @@
 package app.doubao.wedged.ui
 
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.geometry.CornerRadius
-import androidx.compose.ui.geometry.RoundRect
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.*
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Density
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import app.doubao.wedged.core.*
+import app.doubao.wedged.motion.NEW_TAB_SENTINEL_ID
 import kotlinx.coroutines.delay
+import kotlin.math.abs
 
 /**
- * Clips the capsule at its animated visual bounds inside a stable measurement box so 120 Hz
- * pull-up and anchor springs run purely in the RenderNode layer phase without remeasuring layout.
+ * Doc 07 §2: The single unified Address Bar object across all four states and all four
+ * (`style` by `position`) user preference combinations.
  */
-private data class CenteredRoundedShape(
-    val widthPx: Float,
-    val heightPx: Float,
-    val cornerPx: Float,
-) : Shape {
-    override fun createOutline(
-        size: Size,
-        layoutDirection: LayoutDirection,
-        density: Density,
-    ): Outline {
-        val w = widthPx.coerceIn(1f, size.width.coerceAtLeast(1f))
-        val h = heightPx.coerceIn(1f, size.height.coerceAtLeast(1f))
-        val left = (size.width - w) / 2f
-        val top = (size.height - h) / 2f
-        val radius = cornerPx.coerceIn(0f, minOf(w, h) / 2f)
-        return Outline.Rounded(RoundRect(left, top, left + w, top + h, CornerRadius(radius, radius)))
-    }
-}
-
 @Composable
-internal fun BrowserSession.AddressBar(stage: Stage, center: String?) {
-    val scheme = MaterialTheme.motionScheme
-    val spatial = scheme.defaultSpatialSpec<Float>()
-    val anchor by motion.anchor.collectAsState()
-    val destination = stage.anchor(anchor)
-    val x by animateFloatAsState(destination.x, spatial)
-    val y by animateFloatAsState(destination.y, spatial)
-    val width by animateFloatAsState(destination.width, spatial)
-    val height by animateFloatAsState(destination.height, spatial)
-    val editing by animateFloatAsState(if (focused) 1f else 0f, scheme.fastEffectsSpec())
-    val side by animateFloatAsState(if (stage.wide) 1f else -1f, spatial)
+internal fun BrowserSession.AddressBar(
+    stage: Stage,
+    layout: ChromeLayout,
+    swipeSequence: List<String>,
+    centerId: String?,
+    panelOpenProgress: Float,
+    onMeasuredSuggestionsHeight: (Float) -> Unit,
+) {
     val density = LocalDensity.current
-    val suggestionWidth by animateDpAsState(
-        targetValue = with(density) { destination.width.toDp() },
-        animationSpec = scheme.defaultSpatialSpec(),
-    )
-    val ime = WindowInsets.ime
     val focus = remember { FocusRequester() }
     val manager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
-    val space = motion.center?.takeIf { it.first == MotionTrack.Spaces && !stage.wide }?.let { selection ->
-        model.spaces.find { it.id == selection.second }
-    } ?: model.space
-    val tabs = remember(space) { space?.tabs.orEmpty() }
-    val index = tabs.indexOfFirst { it.id == center }
-    val narrow = !stage.wide
-    val compact = stage.wide && collapsed && !focused
-    val row by remember { derivedStateOf { motion.drawerProgress > .95f } }
-    fun pull() = if (narrow && !focused) {
-        motion.drawerProgress * (if (panel == null) 1f - motion.backProgress else 1f)
-    } else 0f
-    fun barWidth() = width + (stage.width - 32 * stage.density - width) * pull()
-    fun barHeight() = height - 6 * stage.density * pull()
-    fun barY(): Float {
-        val lift = if (narrow) (ime.getBottom(density) - stage.bottom).coerceAtLeast(0f) else 0f
-        return y - lift * editing - pull() * stage.pullDistance
+
+    val oc = panelOpenProgress.coerceIn(0f, 1f)
+    val editing = motion.editProgress.coerceIn(0f, 1f)
+    val minimized = (motion.shrink * (1f - oc) * (1f - editing)).coerceIn(0f, 1f)
+    val mergedOpenWeight = if (stage.style == AddressBarStyle.Integrated) {
+        (oc * (1f - editing)).coerceIn(0f, 1f)
+    } else {
+        0f
     }
-    fun scale() = if (narrow) 1f - motion.shrink * .2f * (1f - editing) * (1f - pull()) else 1f
-    fun barX(i: Int): Float {
-        val shift = if (motion.flight.value?.track == MotionTrack.Spaces && narrow) {
-            -motion.progress * stage.spaces.stride
-        } else 0f
-        return x + stage.tabs.offset(i, motion.tabProgress()) + shift
+
+    val flightState by motion.flight.collectAsState()
+    val spaceFlightActive = flightState?.track == MotionTrack.Spaces && abs(motion.progress) > 0.004f
+    val hideDuringIntegratedSpaceSwap =
+        stage.style == AddressBarStyle.Integrated && spaceFlightActive && oc > 0.96f && editing < 0.03f
+
+    val rect = layout.addressRect
+    SideEffect {
+        zones.addressSlot = layout.addressHitPill.toBoxRect()
+        zones.pills[1] = layout.addressHitPill
+        zones.pills[0] = null
+        zones.pills[2] = null
     }
 
     var suggestions by remember { mutableStateOf(emptyList<OmniBarSuggestion>()) }
     var resultFor by remember { mutableStateOf("") }
+
     fun dismissEditor() {
         focused = false
         manager.clearFocus()
         keyboard?.hide()
     }
+
     LaunchedEffect(focused) {
         if (focused) {
+            floatingMenu = null
             focus.requestFocus()
             keyboard?.show()
         } else {
@@ -114,18 +91,26 @@ internal fun BrowserSession.AddressBar(stage: Stage, center: String?) {
             keyboard?.hide()
         }
     }
+
     val suggestionInput = query.text
     val local = localInput(suggestionInput)
     LaunchedEffect(focused, suggestionInput, lease, local) {
         if (!focused) return@LaunchedEffect
         if (local) {
-            suggestions = listOf(OmniBarSuggestion(
-                "local-document", OmniBarSuggestionKind.NavigateUrl, "打开本地文件", suggestionInput, suggestionInput, 100,
-            ))
+            suggestions = listOf(
+                OmniBarSuggestion(
+                    "local-document",
+                    OmniBarSuggestionKind.NavigateUrl,
+                    "打开本地文件",
+                    suggestionInput,
+                    suggestionInput,
+                    100,
+                ),
+            )
             resultFor = suggestionInput
             return@LaunchedEffect
         }
-        delay(65)
+        delay(50)
         if (!focused || query.text != suggestionInput) return@LaunchedEffect
         try {
             val ranked = core.queryOmniBar(suggestionInput, 8)
@@ -133,8 +118,15 @@ internal fun BrowserSession.AddressBar(stage: Stage, center: String?) {
                 suggestions = ranked
                 resultFor = suggestionInput
             }
-        } catch (e: Exception) { report(e) }
+        } catch (e: Exception) {
+            report(e)
+        }
     }
+
+    LaunchedEffect(suggestions.isEmpty(), focused) {
+        if (!focused || suggestions.isEmpty()) onMeasuredSuggestionsHeight(0f)
+    }
+
     fun go() {
         val input = query.text
         val target = current()
@@ -148,135 +140,548 @@ internal fun BrowserSession.AddressBar(stage: Stage, center: String?) {
             return
         }
         perform {
-            val options = if (resultFor == input) suggestions else core.queryOmniBar(input, 1)
+            val options = if (resultFor == input && suggestions.isNotEmpty()) {
+                suggestions
+            } else {
+                core.queryOmniBar(input, 1)
+            }
             if (focused && query.text == input && target == current()) {
-                options.firstOrNull()?.let {
-                    manager.clearFocus()
-                    keyboard?.hide()
-                    submit(it)
-                }
+                val chosen = options.firstOrNull() ?: OmniBarSuggestion(
+                    id = "direct",
+                    kind = OmniBarSuggestionKind.NavigateUrl,
+                    title = input.trim(),
+                    subtitle = input.trim(),
+                    urlOrAction = if ("://" in input) input.trim() else "https://${input.trim()}",
+                    score = 1,
+                )
+                manager.clearFocus()
+                keyboard?.hide()
+                submit(chosen)
             }
         }
     }
 
-    if (focused) {
-        Box(Modifier.fillMaxSize().graphicsLayer { alpha = .22f * editing * (1f - motion.backProgress) }
-            .background(MaterialTheme.colorScheme.scrim).clickable { dismissEditor() })
+    // Editor background scrim
+    if (focused || editing > 0.01f) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = 0.28f * editing * (1f - motion.backProgress) }
+                .background(MaterialTheme.colorScheme.scrim)
+                .then(
+                    if (focused) {
+                        Modifier.clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                        ) { dismissEditor() }
+                    } else Modifier,
+                ),
+        )
     }
 
-    if (suggestions.isNotEmpty() && (focused || editing > .01f)) {
-        Surface(Modifier.requiredWidth(suggestionWidth).graphicsLayer {
-            translationX = x - size.width / 2
-            translationY = barY() - size.height / 2 + side * (size.height / 2 + height / 2 + 8.dp.toPx())
-            alpha = (editing * kotlin.math.abs(side) * (1f - motion.backProgress)).coerceIn(0f, 1f)
-            scaleY = .8f + .2f * alpha
-            scaleX = .95f + .05f * alpha
-            transformOrigin = TransformOrigin(.5f, if (side > 0f) 0f else 1f)
-        }, shape = RoundedCornerShape(24.dp), tonalElevation = 6.dp) {
-            LazyColumn(Modifier.heightIn(max = 280.dp)) {
+    // Ranked suggestions surface moving together with the address bar & clearing IME/safe area (Doc 07 §2.2 & §8.5)
+    val minOneRowPx = 44f * stage.density
+    if (suggestions.isNotEmpty() && layout.suggestionsMaxHeightPx >= minOneRowPx && (focused || editing > 0.01f)) {
+        val sugWidthDp = with(density) { rect.width.toDp() }
+        val maxSugHeightDp = with(density) { layout.suggestionsMaxHeightPx.toDp() }
+        val listState = rememberLazyListState()
+        Surface(
+            modifier = Modifier
+                .requiredWidth(sugWidthDp)
+                .heightIn(max = maxSugHeightDp)
+                .onSizeChanged { onMeasuredSuggestionsHeight(it.height.toFloat()) }
+                .graphicsLayer {
+                    val gap = 8.dp.toPx()
+                    translationX = rect.left
+                    val rawTop = if (layout.suggestionsAbove) {
+                        rect.top - size.height - gap
+                    } else {
+                        rect.bottom + gap
+                    }
+                    translationY = rawTop.coerceAtLeast(stage.safeTopPx)
+                    val vis = (editing * (1f - motion.backProgress)).coerceIn(0f, 1f)
+                    alpha = vis
+                    scaleY = 0.88f + 0.12f * vis
+                    transformOrigin = TransformOrigin(0.5f, if (layout.suggestionsAbove) 1f else 0f)
+                    shadowElevation = 8.dp.toPx() * vis
+                },
+            shape = RoundedCornerShape(24.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+        ) {
+            LazyColumn(
+                state = listState,
+                contentPadding = PaddingValues(6.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalEdgeDissolve(listState, maxDepth = 24.dp),
+            ) {
                 items(suggestions, key = { it.id }) { item ->
-                    Column(Modifier.fillMaxWidth().clickable(enabled = focused && resultFor == query.text) {
-                        manager.clearFocus()
-                        keyboard?.hide()
-                        if (local) submitLocal(suggestionInput) else submit(item)
-                    }.padding(horizontal = 20.dp, vertical = 10.dp)) {
-                        Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        Text(item.subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.primary)
-                    }
+                    SuggestionRow(
+                        item = item,
+                        onClick = {
+                            if (!focused) return@SuggestionRow
+                            manager.clearFocus()
+                            keyboard?.hide()
+                            if (local) submitLocal(suggestionInput) else submit(item)
+                        },
+                    )
                 }
             }
         }
     }
 
-    // Discrete stable envelope per anchor: zero per-frame layout remeasurement during pull/spring.
-    val boxWidthPx = if (narrow && !focused) {
-        maxOf(destination.width, stage.width - 32f * stage.density)
-    } else {
-        destination.width
-    }
-    val boxHeightPx = destination.height
-    val boxWidthDp = with(density) { boxWidthPx.toDp() }
-    val boxHeightDp = with(density) { boxHeightPx.toDp() }
-
-    for (i in -1..1) {
-        val tab = if (row && i == 0) space?.hero(center) else tabs.getOrNull(index + i)
-        if (i != 0 && (!narrow || tab == null || index < 0)) continue
-        key(i) {
-            DisposableEffect(zones) { onDispose { zones.pills[i + 1] = null } }
-            Box(Modifier.requiredSize(boxWidthDp, boxHeightDp).graphicsLayer {
-                val currentPull = pull()
-                val targetW = barWidth()
-                val targetH = barHeight()
-                val factor = scale()
-                val stretchX = (targetW / size.width.coerceAtLeast(1f)).coerceAtLeast(1f)
-                val stretchY = (targetH / size.height.coerceAtLeast(1f)).coerceAtLeast(1f)
-                translationX = barX(i) - size.width / 2f
-                translationY = barY() - size.height / 2f
-                scaleX = factor * stretchX
-                scaleY = factor * stretchY
-                val corner = (targetH / 2f - 12.dp.toPx() * currentPull).coerceAtLeast(0f)
-                shape = CenteredRoundedShape(targetW, targetH, corner)
-                clip = true
-                shadowElevation = (8f - 6f * currentPull).dp.toPx()
-                zones.pills[i + 1] = Pill(barX(i), barY(), targetW * factor, targetH * factor)
-            }) {
-                Box(Modifier.matchParentSize().background(
-                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (narrow) .94f else 1f)))
-                if (i == 0) {
-                    // The editor never changes identity, even while its resting label is visible.
-                    BasicTextField(query, { query = it },
-                        Modifier.align(Alignment.Center).fillMaxWidth()
-                            .padding(start = 16.dp, end = if (focused && query.text.isNotEmpty()) 48.dp else 16.dp)
-                            .graphicsLayer { alpha = editing }.focusRequester(focus),
-                        enabled = focused, singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = MaterialTheme.colorScheme.onSurface),
-                        cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri, imeAction = ImeAction.Go),
-                        keyboardActions = KeyboardActions(onGo = { go() }))
-                    if (focused && query.text.isNotEmpty()) {
-                        IconButton(
-                            onClick = { query = TextFieldValue() },
-                            modifier = Modifier.align(Alignment.CenterEnd).graphicsLayer {
-                                alpha = editing
-                                translationX = -((boxWidthPx - barWidth().coerceAtMost(boxWidthPx)) / 2f).coerceAtLeast(0f)
-                            },
-                        ) { Text("×") }
-                    }
+    // Extended invisible hit target when minimized so taps/drags keep full touch target away from OS gesture zone (Doc 07 §5)
+    if (minimized > 0.35f && !focused) {
+        val hitBox = layout.addressHitPill.toBoxRect()
+        Box(
+            modifier = Modifier
+                .requiredSize(
+                    with(density) { hitBox.width.toDp() },
+                    with(density) { hitBox.height.toDp() },
+                )
+                .graphicsLayer {
+                    translationX = hitBox.left
+                    translationY = hitBox.top
                 }
-                if (!focused || editing < .99f) {
-                    Row(Modifier.fillMaxSize().graphicsLayer { alpha = 1f - editing }
-                        .clickable(enabled = !focused) {
-                            if (row) motion.settleDrawer(open = false) else edit()
-                        }, verticalAlignment = Alignment.CenterVertically) {
-                        if (compact) {
-                            Text("⌕", Modifier.weight(1f), textAlign = androidx.compose.ui.text.style.TextAlign.Center)
-                        } else {
-                            TextButton({ panel = Panel.Shield }, Modifier.width(52.dp).graphicsLayer {
-                                translationX = ((boxWidthPx - barWidth().coerceAtMost(boxWidthPx)) / 2f).coerceAtLeast(0f)
-                            }, contentPadding = PaddingValues(0.dp)) { Text("◇ " + (tab?.blockedCount ?: 0)) }
-                            Text(localLabel(tab) ?: if (row) tab?.title.orEmpty().ifBlank { tab?.url.orEmpty() }
-                                else tab?.url?.removePrefix("https://")?.takeUnless { it == "about:blank" } ?: "Search",
-                                Modifier.weight(1f).padding(horizontal = 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
-                                style = MaterialTheme.typography.bodyMedium)
-                            Row(
-                                Modifier.graphicsLayer {
-                                    translationX = -((boxWidthPx - barWidth().coerceAtMost(boxWidthPx)) / 2f).coerceAtLeast(0f)
-                                },
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                if (narrow) {
-                                    Row(Modifier.graphicsLayer { alpha = 1f - motion.shrink * (1f - pull()) }) {
-                                        IconButton({ motion.settleDrawer(open = !row) }) { Text(tabs.size.toString()) }
-                                        IconButton({ open() }) { Text("+", style = MaterialTheme.typography.titleLarge) }
+                .combinedClickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    onClick = {
+                        // Doc 07 §5: "Tap on the address bar -> Edit (restore first if minimized)"
+                        motion.restoreMinimized()
+                    },
+                    onLongClick = {
+                        motion.restoreMinimized()
+                        floatingMenu = FloatingMenu.Page(layout.restRect)
+                    },
+                ),
+        )
+    }
+
+    if (hideDuringIntegratedSpaceSwap) return
+
+    val space = model.space
+    val allTabsById = remember(space) {
+        space?.tabs.orEmpty().associateBy { it.id }
+    }
+    val tabFlight = flightState?.track == MotionTrack.Tabs
+    val baseIndex = swipeSequence.indexOf(centerId ?: model.activeTabId).coerceAtLeast(0)
+    val continuousTabIdx = if (tabFlight && !stage.wide && oc < 0.05f && editing < 0.05f) {
+        baseIndex + motion.progress
+    } else {
+        baseIndex.toFloat()
+    }
+
+    val flatInPanel = (stage.wide || oc > 0.6f) && oc > 0.6f && editing < 0.4f
+    val capsuleBaseColor = when {
+        editing > 0.5f -> MaterialTheme.colorScheme.surfaceContainerHighest
+        mergedOpenWeight > 0.5f -> MaterialTheme.colorScheme.surfaceContainerHighest
+        flatInPanel -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f)
+        else -> MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val slotElevationPx = with(density) {
+        (if (flatInPanel && editing < 0.2f) 0.dp else 5.dp).toPx() * (1f - minimized * 0.5f)
+    }
+
+    val slotWidthDp = with(density) { rect.width.toDp() }
+    val slotHeightDp = with(density) { rect.height.toDp() }
+    val slotGapPx = 8f * stage.density
+
+    // Outer fixed slot container: capsules squash inside `[0, rect.width]` and NEVER leave it (Doc 07 §2.3)
+    Box(
+        modifier = Modifier
+            .requiredSize(slotWidthDp, slotHeightDp)
+            .graphicsLayer {
+                translationX = rect.left
+                translationY = rect.top
+            },
+    ) {
+        val renderIndices = if (swipeSequence.isEmpty()) {
+            listOf(-1)
+        } else {
+            swipeSequence.indices.filter { abs(it - continuousTabIdx) < 1.02f }
+        }
+
+        for (seqIndex in renderIndices) {
+            val id = swipeSequence.getOrNull(seqIndex)
+            val isNewTabSlot = id == NEW_TAB_SENTINEL_ID
+            val tabNode = if (id != null && !isNewTabSlot) allTabsById[id] else model.tab
+            val delta = if (seqIndex < 0) 0f else (seqIndex - continuousTabIdx)
+            val slice = computeCapsuleSlotSlice(delta, rect.width, rect.height, slotGapPx)
+            if (!slice.visible) continue
+
+            key(id ?: "__empty_slot__") {
+                val sliceWidthDp = with(density) { slice.visibleWidth.toDp() }
+                val cornerPx = minOf(
+                    lerpFloat(rect.height / 2f, 20f * stage.density, mergedOpenWeight),
+                    rect.height / 2f,
+                    slice.visibleWidth / 2f,
+                ).coerceAtLeast(4f)
+                val cornerDp = with(density) { cornerPx.toDp() }
+                val shape = RoundedCornerShape(cornerDp)
+
+                Surface(
+                    modifier = Modifier
+                        .requiredSize(sliceWidthDp, slotHeightDp)
+                        .graphicsLayer {
+                            translationX = slice.left
+                            alpha = slice.alpha * (1f - minimized * 0.15f)
+                            shadowElevation = slotElevationPx
+                        }
+                        .clip(shape)
+                        .then(
+                            if (!focused) {
+                                Modifier
+                                    .combinedClickable(
+                                        onClick = {
+                                            floatingMenu = null
+                                            // Doc 07 §5: "Tap on the address bar -> Edit (restore first if minimized)"
+                                            if (minimized > 0.45f) {
+                                                motion.restoreMinimized()
+                                            } else {
+                                                edit()
+                                            }
+                                        },
+                                        onLongClick = {
+                                            motion.restoreMinimized()
+                                            floatingMenu = FloatingMenu.Page(rect)
+                                        },
+                                    )
+                                    .secondaryClick {
+                                        motion.restoreMinimized()
+                                        floatingMenu = FloatingMenu.Page(rect)
                                     }
-                                }
-                                IconButton({ panel = Panel.Menu }) { Text("⋮", style = MaterialTheme.typography.titleLarge) }
-                            }
+                            } else Modifier,
+                        ),
+                    shape = shape,
+                    color = capsuleBaseColor,
+                    border = if (mergedOpenWeight > 0.5f || editing > 0.5f) {
+                        BorderStroke(
+                            1.dp,
+                            if (editing > 0.5f) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                        )
+                    } else null,
+                ) {
+                    // Full-slot-width inner content kept strictly centered inside the squashing capsule (Doc 07 §2.3)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .clipToBounds(),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .wrapContentWidth(Alignment.Start, unbounded = true)
+                                .width(slotWidthDp)
+                                .fillMaxHeight()
+                                .graphicsLayer {
+                                    translationX = slice.innerOffsetX
+                                },
+                        ) {
+                            val isPrimaryCapsule = abs(delta) <= 0.5f
+                            CapsuleInnerContent(
+                                tab = tabNode,
+                                isNewTabSlot = isNewTabSlot,
+                                isPrimaryCapsule = isPrimaryCapsule,
+                                editing = editing,
+                                minimized = minimized,
+                                mergedOpenWeight = mergedOpenWeight,
+                                focusRequester = focus,
+                                onSubmit = ::go,
+                                onClearOrCancel = {
+                                    if (query.text.isNotEmpty()) {
+                                        query = TextFieldValue()
+                                    } else {
+                                        dismissEditor()
+                                    }
+                                },
+                            )
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun BrowserSession.CapsuleInnerContent(
+    tab: TabNode?,
+    isNewTabSlot: Boolean,
+    isPrimaryCapsule: Boolean,
+    editing: Float,
+    minimized: Float,
+    mergedOpenWeight: Float,
+    focusRequester: FocusRequester,
+    onSubmit: () -> Unit,
+    onClearOrCancel: () -> Unit,
+) {
+    val localLabel = localLabel(tab)
+    val insecure = !isNewTabSlot && isInsecureWebUrl(tab?.url, localLabel != null)
+    val addressLabel = when {
+        isNewTabSlot -> "新标签页"
+        else -> formatDisplayAddress(tab?.url, localLabel).ifBlank { "输入网址或搜索" }
+    }
+    val titleLabel = when {
+        isNewTabSlot -> "新建标签页"
+        else -> tab?.title?.takeUnless { it.isBlank() || it == "about:blank" } ?: "新标签页"
+    }
+    val chromeDetailFade = ((1f - minimized) * 1.5f - 0.5f).coerceIn(0f, 1f)
+
+    // Resting / Minimized / Merged display layer
+    if (!focused || editing < 0.99f) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = 1f - editing },
+        ) {
+            // Leading site badge or insecure warning mark (Doc 07 §2.2)
+            if (chromeDetailFade > 0.01f) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .padding(start = 13.dp)
+                        .graphicsLayer { alpha = chromeDetailFade },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (isNewTabSlot) {
+                        Icon(
+                            imageVector = WedgedIcons.Add,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    } else {
+                        SiteBadge(
+                            title = titleLabel,
+                            url = tab?.url.orEmpty(),
+                            insecure = insecure,
+                            isNewTab = (tab?.url == "about:blank" || tab?.url.isNullOrBlank()) && localLabel == null,
+                            size = 20.dp,
+                        )
+                    }
+                }
+            }
+
+            if (mergedOpenWeight > 0.35f) {
+                // Integrated two-line docked row: leading-aligned title + leading-aligned address (Doc 07 §2.1 & §2.2)
+                Column(
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .fillMaxWidth()
+                        .padding(start = 42.dp, end = 78.dp),
+                    verticalArrangement = Arrangement.Center,
+                ) {
+                    Text(
+                        text = titleLabel,
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = addressLabel,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (insecure) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                        fontWeight = if (insecure) FontWeight.SemiBold else FontWeight.Normal,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            } else {
+                // Resting & Scroll-Minimized capsule: centered address, smaller type when minimized without shortening URL (Doc 07 §2.2 & §2.3)
+                val horizPad = lerpFloat(42f, 10f, minimized).dp
+                val fontSizeSp = lerpFloat(14.5f, 11f, minimized).sp
+                val textColor = when {
+                    insecure -> MaterialTheme.colorScheme.error
+                    addressLabel == "输入网址或搜索" -> MaterialTheme.colorScheme.onSurfaceVariant
+                    else -> MaterialTheme.colorScheme.onSurface
+                }
+                Text(
+                    text = addressLabel,
+                    fontSize = fontSizeSp,
+                    fontWeight = if (insecure) FontWeight.SemiBold else FontWeight.Medium,
+                    color = textColor,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .fillMaxWidth()
+                        .padding(horizontal = horizPad),
+                )
+            }
+
+            // Trailing Reload button (and Close button in Integrated open row; Doc 07 §2.1 & §2.2)
+            if (!isNewTabSlot && chromeDetailFade > 0.01f) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .padding(end = 4.dp)
+                        .graphicsLayer { alpha = chromeDetailFade },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    val isLoading = tab?.isLoading == true
+                    IconButton(
+                        onClick = {
+                            if (minimized > 0.45f) {
+                                motion.restoreMinimized()
+                            } else {
+                                navigate(if (isLoading) Navigation.Stop else Navigation.Reload)
+                            }
+                        },
+                        enabled = chromeDetailFade > 0.4f && current() != null,
+                        modifier = Modifier.size(36.dp),
+                    ) {
+                        Icon(
+                            imageVector = if (isLoading) WedgedIcons.Close else WedgedIcons.Refresh,
+                            contentDescription = if (isLoading) "停止加载" else "刷新",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                    if (mergedOpenWeight > 0.5f && tab != null) {
+                        IconButton(
+                            onClick = { perform { core.closeTab(tab.id) } },
+                            modifier = Modifier.size(36.dp),
+                        ) {
+                            Icon(
+                                imageVector = WedgedIcons.Close,
+                                contentDescription = "关闭标签页",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(16.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // Active Editor layer: leading-aligned input + trailing Clear/Cancel button (Doc 07 §2.2)
+    if (isPrimaryCapsule && (focused || editing > 0.01f)) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer { alpha = editing }
+                .padding(start = 14.dp, end = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Icon(
+                imageVector = WedgedIcons.Search,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(19.dp),
+            )
+            Spacer(Modifier.width(10.dp))
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.CenterStart,
+            ) {
+                if (query.text.isEmpty()) {
+                    Text(
+                        text = "输入网址或搜索",
+                        style = MaterialTheme.typography.bodyLarge,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                    )
+                }
+                BasicTextField(
+                    value = query,
+                    onValueChange = { query = it },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .focusRequester(focusRequester),
+                    enabled = focused,
+                    singleLine = true,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(
+                        color = MaterialTheme.colorScheme.onSurface,
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Uri,
+                        imeAction = ImeAction.Go,
+                    ),
+                    keyboardActions = KeyboardActions(onGo = { onSubmit() }),
+                )
+            }
+            IconButton(
+                onClick = onClearOrCancel,
+                enabled = focused,
+                modifier = Modifier.size(38.dp),
+            ) {
+                Icon(
+                    imageVector = WedgedIcons.Close,
+                    contentDescription = if (query.text.isNotEmpty()) "清除输入" else "取消编辑",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SuggestionRow(
+    item: OmniBarSuggestion,
+    onClick: () -> Unit,
+) {
+    val icon = when (item.kind) {
+        OmniBarSuggestionKind.WebSearch -> WedgedIcons.Search
+        OmniBarSuggestionKind.History -> WedgedIcons.History
+        OmniBarSuggestionKind.OpenTab -> WedgedIcons.ViewSidebar
+        OmniBarSuggestionKind.LocalProject -> WedgedIcons.Folder
+        else -> WedgedIcons.Language
+    }
+    val kindBadge = when (item.kind) {
+        OmniBarSuggestionKind.WebSearch -> "搜索"
+        OmniBarSuggestionKind.OpenTab -> "已打开的标签页"
+        OmniBarSuggestionKind.History -> "历史"
+        OmniBarSuggestionKind.Bookmark -> "书签"
+        OmniBarSuggestionKind.LocalProject -> "本地项目"
+        else -> null
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(16.dp))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.size(18.dp),
+        )
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = item.title,
+                style = MaterialTheme.typography.bodyMedium,
+                fontWeight = FontWeight.Medium,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (item.subtitle.isNotBlank() && item.subtitle != item.title) {
+                Text(
+                    text = item.subtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+        if (kindBadge != null) {
+            Text(
+                text = kindBadge,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.primary,
+            )
         }
     }
 }

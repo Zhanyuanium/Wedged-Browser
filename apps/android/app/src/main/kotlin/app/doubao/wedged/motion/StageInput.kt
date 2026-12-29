@@ -11,7 +11,16 @@ import app.doubao.wedged.core.MotionTrack
 import kotlin.math.abs
 import kotlin.math.sign
 
-internal data class DragSite(val track: MotionTrack, val stride: Float, val pullDistance: Float = 0f)
+internal data class DragSite(
+    val track: MotionTrack,
+    val stride: Float,
+    val pullDistance: Float = 0f,
+    val pullSign: Float = -1f, // -1f: drag up opens (Bottom bar), +1f: drag down opens (Top bar)
+    val multiStep: Boolean = false,
+    val verticalTrack: Boolean = false, // True for the vertical Space strip
+    val acceptWheel: Boolean = false,
+    val allowMouseDrag: Boolean = true,
+)
 
 internal enum class GestureLock { Undecided, Horizontal, Vertical, Reject }
 
@@ -46,6 +55,29 @@ internal fun precisionScrollDeltaX(
     else -> 0f
 }
 
+internal fun precisionScrollDeltaY(
+    gestureScrollYDistance: Float,
+    vScroll: Float,
+    scrollFactor: Float,
+): Float = when {
+    gestureScrollYDistance != 0f -> gestureScrollYDistance
+    vScroll != 0f -> -vScroll * scrollFactor
+    else -> 0f
+}
+
+/**
+ * Converts a notched mouse wheel scroll event into discrete step direction (`-1`, `0`, `+1`).
+ */
+internal fun notchedWheelStep(scrollDelta: Offset, verticalTrack: Boolean): Int {
+    val primary = if (verticalTrack || abs(scrollDelta.y) >= abs(scrollDelta.x)) {
+        scrollDelta.y
+    } else {
+        scrollDelta.x
+    }
+    if (primary == 0f || !primary.isFinite()) return 0
+    return primary.sign.toInt()
+}
+
 /** Converts precision pointer-stream gesture axes into finger-space deltas (`-dragPx`). */
 internal fun precisionPointerStreamAxes(
     gestureScrollXDistance: Float,
@@ -72,7 +104,7 @@ internal class StageDragSession(
     private var released = false
 
     init {
-        if (inFlight) motion.begin(site.track, source, 0, site.stride)
+        if (inFlight) motion.beginTrack(site.track, source, 0, site.stride, site.multiStep)
     }
 
     /**
@@ -90,33 +122,60 @@ internal class StageDragSession(
         elapsedMs = uptimeDeltaMs
         released = !pressed
         if (!horizontal && !vertical) {
-            when (
-                classifyStageGesture(
-                    distance = distance,
-                    touchSlop = touchSlop,
-                    inFlight = inFlight,
-                    immediateSlop = precision || source == InputSource.Mouse,
-                    canPullDrawer = site.pullDistance > 0f,
-                )
-            ) {
-                GestureLock.Horizontal -> {
+            if (site.verticalTrack) {
+                val slop = if (precision || source == InputSource.Mouse) 0f else touchSlop
+                if (inFlight || distance.getDistance() > slop) {
+                    if (!inFlight && abs(distance.x) > abs(distance.y) * 1.4f) return false
                     horizontal = true
                     if (!inFlight) {
-                        motion.begin(
+                        motion.beginTrack(
                             site.track,
                             if (precision) InputSource.Trackpad else source,
-                            (-distance.x).sign.toInt(),
+                            (-distance.y).sign.toInt(),
                             site.stride,
+                            site.multiStep,
                         )
                     }
                 }
-                GestureLock.Vertical -> vertical = true
-                GestureLock.Reject -> return false
-                GestureLock.Undecided -> Unit
+            } else {
+                when (
+                    classifyStageGesture(
+                        distance = distance,
+                        touchSlop = touchSlop,
+                        inFlight = inFlight,
+                        immediateSlop = precision || source == InputSource.Mouse,
+                        canPullDrawer = site.pullDistance > 0f,
+                    )
+                ) {
+                    GestureLock.Horizontal -> {
+                        horizontal = true
+                        if (!inFlight) {
+                            motion.beginTrack(
+                                site.track,
+                                if (precision) InputSource.Trackpad else source,
+                                (-distance.x).sign.toInt(),
+                                site.stride,
+                                site.multiStep,
+                            )
+                        }
+                    }
+                    GestureLock.Vertical -> vertical = true
+                    GestureLock.Reject -> return false
+                    GestureLock.Undecided -> Unit
+                }
             }
         }
-        if (horizontal) motion.drag(if (captured) -delta.x else -distance.x)
-        if (vertical) motion.pull(startDrawer - distance.y / site.pullDistance)
+        if (horizontal) {
+            val axisDelta = if (site.verticalTrack) {
+                if (captured) -delta.y else -distance.y
+            } else {
+                if (captured) -delta.x else -distance.x
+            }
+            motion.drag(axisDelta)
+        }
+        if (vertical) {
+            motion.pull(startDrawer + site.pullSign * distance.y / site.pullDistance)
+        }
         if (horizontal || vertical) {
             captured = true
             consume()
@@ -126,10 +185,15 @@ internal class StageDragSession(
 
     fun finish(trackedVelocity: Offset) {
         if (horizontal || inFlight) {
-            motion.settle(-releaseVelocity(trackedVelocity.x, distance.x, elapsedMs, released))
+            val v = if (site.verticalTrack) {
+                releaseVelocity(trackedVelocity.y, distance.y, elapsedMs, released)
+            } else {
+                releaseVelocity(trackedVelocity.x, distance.x, elapsedMs, released)
+            }
+            motion.settle(-v)
         }
         if (vertical) {
-            motion.settleDrawer(-trackedVelocity.y / site.pullDistance)
+            motion.settleDrawer(site.pullSign * trackedVelocity.y / site.pullDistance)
         }
     }
 }
@@ -138,7 +202,7 @@ private fun MotionEvent.precision() = classification == MotionEvent.CLASSIFICATI
     isFromSource(InputDevice.SOURCE_TOUCHPAD) || device?.supportsSource(InputDevice.SOURCE_TOUCHPAD) == true
 
 /** Some touchpads report unphased ACTION_SCROLL packets rather than a pointer stream.
- * Only a positively identified touchpad uses this path. A mouse wheel is left to the child.
+ * Only a positively identified touchpad uses this path. A mouse wheel is handled as notched steps.
  */
 private suspend fun AwaitPointerEventScope.precisionPackets(
     first: PointerEvent,
@@ -154,19 +218,27 @@ private suspend fun AwaitPointerEventScope.precisionPackets(
         while (true) {
             val native = event.motionEvent ?: return null
             if (event.type != PointerEventType.Scroll || !native.precision()) return event
-            val dx = precisionScrollDeltaX(
-                gestureScrollXDistance = native.getAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE),
-                hScroll = native.getAxisValue(MotionEvent.AXIS_HSCROLL),
-                scrollFactor = scrollFactor,
-            )
-            if (dx == 0f) return null
+            val dAxis = if (site.verticalTrack) {
+                precisionScrollDeltaY(
+                    gestureScrollYDistance = native.getAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE),
+                    vScroll = native.getAxisValue(MotionEvent.AXIS_VSCROLL),
+                    scrollFactor = scrollFactor,
+                )
+            } else {
+                precisionScrollDeltaX(
+                    gestureScrollXDistance = native.getAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE),
+                    hScroll = native.getAxisValue(MotionEvent.AXIS_HSCROLL),
+                    scrollFactor = scrollFactor,
+                )
+            }
+            if (dAxis == 0f) return null
             if (!started) {
-                motion.begin(site.track, InputSource.Trackpad, dx.sign.toInt(), site.stride)
+                motion.beginTrack(site.track, InputSource.Trackpad, dAxis.sign.toInt(), site.stride, site.multiStep)
                 started = true
             }
-            total += dx
+            total += dAxis
             velocity.addPosition(native.eventTime, Offset(total, 0f))
-            motion.drag(dx)
+            motion.drag(dAxis)
             event.changes.forEach { it.consume() }
             event = withTimeoutOrNull(48L) { awaitPointerEvent(PointerEventPass.Initial) } ?: return null
         }
@@ -183,20 +255,43 @@ internal fun Modifier.stageInput(motion: BrowserMotionController, scrollFactor: 
             while (true) {
                 val first = pending ?: awaitPointerEvent(PointerEventPass.Initial)
                 pending = null
-                if (first.type == PointerEventType.Scroll && first.motionEvent?.precision() == true) {
-                    val site = hit(first.changes.first().position) ?: continue
-                    pending = precisionPackets(first, motion, site, scrollFactor)
+
+                first.changes.firstOrNull()?.let { sample ->
+                    val isTouch = sample.type == PointerType.Touch && first.motionEvent?.precision() != true
+                    if (first.type == PointerEventType.Press || first.type == PointerEventType.Move ||
+                        first.type == PointerEventType.Scroll
+                    ) {
+                        motion.recordPointerKind(isTouch)
+                    }
+                }
+
+                if (first.type == PointerEventType.Scroll) {
+                    val sample = first.changes.firstOrNull() ?: continue
+                    val site = hit(sample.position) ?: continue
+                    if (first.motionEvent?.precision() == true) {
+                        pending = precisionPackets(first, motion, site, scrollFactor)
+                    } else if (site.acceptWheel) {
+                        val step = notchedWheelStep(sample.scrollDelta, site.verticalTrack)
+                        if (step != 0) {
+                            motion.stepByWheel(site.track, step)
+                            first.changes.forEach { it.consume() }
+                        }
+                    }
                     continue
                 }
                 val down = first.changes.firstOrNull { it.changedToDownIgnoreConsumed() } ?: continue
+                // Only primary pointer button starts drag gestures; secondary/right-click passes through to context menus.
+                if (down.type == PointerType.Mouse && !first.buttons.isPrimaryPressed && first.buttons.areAnyPressed) {
+                    continue
+                }
                 val site = hit(down.position) ?: continue
-                val velocity = VelocityTracker()
                 val source = when {
-                    first.motionEvent?.precision() == true ->
-                        InputSource.Trackpad
+                    first.motionEvent?.precision() == true -> InputSource.Trackpad
                     down.type == PointerType.Mouse -> InputSource.Mouse
                     else -> InputSource.Touch
                 }
+                if (source == InputSource.Mouse && !site.allowMouseDrag) continue
+                val velocity = VelocityTracker()
                 val session = StageDragSession(motion, site, source, viewConfiguration.touchSlop)
                 velocity.addPosition(down.uptimeMillis, Offset.Zero)
                 try {
@@ -205,8 +300,6 @@ internal fun Modifier.stageInput(motion: BrowserMotionController, scrollFactor: 
                         val change = event.changes.firstOrNull { it.id == down.id } ?: break
                         val native = event.motionEvent
                         if (native?.actionMasked == MotionEvent.ACTION_CANCEL) break
-                        // ACTION_SCROLL notches never start or accelerate a drag. Precision
-                        // two-finger streams have native down/move/up and pixel distances.
                         if (event.type == PointerEventType.Scroll) continue
                         val precision = native?.precision() == true
                         val delta = if (precision && change.pressed) {
@@ -228,7 +321,6 @@ internal fun Modifier.stageInput(motion: BrowserMotionController, scrollFactor: 
                         if (!keepTracking) break
                     }
                 } finally {
-                    // Up, cancellation, pointer loss and disposal all have this same exit.
                     val v = velocity.calculateVelocity()
                     session.finish(Offset(v.x, v.y))
                 }

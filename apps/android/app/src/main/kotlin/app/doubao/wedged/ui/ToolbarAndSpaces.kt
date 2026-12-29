@@ -1,0 +1,426 @@
+package app.doubao.wedged.ui
+
+import androidx.compose.foundation.*
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.boundsInRoot
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import app.doubao.wedged.core.*
+import kotlin.math.abs
+import kotlin.math.floor
+import kotlin.math.roundToInt
+
+/**
+ * Doc 07 §3 & §4: Single morphing Toolbar (`Back · [Forward] · Spaces · More`) and central-lens
+ * Space Switcher synchronized 1:1 with the tab list pager.
+ */
+@Composable
+internal fun BrowserSession.ToolbarAndSpaces(
+    stage: Stage,
+    layout: ChromeLayout,
+    panelOpenProgress: Float,
+) {
+    val density = LocalDensity.current
+    val tb = layout.toolbar
+    val tab = model.tab
+    val canBack = current() != null && tab?.canGoBack == true
+    val canForward = current() != null && tab?.canGoForward == true
+    val flatInsideSidebar = stage.wide && panelOpenProgress > 0.6f && motion.editProgress < 0.4f
+
+    val containerColor = if (flatInsideSidebar) {
+        MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f)
+    } else {
+        MaterialTheme.colorScheme.surfaceContainerHigh
+    }
+    val elevationPx = with(density) { (if (flatInsideSidebar) 0.dp else 4.dp).toPx() }
+    val btnShape = RoundedCornerShape(22.dp)
+    val btnSizeDp = with(density) { stage.barHeightPx.toDp() }
+
+    // 1. Back button (tap -> Back; long-press or right-click -> Forward + History menu; Doc 07 §3)
+    if (tb.buttonAlpha > 0.01f) {
+        Surface(
+            modifier = Modifier
+                .requiredSize(btnSizeDp)
+                .graphicsLayer {
+                    translationX = tb.back.left
+                    translationY = tb.back.top
+                    scaleX = tb.buttonScale
+                    scaleY = tb.buttonScale
+                    alpha = tb.buttonAlpha * (if (canBack) 1f else 0.48f)
+                    shadowElevation = elevationPx * tb.buttonAlpha
+                }
+                .clip(btnShape)
+                .combinedClickable(
+                    onClick = {
+                        floatingMenu = null
+                        if (canBack) navigate(Navigation.Back)
+                    },
+                    onLongClick = {
+                        floatingMenu = FloatingMenu.BackHistory(tb.back)
+                    },
+                )
+                .secondaryClick {
+                    floatingMenu = FloatingMenu.BackHistory(tb.back)
+                },
+            shape = btnShape,
+            color = containerColor,
+        ) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = WedgedIcons.ArrowBack,
+                    contentDescription = "返回",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+    }
+
+    // 2. Forward button (separate button in vertical toolbar ONLY while forward navigation is possible; Doc 07 §3)
+    val forwardAlpha = (tb.buttonAlpha * tb.forwardFactor).coerceIn(0f, 1f)
+    if (forwardAlpha > 0.01f) {
+        val fwScale = lerpFloat(0.7f, 1f, tb.forwardFactor)
+        Surface(
+            modifier = Modifier
+                .requiredSize(btnSizeDp)
+                .graphicsLayer {
+                    translationX = tb.forward.left
+                    translationY = tb.forward.top
+                    scaleX = fwScale
+                    scaleY = fwScale
+                    alpha = forwardAlpha
+                    shadowElevation = elevationPx * forwardAlpha
+                }
+                .clip(btnShape)
+                .clickable(enabled = canForward && forwardAlpha > 0.5f) {
+                    floatingMenu = null
+                    navigate(Navigation.Forward)
+                },
+            shape = btnShape,
+            color = containerColor,
+        ) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = WedgedIcons.ArrowForward,
+                    contentDescription = "前进",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+        }
+    }
+
+    // 3. Space Switcher Strip: folds horizontally into a single square at mv=0.5, then unfolds vertically (Doc 07 §3 & §4)
+    if (!tb.useVerticalStrip && tb.horizontalStripAlpha > 0.01f) {
+        SideEffect { zones.verticalSpaceStrip = Rect.Zero }
+        SpaceStripBar(
+            stage = stage,
+            bounds = tb.horizontalStrip,
+            alpha = tb.horizontalStripAlpha,
+            vertical = false,
+            containerColor = containerColor,
+            elevationPx = elevationPx,
+            panelOpenProgress = panelOpenProgress,
+            onPositioned = { zones.horizontalSpaceStrip = it },
+        )
+    } else {
+        SideEffect { zones.horizontalSpaceStrip = Rect.Zero }
+    }
+
+    if (tb.useVerticalStrip && tb.verticalStripAlpha > 0.01f) {
+        SpaceStripBar(
+            stage = stage,
+            bounds = tb.verticalStrip,
+            alpha = tb.verticalStripAlpha,
+            vertical = true,
+            containerColor = containerColor,
+            elevationPx = elevationPx,
+            panelOpenProgress = panelOpenProgress,
+            onPositioned = { zones.verticalSpaceStrip = it },
+        )
+    } else if (!tb.useVerticalStrip) {
+        SideEffect { zones.verticalSpaceStrip = Rect.Zero }
+    }
+
+    // 4. More button (opens canonical Doc 07 §6 More Menu)
+    if (tb.buttonAlpha > 0.01f) {
+        Surface(
+            modifier = Modifier
+                .requiredSize(btnSizeDp)
+                .graphicsLayer {
+                    translationX = tb.more.left
+                    translationY = tb.more.top
+                    scaleX = tb.buttonScale
+                    scaleY = tb.buttonScale
+                    alpha = tb.buttonAlpha
+                    shadowElevation = elevationPx * tb.buttonAlpha
+                }
+                .clip(btnShape)
+                .clickable(enabled = tb.buttonAlpha > 0.5f) {
+                    floatingMenu = if (floatingMenu is FloatingMenu.More) null else FloatingMenu.More(tb.more)
+                },
+            shape = btnShape,
+            color = containerColor,
+        ) {
+            Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                Icon(
+                    imageVector = WedgedIcons.MoreHoriz,
+                    contentDescription = "更多",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(22.dp),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun BrowserSession.SpaceStripBar(
+    stage: Stage,
+    bounds: BoxRect,
+    alpha: Float,
+    vertical: Boolean,
+    containerColor: androidx.compose.ui.graphics.Color,
+    elevationPx: Float,
+    panelOpenProgress: Float,
+    onPositioned: (Rect) -> Unit,
+) {
+    val density = LocalDensity.current
+    val spaces = model.spaces
+    if (spaces.isEmpty()) return
+
+    val activeIdx = spaces.indexOfFirst { it.id == model.activeSpaceId }.coerceAtLeast(0)
+    val continuousIdx = motion.continuousSpaceIndex(spaces.size, activeIdx)
+        .coerceIn(-0.35f, spaces.size.toFloat() - 0.15f)
+
+    val textMeasurer = rememberTextMeasurer()
+    val labelStyle = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+    val maxVerticalCellTextPx = (bounds.width - 10f * stage.density).coerceAtLeast(18f * stage.density)
+
+    // Doc 07 §4: "The vertical strip shows full names when all of them fit. Otherwise the entire
+    // strip switches to Space icons or initials; it never truncates a name."
+    val verticalAllNamesFit = remember(spaces, maxVerticalCellTextPx, labelStyle) {
+        if (!vertical) true
+        else spaces.all { sp ->
+            textMeasurer.measure(sp.name, style = labelStyle, maxLines = 1).size.width <= maxVerticalCellTextPx
+        }
+    }
+
+    val itemLabels = remember(spaces, vertical, verticalAllNamesFit) {
+        spaces.map { sp ->
+            if (!vertical || verticalAllNamesFit) {
+                sp.name
+            } else {
+                cleanSpaceGlyph(sp.iconGlyph)
+                    ?: sp.name.firstOrNull { !it.isWhitespace() }?.uppercaseChar()?.toString()
+                    ?: "•"
+            }
+        }
+    }
+
+    val hCellWidthsPx = remember(itemLabels, labelStyle, stage.density) {
+        itemLabels.map { text ->
+            val measured = textMeasurer.measure(text, style = labelStyle, maxLines = 1).size.width.toFloat()
+            (measured + 26f * stage.density).coerceAtLeast(44f * stage.density)
+        } + listOf(42f * stage.density) // trailing '+' New Space slot
+    }
+    val vCellHeightPx = 40f * stage.density
+
+    val itemSpansPx = if (vertical) List(spaces.size + 1) { vCellHeightPx } else hCellWidthsPx
+    val itemCentersPx = remember(itemSpansPx) {
+        val centers = FloatArray(itemSpansPx.size)
+        var cursor = 0f
+        for (i in itemSpansPx.indices) {
+            centers[i] = cursor + itemSpansPx[i] / 2f
+            cursor += itemSpansPx[i]
+        }
+        centers
+    }
+    val totalTrackPx = remember(itemSpansPx) { itemSpansPx.sum() }
+
+    val maxIndex = itemCentersPx.lastIndex.coerceAtLeast(0)
+    val i0 = floor(continuousIdx).toInt().coerceIn(0, maxIndex)
+    val i1 = (i0 + 1).coerceIn(0, maxIndex)
+    val frac = (continuousIdx - i0).coerceIn(0f, 1f)
+    val focusCenterOnTrack = lerpFloat(itemCentersPx[i0], itemCentersPx[i1], frac)
+    val viewportLen = if (vertical) bounds.height else bounds.width
+    val lensSpan = minOf(
+        (viewportLen - 6f * stage.density).coerceAtLeast(16f * stage.density),
+        lerpFloat(itemSpansPx[i0], itemSpansPx[i1], frac),
+    )
+    val trackOffset = viewportLen / 2f - focusCenterOnTrack
+
+    // Progressive edge dissolve ONLY on edges where track content overflows the strip viewport (Doc 07 §7 & §8.7)
+    val startOverflow = (-trackOffset).coerceAtLeast(0f)
+    val endOverflow = (totalTrackPx + trackOffset - viewportLen).coerceAtLeast(0f)
+    val maxFadeDp = with(density) { (minOf(24f * stage.density, (viewportLen - 36f * stage.density).coerceAtLeast(0f) * 0.35f)).toDp() }
+
+    val nearestSpaceIndex = continuousIdx.roundToInt().coerceIn(0, spaces.lastIndex)
+    val accentBase = parseAccentColor(spaces[nearestSpaceIndex].accentHex, MaterialTheme.colorScheme.primary)
+    val lensColor = accentBase.copy(alpha = 0.32f)
+
+    val wDp = with(density) { bounds.width.toDp() }
+    val hDp = with(density) { bounds.height.toDp() }
+
+    Surface(
+        modifier = Modifier
+            .requiredSize(wDp, hDp)
+            .graphicsLayer {
+                translationX = bounds.left
+                translationY = bounds.top
+                this.alpha = alpha
+                shadowElevation = elevationPx * alpha
+            }
+            .onGloballyPositioned { onPositioned(it.boundsInRoot()) },
+        shape = RoundedCornerShape(22.dp),
+        color = containerColor,
+    ) {
+        val dissolveMod = if (vertical) {
+            Modifier.verticalEdgeDissolve({ startOverflow }, { endOverflow }, maxDepth = maxFadeDp)
+        } else {
+            Modifier.horizontalEdgeDissolve({ startOverflow }, { endOverflow }, maxDepth = maxFadeDp)
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .clipToBounds()
+                .then(dissolveMod),
+        ) {
+            // Fixed central selection lens
+            val lensW = with(density) { (if (vertical) bounds.width - 6f * stage.density else lensSpan).toDp() }
+            val lensH = with(density) { (if (vertical) lensSpan else bounds.height - 6f * stage.density).toDp() }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.Center)
+                    .size(lensW, lensH)
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(lensColor),
+            )
+
+            // Moving Space track beneath the central lens (anchored strictly at TopStart = 0,0)
+            if (vertical) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .wrapContentHeight(Alignment.Top, unbounded = true)
+                        .height(with(density) { totalTrackPx.toDp() })
+                        .graphicsLayer {
+                            translationY = trackOffset
+                        },
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    spaces.forEachIndexed { idx, sp ->
+                        val itemAlpha = 0.55f + 0.45f * (1f - abs(idx - continuousIdx)).coerceIn(0f, 1f)
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(with(density) { vCellHeightPx.toDp() })
+                                .clickable {
+                                    floatingMenu = null
+                                    if (sp.id != model.activeSpaceId) perform { core.switchSpace(sp.id) }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = itemLabels[idx],
+                                style = labelStyle,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = itemAlpha),
+                                maxLines = 1,
+                                softWrap = false,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(with(density) { vCellHeightPx.toDp() })
+                            .clickable {
+                                floatingMenu = null
+                                createNextSpace()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = WedgedIcons.Add,
+                            contentDescription = "新建空间",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .wrapContentWidth(Alignment.Start, unbounded = true)
+                        .width(with(density) { totalTrackPx.toDp() })
+                        .graphicsLayer {
+                            translationX = trackOffset
+                        },
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    spaces.forEachIndexed { idx, sp ->
+                        val itemAlpha = 0.55f + 0.45f * (1f - abs(idx - continuousIdx)).coerceIn(0f, 1f)
+                        val cellW = with(density) { itemSpansPx[idx].toDp() }
+                        Box(
+                            modifier = Modifier
+                                .width(cellW)
+                                .fillMaxHeight()
+                                .clickable {
+                                    floatingMenu = null
+                                    val sameSpace = sp.id == model.activeSpaceId
+                                    if (!sameSpace) perform { core.switchSpace(sp.id) }
+                                    if (!stage.wide && (sameSpace || panelOpenProgress < 0.5f)) {
+                                        motion.settleDrawer(open = panelOpenProgress < 0.5f)
+                                    }
+                                },
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Text(
+                                text = itemLabels[idx],
+                                style = labelStyle,
+                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = itemAlpha),
+                                maxLines = 1,
+                                softWrap = false,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
+                    }
+                    val addW = with(density) { itemSpansPx.last().toDp() }
+                    Box(
+                        modifier = Modifier
+                            .width(addW)
+                            .fillMaxHeight()
+                            .clickable {
+                                floatingMenu = null
+                                createNextSpace()
+                            },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = WedgedIcons.Add,
+                            contentDescription = "新建空间",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}

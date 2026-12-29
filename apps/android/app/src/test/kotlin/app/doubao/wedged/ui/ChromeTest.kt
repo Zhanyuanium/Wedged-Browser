@@ -24,14 +24,21 @@ import org.junit.Test
 class ChromeTest {
     private val narrow = Stage(412f, 900f, 1f, 24f, 32f, 40f, 36f, false)
 
-    @Test fun resizeWhileEditingChangesOnlyTheAnchor() {
+    @Test fun resizeWhileEditingExpandsInPlaceTowardPageNeverFlyingToWindowCenter() {
         val controller = BrowserMotionController()
         val wide = narrow.copy(width = 1024f)
         controller.updateChrome(wide.wide, false, false)
         assertEquals(WideDocked, controller.anchor.value)
+        val dockedBox = wide.anchor(WideDocked).toBoxRect()
+
         controller.updateChrome(wide.wide, true, false)
         assertEquals(WideFocused, controller.anchor.value)
-        assertEquals(512f, wide.anchor(controller.anchor.value).x, 0f)
+        val focusedBox = wide.anchor(WideFocused).toBoxRect()
+        // Doc 07 §2.2: Editing expands in place toward the page; leading edge stays anchored in sidebar!
+        assertEquals(dockedBox.left, focusedBox.left, 0.001f)
+        assertTrue(focusedBox.width > dockedBox.width)
+        assertNotEquals(512f, wide.anchor(WideFocused).x, 1f)
+
         controller.updateChrome(narrow.wide, true, false)
         assertEquals(NarrowFocused, controller.anchor.value)
         assertTrue(controller.canHandleBack.value)
@@ -44,12 +51,163 @@ class ChromeTest {
     @Test fun roundedCornersAndSystemInsetsAreOutsideTheHitRegion() {
         val pill = narrow.anchor(NarrowCapsule)
         assertTrue(pill.contains(Offset(pill.x, pill.y)))
-        assertFalse(pill.contains(Offset(pill.x - pill.width / 2, pill.y - 20)))
+        assertFalse(pill.contains(Offset(pill.x - pill.width / 2, pill.y - pill.height / 2)))
         assertFalse(narrow.safe(Offset(23.99f, pill.y)))
         assertFalse(narrow.safe(Offset(381f, pill.y)))
         assertFalse(narrow.safe(Offset(pill.x, 865f)))
-        assertTrue(narrow.safe(Offset(pill.x, pill.y + pill.height / 2)))
-        assertEquals(narrow.activeY, pill.y - narrow.pullDistance, .001f)
+        assertTrue(narrow.safe(Offset(pill.x, pill.y + pill.height / 2 - 1f)))
+    }
+
+    @Test fun fourAddressBarCombinationsNarrowExposedStripAndKeyboardClearance() {
+        for (style in AddressBarStyle.entries) {
+            for (pos in AddressBarPosition.entries) {
+                for (isWide in listOf(false, true)) {
+                    val stage = Stage(
+                        width = if (isWide) 1024f else 412f,
+                        height = 900f,
+                        density = 1f,
+                        left = 24f,
+                        right = 24f,
+                        top = 40f,
+                        bottom = 36f,
+                        collapsed = false,
+                        style = style,
+                        position = pos,
+                    )
+                    // Narrow panel NEVER covers the full page (Doc 07 §1)
+                    if (!isWide) {
+                        val panelLayout = stage.resolveLayout(
+                            panelOpenProgress = 1f,
+                            editProgress = 0f,
+                            shrinkProgress = 0f,
+                            toolbarMorphProgress = 0f,
+                            forwardProgress = 0f,
+                            imeBottomPx = 0f,
+                            suggestionsHeightPx = 0f,
+                            activeMergedRowInRoot = if (style == AddressBarStyle.Integrated) {
+                                BoxRect(14f, 320f, 384f, 56f)
+                            } else null,
+                            addressTextWidthPx = 140f,
+                        )
+                        assertTrue("Narrow panel must leave >= 78dp of exposed page", panelLayout.panelRect.height <= 900f - 40f - 78f)
+                    }
+
+                    // With IME keyboard open, address bar AND visible suggestions stay 100% unobstructed (Doc 07 §8.5)
+                    val imeBottom = 340f
+                    val sugH = 160f
+                    val editingLayout = stage.resolveLayout(
+                        panelOpenProgress = if (isWide) 1f else 0f,
+                        editProgress = 1f,
+                        shrinkProgress = 0f,
+                        toolbarMorphProgress = 0f,
+                        forwardProgress = 0f,
+                        imeBottomPx = imeBottom,
+                        suggestionsHeightPx = sugH,
+                        activeMergedRowInRoot = null,
+                        addressTextWidthPx = 140f,
+                    )
+                    val bar = editingLayout.addressRect
+                    val keyboardTop = stage.height - (imeBottom + 8f)
+                    assertTrue(bar.top >= stage.safeTopPx - 0.01f)
+                    assertTrue(bar.bottom <= keyboardTop + 0.01f)
+                    val actualSugH = minOf(sugH, editingLayout.suggestionsMaxHeightPx)
+                    if (editingLayout.suggestionsAbove) {
+                        val sugTop = bar.top - 8f - actualSugH
+                        assertTrue(sugTop >= stage.safeTopPx - 0.01f)
+                    } else {
+                        val sugBottom = bar.bottom + 8f + actualSugH
+                        assertTrue(sugBottom <= keyboardTop + 0.01f)
+                    }
+                }
+            }
+        }
+    }
+
+    @Test fun capsuleSlotSquashNeverLeavesSlotAndCentersContent() {
+        val slotW = 280f
+        val slotH = 46f
+        val gap = 8f
+        var d = -1.2f
+        while (d <= 1.2f) {
+            val slice = computeCapsuleSlotSlice(d, slotW, slotH, gap)
+            assertTrue("Capsule left must never go < 0", slice.left >= 0f)
+            assertTrue("Capsule right must never exceed slotWidth", slice.left + slice.visibleWidth <= slotW + 1e-4f)
+            assertEquals((slice.visibleWidth - slotW) / 2f, slice.innerOffsetX, 1e-4f)
+            d += 0.05f
+        }
+    }
+
+    @Test fun toolbarHysteresisAndSeamlessHandoverAtMidpointWithFixedOuterSidebarEdge() {
+        assertFalse(resolveVerticalToolbarTarget(349f, currentlyVertical = false))
+        assertTrue(resolveVerticalToolbarTarget(350f, currentlyVertical = false))
+        assertTrue(resolveVerticalToolbarTarget(330f, currentlyVertical = true))
+        assertFalse(resolveVerticalToolbarTarget(324.9f, currentlyVertical = true))
+        assertFalse(resolveVerticalToolbarTarget(380f, currentlyVertical = true, panelOpen = false))
+
+        val wide = Stage(1100f, 800f, 1f, 24f, 24f, 32f, 24f, collapsed = false, sidebarWidthDp = 380f)
+        val atZero = wide.resolveLayout(1f, 0f, 0f, 0f, 1f, 0f, 0f, null, 120f)
+        val atMid = wide.resolveLayout(1f, 0f, 0f, 0.5f, 1f, 0f, 0f, null, 120f)
+        val atOne = wide.resolveLayout(1f, 0f, 0f, 1f, 1f, 0f, 0f, null, 120f)
+
+        // Outer edge of sidebar stays on the exact same pixel throughout transformation (Doc 07 §3 & §8.2)
+        assertEquals(380f, atZero.panelRect.width, 0f)
+        assertEquals(380f, atMid.panelRect.width, 0f)
+        assertEquals(380f, atOne.panelRect.width, 0f)
+
+        // Exact square handover at mv = 0.5: zero jump between horizontal strip end and vertical strip start!
+        assertEquals(atMid.toolbar.horizontalStrip.left, atMid.toolbar.verticalStrip.left, 1e-3f)
+        assertEquals(atMid.toolbar.horizontalStrip.top, atMid.toolbar.verticalStrip.top, 1e-3f)
+        assertEquals(atMid.toolbar.horizontalStrip.width, atMid.toolbar.verticalStrip.width, 1e-3f)
+        assertEquals(atMid.toolbar.horizontalStrip.height, atMid.toolbar.verticalStrip.height, 1e-3f)
+    }
+
+    @Test fun minimizedHitZoneSwipeSequenceInsecureDetectionAndEdgeDissolve() {
+        // Minimized bottom capsule extends touch target UPWARD (away from OS bottom gesture inset)
+        val bottomMini = BoxRect(140f, 840f, 132f, 24f)
+        val bottomHit = minimizedCapsuleHitPill(bottomMini, AddressBarPosition.Bottom, 200f, 48f).toBoxRect()
+        assertEquals(bottomMini.bottom, bottomHit.bottom, 1e-4f)
+        assertEquals(bottomMini.bottom - 48f, bottomHit.top, 1e-4f)
+        assertEquals(200f, bottomHit.width, 1e-4f)
+
+        // Minimized top capsule extends touch target DOWNWARD (away from OS top status bar)
+        val topMini = BoxRect(140f, 40f, 132f, 24f)
+        val topHit = minimizedCapsuleHitPill(topMini, AddressBarPosition.Top, 200f, 48f).toBoxRect()
+        assertEquals(topMini.top, topHit.top, 1e-4f)
+        assertEquals(topMini.top + 48f, topHit.bottom, 1e-4f)
+
+        // Active pinned tab joins head of swipe sequence; other pinned tabs excluded; trailing New Tab slot appended
+        fun stubTab(id: String, pinned: Boolean) = TabNode(
+            id = id, spaceId = "s1", orderKey = id, title = id, url = "https://example.com/$id",
+            isPinned = pinned, isActive = false, isLoading = false, canGoBack = false, canGoForward = false,
+            isMuted = false, isAudible = false, memoryTier = TabMemoryTier.Active, blockedCount = 0,
+            isLocalProject = false, lastActiveUnixMs = 1L, depth = 0,
+        )
+        val space = Space(
+            id = "s1", name = "Personal", iconGlyph = "", accentHex = "#4568C4", orderKey = "a",
+            pinnedTabs = listOf(stubTab("p1", true), stubTab("p2", true)),
+            treeTabs = listOf(stubTab("t1", false), stubTab("t2", false)),
+        )
+        assertEquals(
+            listOf("t1", "t2", "__wedged_new_tab__"),
+            buildTabSwipeSequence(space, activeTabId = "t1"),
+        )
+        assertEquals(
+            listOf("p2", "t1", "t2", "__wedged_new_tab__"),
+            buildTabSwipeSequence(space, activeTabId = "p2"),
+        )
+
+        // Insecure HTTP detection & edge dissolve crispness at boundary
+        assertTrue(isInsecureWebUrl("http://old-forum.example/thread"))
+        assertFalse(isInsecureWebUrl("https://github.com"))
+        assertFalse(isInsecureWebUrl("http://local.example", isLocalDocument = true))
+        assertEquals(0f to 24f, computeEdgeDissolveDepths(0f, 80f, 24f))
+        assertEquals(24f to 0f, computeEdgeDissolveDepths(120f, 0f, 24f))
+
+        // Settings descriptor synthesis when running against pre-07 core settings list
+        val merged = mergeAddressBarSettingDescriptors(emptyList(), AddressBarStyle.Integrated, AddressBarPosition.Top)
+        assertEquals(2, merged.size)
+        assertEquals("integrated", merged.first { it.key == ADDRESS_BAR_STYLE_KEY }.stringValue)
+        assertEquals("top", merged.first { it.key == ADDRESS_BAR_POSITION_KEY }.stringValue)
     }
 
     @Test fun arrivingPillCanBeRegrabbedBeforeTheFlightFinishes() {

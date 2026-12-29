@@ -99,6 +99,13 @@ enum class Navigation { Back, Forward, Reload, Stop }
 
 data class ScrollDelta(val consumedY: Float, val scrollY: Int, val maxScrollY: Int)
 
+data class HistoryItem(
+    val offset: Int,
+    val title: String,
+    val url: String,
+    val isCurrent: Boolean,
+)
+
 fun interface GetHandler {
     /** Worker thread, GET only. Reject virtual-host misses locally. */
     @WorkerThread
@@ -147,6 +154,21 @@ interface WebViewHost {
     fun Viewport(lease: WebViewLease, modifier: Modifier, onScroll: (ScrollDelta) -> Unit)
     @MainThread fun load(lease: WebViewLease, url: String)
     @MainThread fun navigate(lease: WebViewLease, action: Navigation)
+    @MainThread fun backForwardHistory(lease: WebViewLease): List<HistoryItem> = emptyList()
+    @MainThread fun goBackOrForward(lease: WebViewLease, steps: Int) {
+        when (steps) {
+            -1 -> navigate(lease, Navigation.Back)
+            1 -> navigate(lease, Navigation.Forward)
+        }
+    }
+    @MainThread fun findInPage(
+        lease: WebViewLease,
+        query: String,
+        onResult: (activeMatchOrdinal: Int, numberOfMatches: Int) -> Unit = { _, _ -> },
+    ) = Unit
+    @MainThread fun findNextInPage(lease: WebViewLease, forward: Boolean) = Unit
+    @MainThread fun clearFindInPage(lease: WebViewLease) = Unit
+    @MainThread fun updateBottomClearance(lease: WebViewLease, clearanceCssPx: Int) = Unit
     @MainThread fun preview(owner: SurfaceOwner): Bitmap?
     @MainThread fun registerGet(lease: WebViewLease, origin: Uri, handler: GetHandler): AutoCloseable
     @MainThread fun registerNavigation(lease: WebViewLease, override: (String) -> Boolean): AutoCloseable
