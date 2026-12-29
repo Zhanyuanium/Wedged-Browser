@@ -58,6 +58,11 @@ public static class WedgedUiHelpers
 
         if (Uri.TryCreate(url, UriKind.Absolute, out var uri))
         {
+            if (uri.IsFile)
+            {
+                return LocalFileUri.GetDisplayTitle(url);
+            }
+
             if (uri.Host.EndsWith(".local.wedged.invalid", StringComparison.OrdinalIgnoreCase))
             {
                 var path = uri.AbsolutePath.Trim('/');

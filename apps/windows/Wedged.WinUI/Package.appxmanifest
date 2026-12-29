@@ -54,6 +54,35 @@
             <uap5:ExecutionAlias Alias="wedged.exe" />
           </uap5:AppExecutionAlias>
         </uap5:Extension>
+        <uap:Extension Category="windows.fileTypeAssociation">
+          <uap:FileTypeAssociation Name="wedgedlocalfiles">
+            <uap:DisplayName>Wedged Document</uap:DisplayName>
+            <uap:Logo>Assets\Square44x44Logo.png</uap:Logo>
+            <uap:SupportedFileTypes>
+              <uap:FileType ContentType="text/html">.html</uap:FileType>
+              <uap:FileType ContentType="text/html">.htm</uap:FileType>
+              <uap:FileType ContentType="application/xhtml+xml">.xhtml</uap:FileType>
+              <uap:FileType ContentType="image/svg+xml">.svg</uap:FileType>
+              <uap:FileType ContentType="multipart/related">.mhtml</uap:FileType>
+              <uap:FileType ContentType="multipart/related">.mht</uap:FileType>
+              <uap:FileType ContentType="application/pdf">.pdf</uap:FileType>
+              <uap:FileType ContentType="text/plain">.txt</uap:FileType>
+              <uap:FileType ContentType="application/xml">.xml</uap:FileType>
+            </uap:SupportedFileTypes>
+          </uap:FileTypeAssociation>
+        </uap:Extension>
+        <uap:Extension Category="windows.shareTarget">
+          <uap:ShareTarget>
+            <uap:SupportedFileTypes>
+              <uap:SupportsAnyFileType />
+            </uap:SupportedFileTypes>
+            <uap:DataFormat>WebLink</uap:DataFormat>
+            <uap:DataFormat>ApplicationLink</uap:DataFormat>
+            <uap:DataFormat>URI</uap:DataFormat>
+            <uap:DataFormat>Text</uap:DataFormat>
+            <uap:DataFormat>Html</uap:DataFormat>
+          </uap:ShareTarget>
+        </uap:Extension>
       </Extensions>
     </Application>
   </Applications>

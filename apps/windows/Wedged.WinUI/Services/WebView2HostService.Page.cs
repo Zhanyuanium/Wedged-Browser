@@ -15,17 +15,40 @@ internal sealed partial class WebView2HostService
     private static bool IsWebPage(string url) =>
         Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "https" or "http";
 
+    private static bool IsNavigablePage(string url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "https" or "http" or "file";
+
+    private static string ResolveTabTitle(string url, string? documentTitle)
+    {
+        if (!string.IsNullOrWhiteSpace(documentTitle))
+        {
+            return documentTitle;
+        }
+
+        return LocalFileUri.IsFileUri(url) ? LocalFileUri.GetDisplayTitle(url) : url;
+    }
+
     private void Suggest(Tab tab, Uri resource)
     {
         if (tab.Suggested || _active != tab) return;
-        tab.Suggested = true;
-        string path = resource.IsFile ? resource.LocalPath : tab.Page.Source;
-        if (Uri.TryCreate(tab.Page.Source, UriKind.Absolute, out var page) && _projects.TryGetValue(page.Host, out var project))
+        if (!Uri.TryCreate(tab.Page.Source, UriKind.Absolute, out var page)) return;
+        string path;
+        if (page.IsFile)
+        {
+            path = page.LocalPath;
+            if (!File.Exists(path)) return;
+        }
+        else if (_projects.TryGetValue(page.Host, out var project))
         {
             var entry = Uri.UnescapeDataString(page.AbsolutePath.TrimStart('/'));
             if (Path.IsPathRooted(entry) || entry.Split('/', '\\').Contains("..")) return;
             path = Path.Combine(project.FolderPath, entry);
         }
+        else
+        {
+            return;
+        }
+        tab.Suggested = true;
         LocalResourcePermissionSuggested?.Invoke(path, resource.AbsoluteUri);
     }
 
@@ -35,18 +58,12 @@ internal sealed partial class WebView2HostService
         var token = Guid.NewGuid().ToString("N");
         void Publish()
         {
-            if (!_disposed && !tab.Closed && IsWebPage(page.Source))
-                _core.UpdateTabNavigation(tab.Id, page.Source, page.DocumentTitle, page.FaviconUri,
-                    tab.Loading, page.CanGoBack, page.CanGoForward, page.IsDocumentPlayingAudio);
+            if (!_disposed && !tab.Closed && IsNavigablePage(page.Source))
+                _core.UpdateTabNavigation(tab.Id, page.Source, ResolveTabTitle(page.Source, page.DocumentTitle),
+                    page.FaviconUri, tab.Loading, page.CanGoBack, page.CanGoForward, page.IsDocumentPlayingAudio);
         }
-        page.NavigationStarting += (_, args) =>
+        page.NavigationStarting += (_, _) =>
         {
-            if (Uri.TryCreate(args.Uri, UriKind.Absolute, out var uri) && uri.IsFile)
-            {
-                args.Cancel = true;
-                Suggest(tab, uri);
-                return;
-            }
             tab.NavigationVersion++;
             RemovePreview(tab.Id);
             tab.Manifest = null;
@@ -62,14 +79,16 @@ internal sealed partial class WebView2HostService
         page.NewWindowRequested += (_, args) =>
         {
             args.Handled = true;
-            if (Uri.TryCreate(args.Uri, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https")
+            if (Uri.TryCreate(args.Uri, UriKind.Absolute, out var uri) &&
+                (uri.Scheme is "http" or "https" ||
+                 (uri.IsFile && Uri.TryCreate(page.Source, UriKind.Absolute, out var src) && src.IsFile)))
                 NewTabRequested?.Invoke(args.Uri, tab.Id);
         };
         page.NavigationCompleted += async (sender, args) =>
         {
             tab.Loading = false;
             Publish();
-            if (!args.IsSuccess || tab.Closed || _disposed || !IsWebPage(page.Source)) return;
+            if (!args.IsSuccess || tab.Closed || _disposed || !IsNavigablePage(page.Source)) return;
             SchedulePreview(tab, 300);
             try
             {
@@ -79,6 +98,7 @@ internal sealed partial class WebView2HostService
                     await page.ExecuteScriptAsync(FormattableString.Invariant(
                         $"window.scrollTo({{left:{restore.ScrollX},top:{restore.ScrollY},behavior:'instant'}})"));
                 }
+                if (!IsWebPage(page.Source)) return;
                 var url = page.Source;
                 var candidate = await ProbeAsync(page);
                 if (tab.Closed || url != page.Source) return;
@@ -92,8 +112,8 @@ internal sealed partial class WebView2HostService
         {
             if (_disposed || tab.Closed) return;
             var request = args.Request.Uri;
+            if (Uri.TryCreate(request, UriKind.Absolute, out var uri) && uri.IsFile) return;
             var source = page.Source;
-            if (Uri.TryCreate(request, UriKind.Absolute, out var uri) && uri.IsFile) Suggest(tab, uri);
             var type = args.ResourceContext switch
             {
                 CoreWebView2WebResourceContext.XmlHttpRequest or CoreWebView2WebResourceContext.Fetch => "xmlhttprequest",
@@ -106,12 +126,12 @@ internal sealed partial class WebView2HostService
         page.WebResourceResponseReceived += (_, args) =>
         {
             if (Uri.TryCreate(args.Request.Uri, UriKind.Absolute, out var uri) &&
-                (uri.IsFile || IsLocal(uri) && (args.Response == null || args.Response.StatusCode is 0 or >= 400)))
+                IsLocal(uri) && (args.Response == null || args.Response.StatusCode is 0 or >= 400))
                 Suggest(tab, uri);
         };
         page.DOMContentLoaded += async (_, _) =>
         {
-            if (_disposed || tab.Closed) return;
+            if (_disposed || tab.Closed || !IsWebPage(page.Source)) return;
             try
             {
                 var filters = _core.GetCosmeticFilters(page.Source);

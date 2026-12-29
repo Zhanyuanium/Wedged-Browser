@@ -70,6 +70,154 @@ public interface IWedgedCoreService : IDisposable
 }
 
 /// <summary>
+/// Canonical local file path and <c>file://</c> URI parser shared across the shell,
+/// single-instance activation router, and core bridges (pure .NET, Native AOT safe).
+/// </summary>
+public static class LocalFileUri
+{
+    public static bool IsFileUri(string? url) =>
+        !string.IsNullOrWhiteSpace(url) &&
+        Uri.TryCreate(url, UriKind.Absolute, out var uri) &&
+        uri.IsFile;
+
+    public static bool TryNormalize(string? rawInput, out string fileUri)
+    {
+        fileUri = string.Empty;
+        if (string.IsNullOrWhiteSpace(rawInput))
+        {
+            return false;
+        }
+
+        var trimmed = StripMatchingQuotes(rawInput.Trim());
+        if (trimmed.Length == 0)
+        {
+            return false;
+        }
+
+        if (trimmed[0] == '%' && trimmed.IndexOf('%', 1) > 1)
+        {
+            var expanded = Environment.ExpandEnvironmentVariables(trimmed);
+            if (!string.Equals(expanded, trimmed, StringComparison.Ordinal))
+            {
+                trimmed = expanded;
+            }
+        }
+
+        if (trimmed.StartsWith("file:", StringComparison.OrdinalIgnoreCase))
+        {
+            var candidate = trimmed;
+            if (candidate.Length >= 9 &&
+                candidate.StartsWith("file://", StringComparison.OrdinalIgnoreCase) &&
+                char.IsAsciiLetter(candidate[7]) &&
+                candidate[8] == ':')
+            {
+                candidate = "file:///" + candidate[7..];
+            }
+
+            if (Uri.TryCreate(candidate, UriKind.Absolute, out var parsed) &&
+                parsed.IsFile &&
+                !string.IsNullOrWhiteSpace(parsed.LocalPath))
+            {
+                fileUri = parsed.AbsoluteUri;
+                return true;
+            }
+
+            return false;
+        }
+
+        var isDrivePath = trimmed.Length >= 2 &&
+                          char.IsAsciiLetter(trimmed[0]) &&
+                          trimmed[1] == ':' &&
+                          (trimmed.Length == 2 || trimmed[2] is '\\' or '/');
+        var isUncPath = trimmed.StartsWith(@"\\", StringComparison.Ordinal) &&
+                        trimmed.Length > 2 &&
+                        trimmed[2] != '\\';
+
+        if (!isDrivePath && !isUncPath)
+        {
+            return false;
+        }
+
+        if (isDrivePath && trimmed.Length == 2)
+        {
+            trimmed += '\\';
+        }
+
+        var suffix = string.Empty;
+        var pathPart = trimmed;
+        if (!File.Exists(trimmed) && !Directory.Exists(trimmed))
+        {
+            var suffixIndex = trimmed.IndexOfAny(['?', '#']);
+            if (suffixIndex > 2)
+            {
+                pathPart = trimmed[..suffixIndex];
+                suffix = trimmed[suffixIndex..];
+            }
+        }
+
+        try
+        {
+            var fullPath = Path.GetFullPath(pathPart);
+            if (Directory.Exists(fullPath) && !Path.EndsInDirectorySeparator(fullPath))
+            {
+                fullPath += Path.DirectorySeparatorChar;
+            }
+
+            var uri = new Uri(fullPath);
+            if (!uri.IsFile)
+            {
+                return false;
+            }
+
+            fileUri = string.IsNullOrEmpty(suffix) ? uri.AbsoluteUri : uri.AbsoluteUri + suffix;
+            return true;
+        }
+        catch (Exception ex) when (ex is ArgumentException or NotSupportedException or PathTooLongException or UriFormatException)
+        {
+            return false;
+        }
+    }
+
+    public static string GetDisplayTitle(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url))
+        {
+            return "Local File";
+        }
+
+        if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.IsFile)
+        {
+            var localPath = uri.LocalPath;
+            var trimmed = Path.TrimEndingDirectorySeparator(localPath);
+            var name = Path.GetFileName(trimmed);
+            if (!string.IsNullOrWhiteSpace(name))
+            {
+                return name;
+            }
+
+            if (!string.IsNullOrWhiteSpace(localPath))
+            {
+                return localPath;
+            }
+        }
+
+        return url;
+    }
+
+    private static string StripMatchingQuotes(string value)
+    {
+        if (value.Length >= 2 &&
+            ((value[0] == '"' && value[^1] == '"') ||
+             (value[0] == '\'' && value[^1] == '\'')))
+        {
+            return value[1..^1].Trim();
+        }
+
+        return value;
+    }
+}
+
+/// <summary>
 /// Lightweight deterministic in-memory fallback used before wedged_ffi.dll is bound
 /// so UI/Motion worktrees can run and verify independently.
 /// </summary>
@@ -82,6 +230,7 @@ public sealed class InMemoryFallbackCoreService : IWedgedCoreService
     private readonly List<InstalledExtensionInfo> _extensions = [];
     private readonly List<PwaAppInfo> _pwas = [];
     private readonly List<LocalProjectInfo> _localProjects = [];
+    private readonly List<NavigationHistoryEntry> _history = [];
     private readonly Dictionary<string, string> _settings = new()
     {
         ["adblock.enabled"] = "true",
@@ -187,7 +336,10 @@ public sealed class InMemoryFallbackCoreService : IWedgedCoreService
         {
             var space = _spaces.FirstOrDefault(s => s.Id == (spaceId ?? _activeSpaceId)) ?? _spaces[0];
             var normalized = NormalizeUrl(url);
-            var tab = CreateTabInternal(space, normalized, normalized, parentTabId, activate, pinned);
+            var initialTitle = LocalFileUri.IsFileUri(normalized)
+                ? LocalFileUri.GetDisplayTitle(normalized)
+                : normalized;
+            var tab = CreateTabInternal(space, normalized, initialTitle, parentTabId, activate, pinned);
             if (activate)
             {
                 _activeSpaceId = space.Id;
@@ -308,14 +460,23 @@ public sealed class InMemoryFallbackCoreService : IWedgedCoreService
             var tab = _spaces.SelectMany(s => s.Tabs).FirstOrDefault(t => t.Id == tabId);
             if (tab is not null)
             {
+                var resolvedTitle = string.IsNullOrWhiteSpace(title)
+                    ? (LocalFileUri.IsFileUri(url) ? LocalFileUri.GetDisplayTitle(url) : url)
+                    : title;
+                var recordVisit = !isLoading && (tab.Url != url || tab.IsLoading || tab.Title == tab.Url);
                 tab.Url = url;
-                tab.Title = string.IsNullOrWhiteSpace(title) ? url : title;
+                tab.Title = resolvedTitle;
                 if (faviconUrl is not null) tab.FaviconUrl = faviconUrl;
                 tab.IsLoading = isLoading;
                 tab.CanGoBack = canGoBack;
                 tab.CanGoForward = canGoForward;
                 tab.IsAudible = isAudible;
                 tab.IsLocalProject = url.Contains(".local.wedged.invalid", StringComparison.OrdinalIgnoreCase);
+                if (recordVisit && !string.Equals(url, "about:blank", StringComparison.OrdinalIgnoreCase))
+                {
+                    _history.RemoveAll(h => string.Equals(h.Url, url, StringComparison.Ordinal));
+                    _history.Insert(0, new NavigationHistoryEntry(url, resolvedTitle));
+                }
             }
             vm = BuildViewModelLocked();
         }
@@ -352,15 +513,23 @@ public sealed class InMemoryFallbackCoreService : IWedgedCoreService
     {
         var results = new List<OmniBarSuggestion>();
         var trimmed = query.Trim();
-        if (string.IsNullOrEmpty(trimmed)) return results;
+        if (string.IsNullOrEmpty(trimmed) || limit <= 0) return results;
 
-        if (trimmed.Contains('.') && !trimmed.Contains(' '))
+        if (LocalFileUri.TryNormalize(trimmed, out var fileUri))
+        {
+            results.Add(new("nav", OmniBarSuggestionKind.NavigateUrl, fileUri,
+                LocalFileUri.GetDisplayTitle(fileUri), fileUri, 100));
+        }
+        else if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                 trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
+                 trimmed.StartsWith("about:", StringComparison.OrdinalIgnoreCase) ||
+                 (trimmed.Contains('.') && !trimmed.Contains(' ')))
         {
             var normalized = NormalizeUrl(trimmed);
             results.Add(new("nav", OmniBarSuggestionKind.NavigateUrl, normalized, "Open URL", normalized, 100));
         }
         results.Add(new("search", OmniBarSuggestionKind.WebSearch, $"Search \"{trimmed}\"", "Web Search",
-            $"https://www.bing.com/search?q={Uri.EscapeDataString(trimmed)}", 80));
+            $"https://www.bing.com/search?q={Uri.EscapeDataString(trimmed)}", 50));
 
         lock (_gate)
         {
@@ -370,6 +539,25 @@ public sealed class InMemoryFallbackCoreService : IWedgedCoreService
                     tab.Url.Contains(trimmed, StringComparison.OrdinalIgnoreCase))
                 {
                     results.Add(new($"tab:{tab.Id}", OmniBarSuggestionKind.OpenTab, tab.Title, tab.Url, tab.Url, 90, tab.Id));
+                }
+            }
+            foreach (var project in _localProjects)
+            {
+                if (project.DisplayName.Contains(trimmed, StringComparison.OrdinalIgnoreCase) ||
+                    project.EntryUrl.Contains(trimmed, StringComparison.OrdinalIgnoreCase))
+                {
+                    results.Add(new($"project:{project.Id}", OmniBarSuggestionKind.LocalProject,
+                        project.DisplayName, project.EntryUrl, project.EntryUrl, 85));
+                }
+            }
+            for (var i = 0; i < _history.Count; i++)
+            {
+                var entry = _history[i];
+                if (entry.Title.Contains(trimmed, StringComparison.OrdinalIgnoreCase) ||
+                    entry.Url.Contains(trimmed, StringComparison.OrdinalIgnoreCase))
+                {
+                    results.Add(new($"history:{i}", OmniBarSuggestionKind.History,
+                        entry.Title, entry.Url, entry.Url, 70));
                 }
             }
         }
@@ -583,6 +771,8 @@ public sealed class InMemoryFallbackCoreService : IWedgedCoreService
 
     private static string NormalizeUrl(string input)
     {
+        if (LocalFileUri.TryNormalize(input, out var fileUri))
+            return fileUri;
         var trimmed = input.Trim();
         if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
             trimmed.StartsWith("https://", StringComparison.OrdinalIgnoreCase) ||
