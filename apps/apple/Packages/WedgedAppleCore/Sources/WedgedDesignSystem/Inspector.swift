@@ -225,7 +225,7 @@ public struct InspectorPane: View {
                     if session.timing.isEmpty { Text("No requests recorded") }
                     LazyVStack(alignment: .leading) { waterfall }
                 }
-            }.font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+            }.scrollEdges().font(.system(.caption, design: .monospaced)).textSelection(.enabled)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
             if session.section == .Console {
                 TextField("JavaScript", text: $expression).onSubmit {

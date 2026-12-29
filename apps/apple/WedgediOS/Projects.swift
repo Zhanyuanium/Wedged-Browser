@@ -114,7 +114,7 @@ extension BrowserController: UIDocumentPickerDelegate {
         } catch { report(error) }
     }
 
-    func pick(_ purpose: PickerPurpose) {
+    func pick(_ purpose: PickerPurpose, directory: URL? = nil) {
         pickerPurpose = purpose
         let types: [UTType]
         switch purpose {
@@ -126,6 +126,7 @@ extension BrowserController: UIDocumentPickerDelegate {
         #endif
         }
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: types)
+        picker.directoryURL = directory
         picker.delegate = self
         present(picker, animated: true)
     }

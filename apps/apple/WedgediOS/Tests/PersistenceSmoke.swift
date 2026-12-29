@@ -126,11 +126,27 @@
                         """, in: page)
                     print("DARK READER", mode, "permission prompts", requests)
                 }
+                if CommandLine.arguments.contains("--wedged-live-sites") {
+                    browser.presentedViewController?.dismiss(animated: false)
+                    for host in ["github.com", "bing.com"] {
+                        let domain = host == "bing.com" ? "www.bing.com" : host
+                        let url = URL(string: "https://\(domain)/")!
+                        page.load(URLRequest(url: url))
+                        try await waitForScript("""
+                            (location.hostname === '\(host)' || location.hostname.endsWith('.\(host)')) &&
+                            document.documentElement.dataset.darkreaderMode === 'dynamic' &&
+                            document.querySelectorAll('style.darkreader').length > 0 &&
+                            document.body?.children.length > 1
+                            """, in: page)
+                        print("PASS Dark Reader dynamic", page.url?.host ?? "")
+                        fflush(nil)
+                    }
+                }
                 print("PASS Dark Reader")
                 fflush(nil)
                 Darwin.exit(0)
             } catch {
-                print("FAIL Dark Reader", error)
+                print("FAIL Dark Reader", error, browser.active?.web.url as Any, browser.active?.web.title as Any)
                 fflush(nil)
                 Darwin.exit(1)
             }

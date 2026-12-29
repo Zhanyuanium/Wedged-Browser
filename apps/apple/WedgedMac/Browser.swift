@@ -24,6 +24,8 @@ final class Stage: NSView {
 final class Browser: NSWindowController, NSWindowDelegate {
   let c = Chrome()
   let stage = Stage()
+  private let extensionView = NSBackgroundExtensionView()
+  private let lights = NSStackView()
   let store: BrowserStore
   let profile: Profile
   lazy var pool = SurfacePool(profile: profile, store: store)
@@ -50,6 +52,8 @@ final class Browser: NSWindowController, NSWindowDelegate {
     super.init(window: window)
     c.standalone = standalone
     c.owner = self
+    c.ui.actions = self
+    c.ui.touch = false
     window.isReleasedWhenClosed = false
     window.minSize = .init(width: 350, height: 360)
     window.title = "Wedged"
@@ -70,8 +74,26 @@ final class Browser: NSWindowController, NSWindowDelegate {
     let host = ChromeHost(rootView: ChromeOverlay(c: c))
     host.sizingOptions = []
     overlay = host
-    stage.addSubview(pool)
+    extensionView.automaticallyPlacesContentView = false
+    extensionView.contentView = pool
+    stage.addSubview(extensionView)
     stage.addSubview(host)
+    lights.spacing = 7
+    for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+      if let button = NSWindow.standardWindowButton(
+        kind, for: [.titled, .closable, .miniaturizable, .resizable])
+      {
+        button.target = window
+        switch kind {
+        case .closeButton: button.action = #selector(NSWindow.performClose(_:))
+        case .miniaturizeButton: button.action = #selector(NSWindow.performMiniaturize(_:))
+        default: button.action = #selector(NSWindow.performZoom(_:))
+        }
+        lights.addArrangedSubview(button)
+      }
+    }
+    stage.addSubview(lights)
+    stage.allowedTouchTypes = [.direct, .indirect]
     pool.onChange = { [weak self] in self?.refresh() }
     pool.onOpen = { [weak self] url in self?.openPage(url) }
     pool.onScroll = { [weak self] in self?.input.wake() }
@@ -99,18 +121,37 @@ final class Browser: NSWindowController, NSWindowDelegate {
   func layout() {
     guard ready, !closed else { return }
     c.bounds = stage.bounds
-    c.bottomInset = stage.safeAreaInsets.bottom
+    extensionView.frame = stage.bounds
+    placeLights()
     if c.wide {
       c.drawer = .init()
       if c.pager == nil && pool.tracking { pool.endTracking() }
     }
     overlay?.frame = stage.bounds
+    clearance()
     let right = c.wide ? c.tools.width : 0
     pool.frame = CGRect(
       x: c.inset, y: 0, width: max(1, stage.bounds.width - c.inset - right),
       height: stage.bounds.height)
     pool.layoutSubtreeIfNeeded()
     if c.pager == nil { pool.current?.frame = pool.bounds }
+  }
+
+  func placeLights() {
+    let r = c.buttonRect
+    lights.frame = CGRect(x: r.minX + 11, y: r.midY - 8, width: 58, height: 16)
+    lights.isHidden = !(c.sidebar || c.controls)
+  }
+
+  func clearance() {
+    guard let web = pool.current?.web else { return }
+    let mini = c.ui.layout.minimized >= 0.5
+    let bottom: CGFloat = standalone || c.sidebar ? 0 : mini ? (c.ui.top ? 0 : 38) : 60
+    let top: CGFloat = !standalone && !c.sidebar && c.ui.top ? (mini ? 38 : 60) : 0
+    let current = web.obscuredContentInsets
+    if current.bottom != bottom || current.top != top {
+      web.obscuredContentInsets = NSEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
+    }
   }
 
   func windowDidResize(_ notification: Notification) { layout() }
@@ -147,8 +188,12 @@ final class Browser: NSWindowController, NSWindowDelegate {
         }
         refresh()
         switch command {
+        case .updateSetting(let key, _) where AddressPreference(rawValue: key) != nil:
+          try await store.getSettings()
+          clearance()
         case .toggleSiteAllowlist, .setAdblockEnabled, .updateSetting:
           try await store.getSettings()
+          clearance()
           try await pool.reloadRules()
           if !store.sidebarCollapsible {
             c.collapsed = false
@@ -169,6 +214,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
     if model.activeTabId != c.model?.activeTabId { closeInspector() }
     c.model = model
     pool.reconcile(model)
+    clearance()
     loadPendingDocument()
     if !c.focused && c.pager == nil { c.text = label }
     input.wake()
@@ -187,7 +233,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
   func toggleSidebar() {
     guard store.sidebarCollapsible else { return }
     c.collapsed.toggle()
-    c.hover = false
+    c.controls = false
     layout()
   }
   func dismissDrawer() { input.setDrawer(false) }
@@ -217,8 +263,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
     switch intent {
     case .focus:
       guard !c.focused else { return }
-      dismissDrawer()
-      c.drawer = .init()
+      c.scroll = .init()
       if c.pager == nil && pool.tracking { pool.endTracking() }
       c.focused = true
       if let url = pool.current?.web.url, url.isFileURL {
@@ -241,6 +286,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
     case .submit(let text):
       guard let url = URL.address(text, search: store.searchTemplate) else { return }
       handle(.dismiss)
+      dismissDrawer()
       if url.isFileURL {
         (NSApp.delegate as? WedgedMacApp)?.openDocument(url)
       } else if project != nil || pool.current == nil {
@@ -271,7 +317,11 @@ final class Browser: NSWindowController, NSWindowDelegate {
       ) {
         [weak self] in self?.handle(.focus)
       }
-    case .shield, .menu: menu()
+    case .reload: pool.current?.web.reload()
+    case .restore:
+      pool.current?.scroll = .init()
+      c.scroll = .init()
+      clearance()
     }
   }
   private func query(_ text: String) {
@@ -285,49 +335,24 @@ final class Browser: NSWindowController, NSWindowDelegate {
     }
   }
 
-  func menu() {
-    let menu = NSMenu()
-    func add(_ label: String, _ action: Selector, checked: Bool = false, value: String? = nil) {
-      let item = menu.addItem(withTitle: label, action: action, keyEquivalent: "")
-      item.target = self
-      item.state = checked ? .on : .off
-      item.representedObject = value
-    }
-    add("Settings…", #selector(showSettings))
-    add("Block Content", #selector(toggleBlocking), checked: pool.blocker.enabled)
-    if let host = pool.current?.web.url?.host {
-      add(
-        "Allow \(host)", #selector(toggleHost),
-        checked: pool.blocker.allowlist.contains(host.lowercased()))
-    }
-    add("Import Filter List…", #selector(importRules))
-    menu.addItem(.separator())
-    add("Load Safari Web Extension…", #selector(loadExtension))
-    #if DIRECT_DIST
-      if !profile.isPrivate && !standalone {
-        add("Install CRX or ZIP…", #selector(importExtension))
+  func findText() {
+    guard let window, let web = pool.current?.web else { return }
+    let prompt = NSAlert()
+    prompt.messageText = "Find in Page"
+    let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+    prompt.accessoryView = field
+    prompt.addButton(withTitle: "Find")
+    prompt.addButton(withTitle: "Cancel")
+    prompt.window.initialFirstResponder = field
+    prompt.beginSheetModal(for: window) { [weak self] result in
+      if result == .alertFirstButtonReturn && !field.stringValue.isEmpty {
+        web.find(field.stringValue) { match in
+          if !match.matchFound { self?.c.banner = "No matches" }
+        }
       }
-    #endif
-    for (id, name) in pool.extensions.native.sorted(by: { $0.key < $1.key }) {
-      add(name, #selector(extensionAction), value: id)
     }
-    for record in c.model?.extensions ?? [] where record.enabled {
-      add(record.name, #selector(extensionAction), value: record.extensionId)
-    }
-    add("Authorize Local Project Folder…", #selector(openProject))
-    if !profile.isPrivate { add("Reopen Last Project", #selector(reopenProject)) }
-    add("Web Inspector", #selector(inspect))
-    #if DIRECT_DIST
-      add("Detached Inspector", #selector(detach))
-    #endif
-    if !standalone && !profile.isPrivate && project == nil {
-      add("Open as Web App", #selector(webApp))
-      #if DIRECT_DIST
-        add("Install Web App…", #selector(install))
-      #endif
-    }
-    menu.popUp(positioning: nil, at: .init(x: c.bar.midX, y: c.bar.maxY), in: stage)
   }
+
   @objc func showSettings() { c.settingsVisible = true }
 
   func perform(_ action: TabAction) {
@@ -372,6 +397,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
           let rules = try await Task.detached { try String(contentsOf: url, encoding: .utf8) }.value
           try await store.importCustomFilterList(name: url.lastPathComponent, rawRules: rules)
           refresh()
+          clearance()
           try await pool.reloadRules()
           pool.current?.web.reload()
         } catch { report(error) }
@@ -430,4 +456,14 @@ final class Browser: NSWindowController, NSWindowDelegate {
     }
   }
   @objc func openProject() { authorize() }
+}
+
+extension Browser: PanelActions {
+  func select(_ tab: String) {
+    dismissDrawer()
+    send(.activateTab(tab))
+  }
+  func switchSpace(_ id: String) { send(.switchSpace(id)) }
+  func go(_ delta: Int) { if let p = pool.current { p.history.move(delta, in: p.web) } }
+  var history: [String] { pool.current.map { $0.history.backTitles(in: $0.web) } ?? [] }
 }

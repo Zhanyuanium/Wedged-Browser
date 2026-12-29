@@ -187,7 +187,7 @@ final class WedgedMacApp: NSObject, NSApplicationDelegate, UNUserNotificationCen
     command(view, "Toggle Sidebar", "s", #selector(sidebar))
     command(view, "Reload", "r", #selector(reloadPage))
     command(view, "Web Inspector", "i", #selector(inspect), [.option, .command])
-    command(view, "Page Options", ",", #selector(options))
+    command(view, "Settings…", ",", #selector(options))
     NSApp.mainMenu = main
   }
   @objc func newWindow() { open() }
@@ -211,5 +211,5 @@ final class WedgedMacApp: NSObject, NSApplicationDelegate, UNUserNotificationCen
   @objc func sidebar() { active?.handle(.tabs) }
   @objc func reloadPage() { active?.pool.current?.web.reload() }
   @objc func inspect() { active?.inspect() }
-  @objc func options() { active?.menu() }
+  @objc func options() { active?.showSettings() }
 }

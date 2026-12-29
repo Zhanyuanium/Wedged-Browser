@@ -107,7 +107,9 @@ public struct BrowserSettings: View {
                                         send(.updateSetting(key: setting.key, value: $0))
                                     })
                             ) {
-                                ForEach(setting.choices, id: \.self) { Text($0).tag($0) }
+                                ForEach(setting.choices, id: \.self) { choice in
+                                    Text(AddressPreference(rawValue: setting.key)?.label(choice) ?? choice).tag(choice)
+                                }
                             }
                         case .text:
                             TextField(
@@ -153,7 +155,7 @@ public struct BrowserSettings: View {
                     }
                     Section("Sync status") { Text(status).font(.caption).textSelection(.enabled) }
                 }
-            }.formStyle(.grouped)
+            }.formStyle(.grouped).scrollEdges()
         }
         .task(id: store.model?.syncPendingOpCount) {
             do {

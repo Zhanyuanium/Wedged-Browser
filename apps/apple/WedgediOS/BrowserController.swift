@@ -19,17 +19,15 @@ import WedgedMotion
 final class BrowserController: UIViewController {
     var store: BrowserStore { pool.store }
     let pool: SurfacePool
-    let chrome = Chrome()
+    let chrome = PanelState()
     let bar = BarContainer()
-    private let focusTarget = UIButton()
+    let backgroundView = UIBackgroundExtensionView()
+    let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
+    let gradient = CAGradientLayer()
     private var previousWidthClass: Bool?
-    let panels = UIView()
-    let dismissOverlay = UIButton()
     let banner = UIButton(type: .system)
     let driver = FrameDriver()
     let link: CADisplayLink
-    let neighbors = [-1, 1].map { _ in UIHostingController(rootView: NeighborCapsule(text: "", progress: 0)) }
-    var spaceView: UIHostingController<SpacePanel>?
     var tabPager: Pager?
     var spacePager: Pager?
     var drawer = DrawerMotion()
@@ -56,25 +54,7 @@ final class BrowserController: UIViewController {
     var active: Surface? { pool.current }
     var exposed: Bool { wide ? sidebar : drawer.progress > 0 }
     var busy: Bool { pool.tracking || spacePager?.flying == true || spacePager?.input != nil }
-    var panelFrame: CGRect {
-        if wide {
-            return CGRect(x: safe.minX + 12, y: safe.minY + 8, width: 336, height: max(160, safe.height - 16))
-        }
-        let height = min(580, safe.height * 0.82)
-        return CGRect(x: safe.minX + 24, y: safe.maxY - height - 8, width: max(1, safe.width - 48), height: height)
-    }
-    var barFrame: CGRect {
-        let width = min(520, safe.width - 52)
-        return CGRect(x: safe.midX - width / 2, y: safe.maxY - 66, width: max(1, width), height: 54)
-    }
-    var rowFrame: CGRect {
-        if !wide, let row = chrome.activeRow {
-            return row.offsetBy(dx: panelFrame.minX, dy: panelFrame.minY)
-        }
-        if wide && !sidebar { return CGRect(x: safe.minX + 16, y: safe.minY + 8, width: 268, height: 48) }
-        return CGRect(x: panelFrame.minX + 12, y: panelFrame.minY + 58, width: panelFrame.width - 24, height: 48)
-    }
-    var travel: CGFloat { max(1, barFrame.midY - rowFrame.midY) }
+    var travel: CGFloat { chrome.layout.travel }
 
     init(profile: Profile = .primary) {
         pool = SurfacePool(profile: profile)
@@ -83,7 +63,7 @@ final class BrowserController: UIViewController {
         driver.owner = self
         pool.host = self
         configureExtensions()
-        chrome.owner = self
+        chrome.actions = self
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -91,25 +71,19 @@ final class BrowserController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
-        view.addSubview(pool)
-        view.addSubview(dismissOverlay)
-        dismissOverlay.addAction(UIAction { [weak self] _ in self?.dismissChrome() }, for: .touchUpInside)
-        panels.clipsToBounds = true
-        view.addSubview(panels)
+        backgroundView.automaticallyPlacesContentView = false
+        backgroundView.contentView = pool
+        view.addSubview(backgroundView)
+        blur.isUserInteractionEnabled = false
+        gradient.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
+        gradient.locations = [0, 0.45, 1]
+        blur.layer.mask = gradient
+        view.addSubview(blur)
         view.addSubview(bar)
-        let current = UIHostingController(rootView: CurrentBar(model: chrome))
+        let current = UIHostingController(rootView: MobileChrome(state: chrome))
         mount(current, in: bar)
         current.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        // Intercept contact before UITextField starts its long-press selection.
-        focusTarget.isAccessibilityElement = false
-        focusTarget.addAction(UIAction { [weak self] _ in self?.handle(.focus) }, for: .touchUpInside)
-        bar.addSubview(focusTarget)
-        bar.accepts = { [weak self] point in self?.acceptsBar(point) == true }
-        for neighbor in neighbors {
-            mount(neighbor, in: view)
-            neighbor.view.isHidden = true
-            neighbor.view.isUserInteractionEnabled = false
-        }
+        bar.accepts = { [weak self] point in self?.chrome.hits(point) == true }
         banner.configuration = .prominentGlass()
         banner.isHidden = true
         banner.addAction(
@@ -175,9 +149,12 @@ final class BrowserController: UIViewController {
         super.viewDidLayoutSubviews()
         if previousWidthClass != wide {
             previousWidthClass = wide
+            drawer = .init()
             bindSpaces()
         }
-        dismissOverlay.frame = view.bounds
+        backgroundView.frame = view.bounds
+        blur.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: safe.minY + 20)
+        gradient.frame = blur.bounds
         bar.bounds = view.bounds
         bar.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
         banner.frame = CGRect(x: safe.minX + 28, y: safe.minY + 8, width: safe.width - 56, height: 50)
@@ -188,66 +165,43 @@ final class BrowserController: UIViewController {
 
     func positionChrome() {
         guard safe.width > 80, safe.height > 120 else { return }
-        let focused = editingAddress
         let hidden = workspace != nil
         bar.isHidden = hidden
-        panels.isHidden = hidden || !exposed
-        dismissOverlay.isHidden = hidden || !(focused || (!wide && exposed))
-        let left = wide && sidebar && !hidden ? panelFrame.maxX + 12 : safe.minX
-        pool.frame = CGRect(x: left, y: safe.minY, width: max(1, safe.maxX - left),
-                            height: view.bounds.maxY - safe.minY)
-        panels.isUserInteractionEnabled = !focused
-        panels.bounds = CGRect(origin: .zero, size: panelFrame.size)
-        panels.center = CGPoint(x: panelFrame.midX, y: panelFrame.midY)
-        let open = wide ? 1.0 : drawer.progress
-        panels.alpha = open
-        spaceView?.view.frame = panels.bounds
-        positionSpaces()
-        chrome.state = .init(wide: wide, focused: focused)
-        let top = min(keyboardTop ?? safe.maxY, safe.maxY)
-        if focused {
-            let width = min(760, safe.width - 48)
-            chrome.anchor = CGRect(
-                x: safe.midX - width / 2, y: wide ? safe.minY + 16 : top - 62,
-                width: width, height: 52)
-        } else {
-            chrome.anchor = wide ? rowFrame : barFrame
+        blur.isHidden = hidden
+        chrome.focused = editingAddress
+        chrome.wide = wide
+        chrome.bounds = view.bounds
+        chrome.safe = safe
+        chrome.open = wide ? (sidebar ? 1 : 0) : drawer.progress
+        chrome.keyboard = keyboardTop
+        if let scene = view.window?.windowScene, let status = scene.statusBarManager?.statusBarFrame {
+            chrome.status = view.convert(status, from: scene.effectiveGeometry.coordinateSpace)
         }
-        chrome.panelHeight = min(248, max(52, top - safe.minY - 92))
-        if !wide && !focused && (drawer.tracking || drawer.flying || open > 0) {
-            let pill = CapsulePose(frame: barFrame, radius: 27, elevation: 6)
-            chrome.pose = pill.interpolated(to: .init(frame: rowFrame, radius: 13, elevation: 1), progress: open)
-        } else {
-            chrome.pose = nil
-        }
-        positionFocusTarget()
+        let left = wide && sidebar && !hidden ? chrome.layout.panel.maxX + 8 : safe.minX
+        let frame = CGRect(x: left, y: 0, width: max(1, safe.maxX - left), height: view.bounds.height)
+        if pool.frame != frame { pool.frame = frame }
+        clearance()
     }
 
-    func positionFocusTarget() {
-        focusTarget.isHidden = editingAddress
-        let shape = pill(at: chrome.pose?.frame ?? chrome.anchor)
-        let simplified = !wide && chrome.follower.progress > 0.5
-        focusTarget.frame = shape.frame.inset(
-            by: UIEdgeInsets(
-                top: 0, left: simplified ? 0 : 44,
-                bottom: 0, right: simplified ? 0 : 108))
-    }
-
-    func acceptsBar(_ point: CGPoint) -> Bool {
-        let rect = chrome.pose?.frame ?? chrome.anchor
-        if editingAddress && !chrome.suggestions.isEmpty {
-            let panel = CGRect(
-                x: rect.minX, y: wide ? rect.maxY + 8 : rect.minY - chrome.panelHeight - 8,
-                width: rect.width, height: chrome.panelHeight)
-            if panel.contains(point) { return true }
+    func clearance() {
+        guard !drawer.tracking && !drawer.flying && !pool.tracking && !pool.keyboardAnimating else { return }
+        let covered = workspace == nil && !(wide && sidebar)
+        let mini = chrome.layout.minimized >= 0.5
+        let top: CGFloat = covered && chrome.top ? (mini ? 38 : 60) : 0
+        let hasBottom = !chrome.top || chrome.layout.sideStrip == nil
+        let bottom: CGFloat = covered && hasBottom ? (mini ? (chrome.top ? 0 : 38) : 60) : 0
+        let insets = UIEdgeInsets(
+            top: safe.minY + top, left: 0, bottom: view.bounds.maxY - safe.maxY + bottom, right: 0)
+        for surface in pool.live.values where surface.web.obscuredContentInsets != insets {
+            // WebKit moves fixed/sticky content with obscuredContentInsets.
+            // The scroll view uses .never, so also make both document edges
+            // reachable without moving a reader who is already mid-page.
+            let scroll = surface.web.scrollView
+            let atTop = abs(scroll.contentOffset.y + scroll.adjustedContentInset.top) < 1
+            surface.web.obscuredContentInsets = insets
+            scroll.contentInset = insets
+            if atTop { scroll.contentOffset.y = -insets.top }
         }
-        guard chrome.state == .narrowCapsule else { return rect.contains(point) }
-        return pill(at: rect).acceptsStart(point, in: safe, viewport: view.bounds)
-    }
-
-    func pill(at rect: CGRect) -> CapsulePose {
-        let pose = CapsulePose(frame: rect, radius: chrome.pose?.radius ?? rect.height / 2, elevation: 0)
-        return pose.scaled(by: chrome.state == .narrowCapsule ? 1 - 0.15 * chrome.follower.progress : 1)
     }
 
     @objc private func focusAddress() { handle(.focus) }
@@ -261,17 +215,19 @@ final class BrowserController: UIViewController {
         keyboardTop = frame.maxY >= view.bounds.maxY && frame.minY < safe.maxY ? frame.minY : nil
         positionChrome()
     }
-    @objc func keyboardDone() { pool.keyboardAnimating = false }
+    @objc func keyboardDone() {
+        pool.keyboardAnimating = false
+        clearance()
+    }
 
     @objc func background() {
         guard !isBackground else { return }
         let deadline = ContinuousClock.now.advanced(by: .milliseconds(500))
         if pool.tracking {
             pool.finishTracking()
-            bar.transform = .identity
-            for neighbor in neighbors { neighbor.view.isHidden = true }
+            chrome.tabs = nil
             if let model = store.model, let id = model.activeTabId {
-                tabPager = Pager(scope: .tabs, ids: model.selectedSpace?.tabs.map(\.id) ?? [], selected: id)
+                tabPager = Pager(scope: .tabs, ids: model.swipeIDs, selected: id)
             }
             refreshChrome()
         }

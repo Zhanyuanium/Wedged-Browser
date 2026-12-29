@@ -23,7 +23,7 @@ public struct PageGeometry: Sendable {
         stride = viewportWidth + gap
     }
 
-    /// Use the same translation for each live page and its capsule.
+    /// Use the viewport stride for pages and the slot stride for capsule input.
     public func offset(slot: Int, progress: Double) -> Double {
         (Double(slot) - progress) * stride
     }
@@ -46,9 +46,11 @@ public struct Pager: Sendable {
     private var committedIndex: Int
     private var spring = Spring()
     private var lastFrame: TimeInterval?
+    private var reversed = false
     private var pendingCatch: Int = 0
     public private(set) var input: PagingInput?
     public private(set) var flightTarget = 0
+    public var position: Double { Double(index) + progress }
     public var progress: Double { spring.value }
     public var velocity: Double { spring.velocity }
     public var flying: Bool { lastFrame != nil }
@@ -70,6 +72,7 @@ public struct Pager: Sendable {
     public mutating func begin(_ source: PagingInput) {
         guard input == nil else { return }
         input = source
+        reversed = false
         pendingCatch = flightTarget
         lastFrame = nil
         flightTarget = 0
@@ -78,17 +81,24 @@ public struct Pager: Sendable {
 
     /// Incremental stationary-stage X, in points. Leftward travel reveals Next.
     @discardableResult
-    public mutating func drag(_ source: PagingInput, stageDeltaX: Double, geometry: PageGeometry) -> Bool {
+    public mutating func drag(_ source: PagingInput, stageDeltaX: Double, geometry: PageGeometry, multiple: Bool = false) -> Bool {
         guard input == source, stageDeltaX.isFinite, stageDeltaX != 0 else { return false }
         let delta = -stageDeltaX / geometry.stride
         let rebind = Double(pendingCatch) * delta > 0
+        if pendingCatch != 0 && !rebind && !multiple { reversed = true }
         if rebind {
             index += pendingCatch
             spring.value -= Double(pendingCatch)
         }
         pendingCatch = 0
         spring.value += delta
-        return rebind
+        let before = index
+        if multiple {
+            while progress >= 1 && next != nil { index += 1; spring.value -= 1 }
+            while progress <= -1 && previous != nil { index -= 1; spring.value += 1 }
+        }
+        spring.value = max(previous == nil ? -0.12 : -1, min(next == nil ? 0 : 1, progress))
+        return rebind || before != index
     }
 
     /// Release, cancellation and lost capture all enter the same solver.
@@ -100,13 +110,17 @@ public struct Pager: Sendable {
         pendingCatch = 0
         spring.velocity = stageVelocityX.isFinite ? -stageVelocityX / geometry.stride : 0
         let projected = progress + velocity * 0.18
-        if projected >= 0.5 && next != nil {
+        if reversed && abs(progress) < 0.5 {
+            flightTarget = 0
+        } else if projected >= 0.5 && next != nil {
             flightTarget = 1
         } else if projected <= -0.5 && previous != nil {
             flightTarget = -1
         } else {
             flightTarget = 0
         }
+        // A fast fling must not overshoot the last visible slot.
+        spring.velocity = min(24 * (1 - progress), max(-24 * (1 + progress), spring.velocity))
         lastFrame = time
     }
 

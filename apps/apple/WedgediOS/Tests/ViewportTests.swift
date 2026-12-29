@@ -10,9 +10,9 @@
         private let app = XCUIApplication(bundleIdentifier: "app.doubao.wedged")
 
         private func open(_ name: String, port: NWEndpoint.Port) {
+            if !app.buttons["Cancel"].exists { edit() }
             let field = app.textFields.firstMatch
             XCTAssertTrue(field.waitForExistence(timeout: 8))
-            field.tap()
             field.typeText("http://127.0.0.1:\(port.rawValue)/\(name)\n")
             let loaded = app.webViews.staticTexts["Page \(name)"].firstMatch.waitForExistence(timeout: 15)
             XCTAssertTrue(loaded, app.alerts.firstMatch.debugDescription)
@@ -21,10 +21,92 @@
         private func swipe(_ sign: CGFloat) {
             let root = app.coordinate(withNormalizedOffset: .zero)
             let width = app.frame.width
-            let y = app.textFields.firstMatch.frame.midY
-            let start = root.withOffset(.init(dx: width * (0.5 - 0.31 * sign), dy: y))
+            let y = app.buttons["Address"].firstMatch.frame.midY
+            let start = root.withOffset(.init(dx: width * (0.5 - 0.19 * sign), dy: y))
             let end = root.withOffset(.init(dx: width * (0.5 + 0.31 * sign), dy: y))
             start.press(forDuration: 0.04, thenDragTo: end, withVelocity: 1400, thenHoldForDuration: 0)
+        }
+
+        private func edit() {
+            let address = app.buttons["Address"].firstMatch
+            XCTAssertTrue(address.waitForExistence(timeout: 12))
+            address.tap()
+        }
+
+        private func capture(_ name: String) {
+            let photo = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+            photo.name = name
+            photo.lifetime = .keepAlways
+            add(photo)
+        }
+
+        func testPanelAndMenus() {
+            continueAfterFailure = false
+            XCUIDevice.shared.orientation = .portrait
+            defer { XCUIDevice.shared.orientation = .portrait }
+            app.launchEnvironment["WEDGED_DB_PATH"] = ":memory:"
+            app.launch()
+            edit()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+            app.textFields.firstMatch.typeText("https://github.com")
+            capture("keyboard")
+            app.textFields.firstMatch.typeText("\n")
+            let address = app.buttons["Address"].firstMatch
+            XCTAssertTrue(address.waitForExistence(timeout: 5))
+            _ = app.webViews.links.firstMatch.waitForExistence(timeout: 10)
+            _ = app.webViews.buttons.firstMatch.waitForExistence(timeout: 5)
+            capture("portrait")
+            app.buttons["More"].firstMatch.tap()
+            let page = app.buttons["This Page"].firstMatch
+            XCTAssertTrue(page.waitForExistence(timeout: 4))
+            capture("more")
+            page.tap()
+            XCTAssertTrue(app.buttons["Developer Tools"].firstMatch.waitForExistence(timeout: 4))
+            capture("page")
+            app.coordinate(withNormalizedOffset: .init(dx: 0.05, dy: 0.15)).tap()
+            if app.frame.width < 740 {
+                address.swipeUp()
+                let handle = app.buttons["Close Tab List"].firstMatch
+                XCTAssertTrue(handle.waitForExistence(timeout: 4))
+                capture("panel")
+                app.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.13)).tap()
+                XCTAssertTrue(handle.waitForNonExistence(timeout: 4) || !handle.isHittable)
+            }
+            XCUIDevice.shared.orientation = .landscapeLeft
+            XCTAssertTrue(app.buttons["Personal"].firstMatch.waitForExistence(timeout: 5))
+            capture("landscape")
+        }
+
+        func testWorkspaceAndShortcutEntry() {
+            continueAfterFailure = false
+            XCUIDevice.shared.orientation = .portrait
+            app.launchEnvironment["WEDGED_DB_PATH"] = ":memory:"
+            app.launch()
+            edit()
+            let field = app.textFields.firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 5))
+            field.typeText("https://www.iana.org/help/example-domains\n")
+            XCTAssertTrue(app.webViews.staticTexts["Example Domains"].firstMatch.waitForExistence(timeout: 20))
+            func openWorkspace() {
+                app.buttons["More"].firstMatch.tap()
+                app.buttons["This Page"].firstMatch.tap()
+                app.buttons["Install as Web App"].firstMatch.tap()
+                XCTAssertTrue(app.buttons["Add to Home Screen via Shortcuts…"].firstMatch.waitForExistence(timeout: 5))
+                capture("shortcut-entry")
+                app.buttons["Open in Workspace"].firstMatch.tap()
+            }
+            // The transient exit banner hides after four seconds. Exercise it
+            // before waiting for an independent network load on re-entry.
+            openWorkspace()
+            let close = app.buttons["Close · Swipe down with two fingers to show"].firstMatch
+            XCTAssertTrue(close.waitForExistence(timeout: 3))
+            close.tap()
+            let address = app.buttons["Address"].firstMatch
+            XCTAssertTrue(address.waitForExistence(timeout: 5))
+            openWorkspace()
+            XCTAssertTrue(address.waitForNonExistence(timeout: 5))
+            XCTAssertTrue(app.webViews.staticTexts["Example Domains"].firstMatch.waitForExistence(timeout: 20))
+            capture("workspace")
         }
 
         func testAddressDismissal() {
@@ -33,23 +115,25 @@
             app.launchEnvironment["WEDGED_DB_PATH"] = ":memory:"
             app.launch()
             let field = app.textFields.firstMatch
-            XCTAssertTrue(field.waitForExistence(timeout: 12))
             let cancel = app.buttons["Cancel"]
             let outside = app.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.13))
             for action in 0..<4 {
-                field.tap()
+                edit()
                 XCTAssertTrue(cancel.waitForExistence(timeout: 3))
                 XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 4))
                 switch action {
                 case 0: cancel.tap()
                 case 1: outside.tap()
-                case 2: outside.press(forDuration: 0.05, thenDragTo:
-                    app.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.39)))
+                case 2:
+                    outside.press(
+                        forDuration: 0.05,
+                        thenDragTo:
+                            app.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.39)))
                 default: field.typeText("about:blank\n")
                 }
                 XCTAssertTrue(cancel.waitForNonExistence(timeout: 4))
                 XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 4))
-                XCTAssertTrue(app.buttons["Menu"].waitForExistence(timeout: 4))
+                XCTAssertTrue(app.buttons["More"].waitForExistence(timeout: 4))
             }
         }
 
@@ -62,8 +146,7 @@
             app.launch()
             let personal = app.buttons["Personal"].firstMatch
             XCTAssertTrue(personal.waitForExistence(timeout: 14))
-            let start = app.buttons["Close"].firstMatch.frame
-            personal.tap()
+            let start = app.buttons["Address"].firstMatch.frame
             let create = app.buttons["New Space"].firstMatch
             XCTAssertTrue(create.waitForExistence(timeout: 5))
             create.tap()
@@ -77,38 +160,49 @@
             let to = root.withOffset(.init(dx: 365, dy: 180))
             from.press(forDuration: 0.1, thenDragTo: to, withVelocity: 180, thenHoldForDuration: 1)
             XCTAssertTrue(personal.waitForExistence(timeout: 6))
-            XCTAssertEqual(app.buttons["Close"].firstMatch.frame.minX, start.minX, accuracy: 1)
+            XCTAssertEqual(app.buttons["Address"].firstMatch.frame.minX, start.minX, accuracy: 1)
             XCTAssertGreaterThan(app.webViews.firstMatch.frame.minX, start.maxX)
         }
 
         func testViewport() async throws {
             continueAfterFailure = false
+            XCUIDevice.shared.orientation = .portrait
             let server = try fixture()
             defer { server.cancel() }
-            for _ in 0..<100 where (server.port?.rawValue ?? 0) == 0 { try await Task.sleep(for: .milliseconds(20)) }
+            for _ in 0..<100 where (server.port?.rawValue ?? 0) == 0 {
+                try await Task.sleep(for: .milliseconds(20))
+            }
             let port = try XCTUnwrap(server.port)
             XCTAssertGreaterThan(port.rawValue, 0)
             app.launchEnvironment["WEDGED_DB_PATH"] = ":memory:"
             app.launch()
             open("one", port: port)
-            app.buttons["New tab"].tap()
+            if app.frame.width < 740 {
+                app.buttons["More"].firstMatch.tap()
+                app.buttons["Open Tab List"].firstMatch.tap()
+            }
+            app.buttons["New Tab"].firstMatch.tap()
             open("two", port: port)
             defer { XCUIDevice.shared.orientation = .portrait }
             if app.frame.width >= 740 {
-                app.buttons["Close"].firstMatch.tap()
-                XCTAssertTrue(app.buttons["Tabs"].waitForExistence(timeout: 4))
-                app.buttons["Tabs"].tap()
-                app.buttons["Menu"].tap()
-                app.buttons["Inspect Page"].tap()
+                app.buttons["More"].firstMatch.tap()
+                app.buttons["This Page"].firstMatch.tap()
+                app.buttons["Developer Tools"].firstMatch.tap()
                 XCTAssertTrue(app.buttons["Sources"].waitForExistence(timeout: 5))
                 XCUIDevice.shared.orientation = .landscapeLeft
                 XCTAssertTrue(app.buttons["Sources"].exists)
             } else {
                 let page = app.webViews.firstMatch
-                XCTAssertGreaterThan(page.frame.minY, 0)
+                XCTAssertGreaterThan(app.buttons["Address"].frame.minY, page.frame.midY)
+                let footer = page.buttons["Page footer"].firstMatch
+                XCTAssertTrue(footer.waitForExistence(timeout: 4))
+                XCTAssertLessThanOrEqual(footer.frame.maxY, app.buttons["Address"].frame.minY)
+                capture("web-clearance")
                 page.swipeUp()
                 page.swipeUp()
                 let rows = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Row '"))
+                capture("deep-scroll")
+                XCTAssertLessThanOrEqual(footer.frame.maxY, app.buttons["Address"].frame.minY)
                 let before = try XCTUnwrap(rows.allElementsBoundByIndex.first { $0.isHittable })
                 let label = before.label
                 let y = before.frame.minY
@@ -121,7 +215,7 @@
                 XCUIDevice.shared.orientation = .landscapeLeft
                 XCTAssertTrue(app.staticTexts[label].waitForExistence(timeout: 5))
                 if app.frame.width >= 740 {
-                    XCTAssertGreaterThan(page.frame.minX, app.textFields.firstMatch.frame.maxX)
+                    XCTAssertGreaterThan(page.frame.minX, app.buttons["Address"].firstMatch.frame.maxX)
                 }
             }
         }
@@ -135,9 +229,11 @@
                 connection.receive(minimumIncompleteLength: 16, maximumLength: 4096) { bytes, _, _, _ in
                     let request = String(decoding: bytes ?? Data(), as: UTF8.self)
                     let path: String
-                    if request.hasPrefix("GET /one ") { path = "one" }
-                    else if request.hasPrefix("GET /two ") { path = "two" }
-                    else {
+                    if request.hasPrefix("GET /one ") {
+                        path = "one"
+                    } else if request.hasPrefix("GET /two ") {
+                        path = "two"
+                    } else {
                         connection.cancel()
                         return
                     }
@@ -145,6 +241,7 @@
                     let html = """
                         <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
                         <title>Page \(path)</title><style>body{font:30px system-ui;text-align:center}div{height:150px}</style>
+                        <button style="position:fixed;bottom:0;left:25%;width:50%;height:38px">Page footer</button>
                         <h2>Page \(path)</h2>\(rows)
                         """
                     let header =
