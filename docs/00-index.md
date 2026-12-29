@@ -40,6 +40,7 @@ flowchart LR
     IDX --> D04["04: Extensions & Content Blocking"]
     IDX --> D05["05: DevTools, Local Files & PWA"]
     IDX --> D06["06: Packaging, Icons & Verification"]
+    IDX --> D07["07: Interaction & Visual Design"]
 ```
 
 | Document | Scope & Binding Mandates |
@@ -50,6 +51,7 @@ flowchart LR
 | **[04 — Extensions & Content Blocking](./04-extensions-and-content-blocking.md)** | Cross-platform CRX/MV3 ingestion, native extension controllers vs. polyfill worlds, `adblock-rust` network/cosmetic pipelines, and `WKContentRuleList` compilation. |
 | **[05 — DevTools, Local Files & PWA](./05-devtools-local-files-and-pwa.md)** | On-device inspection strategies per engine, first-class direct local-file opening (`Open With` / Share / `file://`) with optional dev-project mounting, and frameless standalone PWAs (`Shortcuts` / `App Intents` on iOS). |
 | **[06 — Packaging, Icons & Verification](./06-packaging-assets-and-verification.md)** | Platform-calibrated icon optical scaling, real-world golden verification matrix (live complex sites, multi-posture Visual QA, real `Dark Reader` litmus test), video frame-by-frame motion gates, and authentic OS-entry reproduction. |
+| **[07 — Interaction & Visual Design](./07-interaction-and-visual-design.md)** | Frozen chrome design: one panel for sidebar and tab list, address bar style / position preferences, horizontal ↔ vertical toolbar, Space switcher, gesture meaning, menu contents, platform appearance, and the [interactive prototype](./design/one-panel-prototype.html). |
 
 ---
 
@@ -60,7 +62,7 @@ flowchart LR
    - **`DIRECT_DIST` (Default Mainline)**: Direct web / GitHub Release builds (notarized DMG, sideloaded/self-signed IPA, standalone APK, Windows installer) shipping 100% full capability.
    - **`STORE_COMPLIANT`**: Official store builds (App Store, Mac App Store, Google Play, Microsoft Store). Every feature marked **`[STORE-GATE]`** across `docs/` must be cleanly gated behind compile-time flags (`cfg(feature = "direct-dist")`, `#if DIRECT_DIST`, Gradle flavor `directDist` vs `storeCompliant`) so private symbols and restricted flows are completely stripped from store binaries at link time.
 3. **Physics & Latency Over Abstraction Purity**: Cross-platform code sharing ends strictly at deterministic business state and semantic schemas. Never compromise 120Hz touch/trackpad tracking, native scroll coupling, or compositor materials for the sake of shared UI code.
-4. **Respect Verified Platform Truths**: Never hallucinate non-existent WebView APIs (e.g., WebView2 `SaveState`, `WKProcessPool` isolation, Android `shouldInterceptRequest` POST bodies, or background Web Push). Build strictly upon the verified architectural contracts documented in `01`–`06`.
+4. **Respect Verified Platform Truths**: Never hallucinate non-existent WebView APIs (e.g., WebView2 `SaveState`, `WKProcessPool` isolation, Android `shouldInterceptRequest` POST bodies, or background Web Push). Build strictly upon the verified architectural contracts documented in `01`–`07`.
 5. **User-First Flows Over Defensive Over-Engineering**: Anchor every user-facing entry feature in the most direct, intuitive user journey first. Never distort primary workflows (such as opening a local file) with complex virtual servers, folder-grant detours, or profile installers out of premature sandbox or CORS anxiety.
 6. **Unified Information Architecture Trunk**: Functional menus (such as the **More Menu**) and command trees share a single semantic trunk defined by the Rust core across all four platforms, permitting only a controlled tail slot for platform-specific actions.
 7. **First-Party Native Visual Contract**: Within the unified information architecture, every shell must strictly adhere to its platform's contemporary first-party design guidelines—**Windows Fluent Design**, **Android Material 3 Expressive**, and **Apple Liquid Glass**—categorically banning crude, homegrown non-native UI chrome.

@@ -43,6 +43,7 @@ All engineering decisions, hard redlines, and verified platform truths are codif
 5. [**04 · Extensions & Content Blocking**](./docs/04-extensions-and-content-blocking.md) — Native `adblock-rust` pipeline, CRX3 sanitization, and four-platform extension runtime redlines.
 6. [**05 · DevTools, Local Files & PWA**](./docs/05-devtools-local-files-and-pwa.md) — Split-pane embedded DevTools, CORS-free local folder mounting, and standalone PWA containers.
 7. [**06 · Packaging, Icons & Verification**](./docs/06-packaging-assets-and-verification.md) — Cross-platform icon optical scaling, mandatory video frame-by-frame motion gates, and authentic OS-entry testing.
+8. [**07 · Interaction & Visual Design**](./docs/07-interaction-and-visual-design.md) — Frozen chrome design standard with an [interactive prototype](./docs/design/one-panel-prototype.html).
 
 ---
 

@@ -40,6 +40,7 @@ flowchart LR
     IDX --> D04["04: 扩展体系与内容拦截"]
     IDX --> D05["05: DevTools、本地文件与PWA"]
     IDX --> D06["06: 打包、图标与真机验收"]
+    IDX --> D07["07: 交互与视觉设计"]
 ```
 
 | 宪章分册 | 核心管辖域与强制约束 |
@@ -50,6 +51,7 @@ flowchart LR
 | **[04 — 扩展兼容架构与高性能内容拦截](./04-extensions-and-content-blocking.md)** | 跨端 CRX/MV3 解包适配、原生扩展控制器与隔离世界 Polyfill 边界、`adblock-rust` 网络/元素隐藏管线及 `WKContentRuleList` 编译策略。 |
 | **[05 — 本机开发者工具、本地文件直开与 PWA 容器](./05-devtools-local-files-and-pwa.md)** | 四端本机网页调试架构、一等公民本地文件直觉直开（打开方式 / 系统分享 / `file://`）与可选开发者项目挂载、无框独立 PWA 容器及 iOS 快捷指令主屏方案。 |
 | **[06 — 打包规范、图标光学缩放与真实世界黄金验收](./06-packaging-assets-and-verification.md)** | 跨平台图标分轨光学填充、真实世界黄金验收矩阵（真公网复杂站、多姿态真机截图视觉走查、真实 `Dark Reader` 试金石）、动效录屏逐帧核验与真人入口复现红线。 |
+| **[07 — 交互与视觉设计标准](./07-interaction-and-visual-design.md)** | 外壳设计定稿：侧边栏与标签列表合一的面板、地址栏样式 / 位置偏好、横向 ↔ 竖向工具栏、空间切换栏、手势含义、菜单内容、四端外观，以及[可交互原型](../design/one-panel-prototype.html)。 |
 
 ---
 
@@ -60,7 +62,7 @@ flowchart LR
    - **`DIRECT_DIST`（默认主线构建）**：面向官网 / GitHub Release 独立分发（公证 DMG、侧载/自签 IPA、独立 APK、Windows 安装包），开启 100% 满血能力。
    - **`STORE_COMPLIANT`（商店合规构建）**：面向官方应用商店（App Store、Mac App Store、Google Play、Microsoft Store）。凡宪章中标注 **`[STORE-GATE]`** 的私有 API、沙盒外写出或外部扩展获取能力，必须在代码层通过编译特性开关（`cfg(feature = "direct-dist")`、`#if DIRECT_DIST`、Gradle `directDist` / `storeCompliant` 变体）干净隔离，确保商店包在链接期彻底剥离敏感符号。
 3. **性能与物理体感高于抽象洁癖**：跨平台共享严格止步于确定性业务状态与语义结构；绝不允许为了复用 UI 代码而牺牲 120Hz 触控/触控板跟手率、原生滚动耦合度或第一方材质合成质量。
-4. **敬畏底层实锤事实（Verified Truths）**：严禁臆造系统 WebView 不存在的 API（如臆想 WebView2 有原生 `SaveState`、`WKProcessPool` 仍能合并进程、Android `shouldInterceptRequest` 能读 POST Body 或 WebView 能跑离线 Web Push），一切实现以 `01`～`06` 的调研实锤结论为准绳。
+4. **敬畏底层实锤事实（Verified Truths）**：严禁臆造系统 WebView 不存在的 API（如臆想 WebView2 有原生 `SaveState`、`WKProcessPool` 仍能合并进程、Android `shouldInterceptRequest` 能读 POST Body 或 WebView 能跑离线 Web Push），一切实现以 `01`～`07` 的调研实锤结论为准绳。
 5. **用户视角优先原则（反过度工程化）**：面向用户的入口功能必须先确立最直觉的用户主流程，严禁因底层沙盒或 CORS 顾虑预先过度工程化（如强套虚拟目录服务器或繁琐描述文件安装器）而扭曲核心直觉体验。
 6. **统一信息架构主干契约**：功能菜单主干（如「更多菜单」）由 Rust 核心统一语义定义，保证四端信息架构主干一致，各端仅允许追加受控的平台专属尾槽。
 7. **第一方当代原生视觉契约**：各端在统一结构下必须严格遵循本平台第一方设计指南（Windows **Fluent Design**、Android **Material 3 Expressive**、Apple **Liquid Glass**），严禁自造粗糙非原生 UI。
