@@ -1,6 +1,6 @@
 > **Language**: English | [简体中文](./zh-CN/06-packaging-assets-and-verification.md) · [Docs Index](./00-index.md)
 
-# 06 · Packaging, Icon Optical Scaling & Real-Device Verification Gates
+# 06 · Packaging, Icon Optical Scaling & Real-World Golden Verification
 
 This charter codifies cross-platform delivery and verification redlines distilled from real-device engineering—applicable across Windows, macOS, iOS / iPadOS, and Android.
 
@@ -19,7 +19,17 @@ A single vector master artwork (`assets/icons/source/`) **must never** be raster
 
 ---
 
-## 2. Video Frame-by-Frame Verification Gate for Motion & Gestures
+## 2. Real-World Golden Verification Matrix
+
+**Hard Redline**: Offline static mock pages, single-posture captures, and trivial "toy" extensions **must never** substitute for real-world acceptance. Before merging, every platform deliverable must pass all three golden verification pillars:
+
+1. **Live Complex Public Websites**: Test against real, complex public websites over live networks—mandatorily including **`bing.com`** and **`github.com`**—verifying rendering, scroll coupling, fixed bottom-bar clearance, IME input focus, history navigation, and content blocking under real CSP headers and dynamic DOM mutations.
+2. **Multi-Posture Real-Device Visual QA**: Perform systematic screenshot Visual QA on real mobile/responsive targets across **portrait**, **landscape**, **soft-keyboard active (IME focused)**, and **open menu / drawer states** (specifically the **More Menu** and tab drawer), confirming top/bottom safe-area clearance, first-party material fidelity, crisp alignment, and zero clipped or occluded web controls.
+3. **Real `Dark Reader` Extension Engine Litmus Test**: Validate every platform's extension runtime (`WebView2` shim, Apple `WKWebExtensionController` adapter, and Android Isolated-World engine) end-to-end using the **authentic `Dark Reader` extension** on live complex sites (`bing.com`, `github.com`), proving Dynamic theme analysis, cross-origin stylesheet fetching, and live Popup controls.
+
+---
+
+## 3. Video Frame-by-Frame Verification Gate for Motion & Gestures
 
 **Hard Redline**: Passing unit tests, zero-warning builds, and static screenshots **cannot** prove interactive motion quality. Static captures conceal coordinate feedback jitter, mid-air gesture freezes, snap-back capsules, stale-screenshot jumps, and post-swipe lockups.
 
@@ -32,9 +42,9 @@ Before merging any gesture, responsive transition, or scroll-coupled UI change o
 
 ---
 
-## 3. Authentic OS-Entry Reproduction Redline
+## 4. Authentic OS-Entry Reproduction Redline
 
 System-level behaviors **must never** be signed off solely via CLI/debugger launches (`dotnet run`, `xcodebuild`, `adb shell am start`) when real users invoke them through the OS shell:
 
 - **Foreground Activation & Window Z-Order**: Test launches directly from the real OS launcher (Windows Start Menu / Shell `IApplicationActivationManager` / Finder / Dock / Android Launcher) while another normal app actively holds foreground focus, asserting top-of-normal-Z-order placement, zero OS attention flashing (e.g., `HSHELL_FLASH`), and clean focus yield when switching away.
-- **External Shell Artifacts & Packaging**: Verify icons, Start Menu / Applications shortcuts, and standalone PWA launches **from outside the app's sandbox/container** (e.g., real double-click / `ShellExecute` / `open` / pinned shortcut tap) to catch container virtualization (MSIX VFS, App Sandbox, Scoped Storage) and execution-alias failures immediately.
+- **External Shell Artifacts, File Handoffs & Packaging**: Verify icons, OS **"Open With"** / **System Share Sheet** local-file handoffs, Start Menu / Applications shortcuts, and standalone PWA launches **from outside the app's sandbox/container** (e.g., real double-click / `ShellExecute` / `open` / share action / pinned shortcut tap) to catch container virtualization (MSIX VFS, App Sandbox, Scoped Storage) and execution-alias failures immediately.

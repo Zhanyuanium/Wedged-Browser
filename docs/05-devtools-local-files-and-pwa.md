@@ -1,6 +1,6 @@
 > **Language**: English | [简体中文](./zh-CN/05-devtools-local-files-and-pwa.md) · [Docs Index](./00-index.md)
 
-# 05 · Embedded DevTools, Local Multi-File Projects & PWA
+# 05 · Embedded DevTools, Direct Local File Opening & PWA
 
 ## 1. Cross-Platform Split-Pane Embedded DevTools
 
@@ -34,21 +34,16 @@
 
 ---
 
-## 2. CORS-Free Local Multi-File HTML Project Loading
+## 2. First-Class Direct Local File Opening (User-First Flow)
 
-- **Core Redline**: **Raw `file://` loading for local web projects is strictly prohibited.** `file://` yields `Origin: null`, breaking ES Modules (`<script type="module">`), `fetch()`, Workers, and WASM streaming.
-- **Folder-First Grant UX**: All platforms promote **"Authorize Local Project Folder"**. When a single `.html` file is opened externally and relative sub-resources fail to resolve, **Wedged** presents a non-modal banner for **one-tap parent folder authorization** and instant reload.
-
-| Platform | Secure Origin (`isSecureContext === true`) | Underlying Zero-CORS Transport |
-| :--- | :--- | :--- |
-| **Windows** | `https://<folder-hash>.local.wedged.invalid/` | `CoreWebView2.SetVirtualHostNameToFolderMapping` |
-| **Android** | `https://<folder-hash>.local.androidplatform.net/` | SAF `ACTION_OPEN_DOCUMENT_TREE` + custom `WebViewAssetLoader.PathHandler` |
-| **macOS & iOS** | `http://127.0.0.1:<ephemeral-port>/<token>/` | Security-Scoped Bookmark + Apple `Network.framework` (`NWListener` on `127.0.0.1:0`) |
-
-- **Critical Platform Implementation Redlines**:
-  - **Origin Storage Isolation**: Every opened directory hashes to a distinct subdomain (Windows/Android) or binds an independent ephemeral port (macOS/iOS) so `localStorage` and `IndexedDB` never collide across local projects.
-  - **Android SAF $O(1)$ Lookup Redline**: **NEVER** call `DocumentFile.findFile()` inside `PathHandler` (sequential Binder IPC stalls multi-module apps for seconds). Resolve paths in **$O(1)$** via `DocumentsContract.buildDocumentUriUsingTree` or an in-memory URI map, explicitly normalize `.js`/`.mjs` (`text/javascript`) and `.wasm` (`application/wasm`) MIME types, and serve HTTP `206 Partial Content` byte ranges for `<video>`/`<audio>` scrubbing.
-  - **Apple Loopback Rationale**: W3C natively classifies `http://127.0.0.1` as a Secure Context while avoiding `WKURLSchemeHandler` bugs (dropped `POST` bodies, broken HTTP `206` media streaming). Prefix URLs with a random session token against local port scanning, and cleanly suspend/resume `NWListener` across iOS background transitions.
+- **First-Class Intuitive Capability**: Opening local files (`.html`, documents, images, media) is a primary user workflow that must work immediately without ceremony across three standard entry points:
+  1. **OS File Manager "Open With"** and system file associations;
+  2. **System Share Sheet / Share Target** (sharing any local file directly to **`Wedged`**);
+  3. **Address Bar `file://` Navigation** for opening local HTML and local assets directly.
+- **Direct-Open Execution & Zero Over-Engineering**:
+  - **Desktop (`Windows` & `macOS DIRECT_DIST`)**: Runs **unsandboxed by default** and opens `file://` URLs directly with zero virtual-host detours or mandatory folder-authorization prompts (sandboxed `STORE_COMPLIANT` MAS builds open directly using the OS-supplied file grant).
+  - **Mobile (`Android` & `iOS / iPadOS`)**: Opens files directly within each OS's native grant model (e.g., iOS security-scoped URLs via `loadFileURL`, Android `ACTION_VIEW` / `ACTION_SEND` URI or file grants). Where cross-directory relative references or `Origin: null` sub-resources are blocked by OS sandbox rules or `file://` CORS limits, **accept the platform boundary as-is**—never force complex folder virtual-project pickers or loopback servers onto basic file opening.
+- **Optional Advanced Developer Mode (Local Project Mounting)**: Virtual secure-origin folder mounting (`SetVirtualHostNameToFolderMapping` on Windows, SAF `WebViewAssetLoader` with $O(1)$ `DocumentsContract` resolution on Android, or per-folder `127.0.0.1:0` `NWListener` loopback on Apple) is retained strictly as an **optional, explicitly invoked developer feature** (or pruned on demand) for multi-file ES-Module/Worker web apps, isolated per folder origin so storage never collides.
 
 ---
 
@@ -61,5 +56,5 @@ All installed PWAs share the **`app.doubao.wedged.pwa.<id>`** identifier namespa
 - **Frameless Parity Rule**: Standalone desktop PWA windows must share the exact same edge-to-edge frameless chrome & auto-revealing top controls as the main browser—never regress to persistent top title bars.
 - **macOS**: In `DIRECT_DIST`, emit a thin native launcher bundle at `~/Applications/<Name>.app` (`app.doubao.wedged.pwa.<id>`) and execute `/usr/bin/codesign --force --deep -s -` for local ad-hoc signing and Dock persistence. **`[STORE-GATE]`**: `STORE_COMPLIANT` MAS builds **must not** silently write to `~/Applications` or invoke `codesign`, degrading gracefully to user `NSSavePanel` export or an in-app Launchpad.
 - **Android**: Call `ShortcutManagerCompat.requestPinShortcut` targeting `PwaStandaloneActivity` (`FLAG_ACTIVITY_NEW_DOCUMENT | FLAG_ACTIVITY_MULTIPLE_TASKS` for independent Recents cards), honestly accepting the OS host badge on pinned icons (unbadged WebAPK minting is restricted to Google Play privileged browsers).
-- **iOS**: Default UX provides an in-app chromeless Web App workspace plus `App Intents` / Shortcuts actions for guided one-tap Home Screen icon setup. **`[STORE-GATE: IOS-WEBCLIP]`**: Local HTTP `.mobileconfig` WebClip profile generators (clunky Settings password flow) must be stripped from `STORE_COMPLIANT` builds and reserved at most as an opt-in experimental path under `DIRECT_DIST`.
+- **iOS**: **Explicitly deprecates `.mobileconfig` WebClip profile installation** (cumbersome Settings passcode detours and fragile loopback handoffs are prohibited across all build tracks). Standardizes on a **built-in frameless standalone app workspace paired with automated / semi-automated `Shortcuts` (`App Intents`) Home Screen addition**.
 - **Unified Notification Rule**: Bridge foreground/active `window.Notification` calls on all four platforms to each OS's native notification center; offline background `PushManager` (requiring proprietary push relay servers) is explicitly not provided.

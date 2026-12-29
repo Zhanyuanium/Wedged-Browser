@@ -1,6 +1,6 @@
 > **语言**: [English](../05-devtools-local-files-and-pwa.md) | 简体中文 · [文档总览](./00-index.md)
 
-# 05 · 内嵌开发者工具、本地多文件项目加载与 PWA 规范
+# 05 · 内嵌开发者工具、本地文件直开与 PWA 规范
 
 ## 1. 四端内嵌分屏开发者工具（Embedded Split-Pane DevTools）
 
@@ -34,21 +34,16 @@
 
 ---
 
-## 2. 免 CORS 本地多文件 HTML 项目加载标准
+## 2. 一等公民本地文件直觉直开（用户视角优先）
 
-- **核心红线**：**全面弃用裸 `file://` 加载本地网页项目**（`Origin: null` 必毁 ES Modules `<script type="module">`、`fetch()` 与 Worker）。
-- **目录授权优先交互**：四端主推**“授权本地项目文件夹”**；单文件打开检测到相对路径子资源缺失时，顶部立即弹条引导**一键授权父目录**无缝重载。
-
-| 目标平台 | 安全上下文域 (`isSecureContext === true`) | 零 CORS 底层挂载机制 |
-| :--- | :--- | :--- |
-| **Windows** | `https://<folder-hash>.local.wedged.invalid/` | `CoreWebView2.SetVirtualHostNameToFolderMapping` |
-| **Android** | `https://<folder-hash>.local.androidplatform.net/` | SAF `ACTION_OPEN_DOCUMENT_TREE` + 自定义 `WebViewAssetLoader.PathHandler` |
-| **macOS & iOS** | `http://127.0.0.1:<随机端口>/<token>/` | Security-Scoped Bookmark + 系统 `Network.framework` (`NWListener` 绑定 `127.0.0.1:0`) |
-
-- **关键平台实现与性能红线**：
-  - **按目录隔离 Origin**：每个打开的项目目录均映射至独立哈希子域名（Win/Android）或独立随机端口（macOS/iOS），天然隔离各项目的 `localStorage` 与 `IndexedDB`。
-  - **Android SAF $O(1)$ 直读性能红线**：**严禁**在 `PathHandler` 中使用 `DocumentFile.findFile()` 逐级查询（跨进程 Binder IPC 在多模块项目下必卡死）！必须用 `DocumentsContract.buildDocumentUriUsingTree` **$O(1)$ 直读**或预建内存哈希索引，强制修正 `.mjs/.js` (`text/javascript`) 与 `.wasm` (`application/wasm`) MIME Type，并解析 `Range` 头支持 `206 Partial Content` 音视频拖动。
-  - **Apple 回环监听准则**：W3C 规范原生认证 `127.0.0.1` 为安全上下文，且彻底规避 `WKURLSchemeHandler` 丢弃 `POST` Body 与 `206 Range` 流媒体失效顽疾；URL 附带随机路径 Token 防本机盲扫，iOS 退后台时优雅挂起 `NWListener` 并在回前台时无感恢复。
+- **第一公民直觉能力**：「打开本地文件」（`.html`、文档、图片、音视频等）是基础高频直觉需求，全平台必须零门槛支持三大标准入口：
+  1. **系统文件管理器「打开方式」**与系统文件关联直开；
+  2. **系统「分享菜单」**将本地文件直接分享给 **`Wedged`**；
+  3. **地址栏 `file://` 直接访问**本地 HTML 与本地资源路径。
+- **极简直开原则（坚决去除过度工程化）**：
+  - **桌面端（Windows & macOS `DIRECT_DIST`）**：默认以**无沙盒**形态直接加载 `file://`，零虚拟服务绕行、零强制目录授权弹窗（仅 MAS `STORE_COMPLIANT` 沙盒版在系统交付的文件授权内直开）。
+  - **移动端（Android & iOS / iPadOS）**：按各系统原生授权能力直开（如 iOS 安全作用域 URL `loadFileURL`、Android `ACTION_VIEW` / `ACTION_SEND` 文件或 URI 授权）。若单文件引用的跨目录相对资源受系统沙盒或 `file://` 同源策略拦截，**实事求是保持系统自然边界（被沙盒卡住即止）**——严禁为了规避沙盒或 CORS 而在基础打开链路上强行套用复杂的文件夹虚拟项目选择器或本机回环服务。
+- **可选高级开发者能力（本地多文件项目挂载）**：原免 CORS 虚拟安全域挂载（Windows `SetVirtualHostNameToFolderMapping`、Android SAF `WebViewAssetLoader` $O(1)$ `DocumentsContract` 直读、Apple `127.0.0.1:0` `NWListener` 回环，按目录隔离 Origin）仅保留为面向多文件 ES Modules / Worker 项目的**可选显式高级开发者工具**（或按需精简），绝不干扰常规本地文件直开主流程。
 
 ---
 
@@ -61,5 +56,5 @@
 - **无边框一视同仁铁律**：桌面端独立 PWA 窗口必须与主浏览器一致保持顶边直抵零常驻标题栏，绝不退回常驻顶部黑条。
 - **macOS**：`DIRECT_DIST` 下自动在 `~/Applications/<Name>.app` 生成极薄 Launcher Bundle（`app.doubao.wedged.pwa.<id>`）并调 `/usr/bin/codesign --force --deep -s -` 本地 ad-hoc 签名驻留 Dock。**`[STORE-GATE]`**：`STORE_COMPLIANT` 沙盒版**严禁**静默写 `~/Applications` 与调 `codesign`，降级为用户手动导出或应用内启动台。
 - **Android**：`ShortcutManagerCompat.requestPinShortcut` + 独立 `PwaStandaloneActivity`（`FLAG_ACTIVITY_NEW_DOCUMENT | FLAG_ACTIVITY_MULTIPLE_TASKS` 独立最近任务卡片）；坦诚接受无 Google Play 特权真 WebAPK 带来的桌面图标宿主角标客观限制。
-- **iOS**：默认提供应用内独立无栏 Web App 工作台 + 基于 `App Intents` / Shortcuts 引导一键添加主屏幕直达跳板。**`[STORE-GATE: IOS-WEBCLIP]`**：本地 HTTP `.mobileconfig` WebClip 描述文件生成器（需跳转系统设置多次验证密码）在 `STORE_COMPLIANT` 构建中必须编译剔除，仅允许在 `DIRECT_DIST` 下作为可选实验性路径。
+- **iOS**：**明确废弃繁琐且易失效的 `.mobileconfig` WebClip 描述文件假安装引导**（所有发行轨道一律裁撤跳转系统设置输密码装描述文件的重链路）；统一收口为**「内置无框独立应用工作台 + 尽量自动/半自动的快捷指令（`Shortcuts` / `App Intents`）添加到主屏幕」**。
 - **通知统一准则**：四端均将运行期前台/驻留态 `window.Notification` 桥接至各自系统原生通知中心；明确不提供依赖私有云推送网关的离线后台 `PushManager`。
