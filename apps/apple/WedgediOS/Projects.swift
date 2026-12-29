@@ -5,7 +5,7 @@ import WedgedCoreBridge
 import WedgedLocalServer
 
 enum PickerPurpose {
-    case folder, rules
+    case file, folder, rules
     #if DIRECT_DIST
         case package
     #endif
@@ -90,10 +90,35 @@ final class LocalProject {
 }
 
 extension BrowserController: UIDocumentPickerDelegate {
+    func openDocument(_ url: URL) {
+        guard workspace == nil, project == nil else { return }
+        do {
+            let document = try LocalDocument(url)
+            Task {
+                let existing = Set(store.model?.tabs.map(\.id) ?? [])
+                await send(
+                    .openTab(url: "about:blank", spaceId: store.model?.activeSpaceId,
+                             parentTabId: nil, activate: true, pinned: false))
+                guard let active, !existing.contains(active.key.tab),
+                    active.key.tab == store.model?.activeTabId, store.model?.selected?.url == "about:blank"
+                else { return }
+                do {
+                    active.document = document
+                    try document.load(in: active.web)
+                } catch {
+                    active.document = nil
+                    report(error)
+                    command(.closeTab(active.key.tab))
+                }
+            }
+        } catch { report(error) }
+    }
+
     func pick(_ purpose: PickerPurpose) {
         pickerPurpose = purpose
         let types: [UTType]
         switch purpose {
+        case .file: types = [.html, .plainText, .pdf, .svg, UTType("public.xhtml") ?? .xml]
         case .folder: types = [.folder]
         case .rules: types = [.plainText, .init(filenameExtension: "adblock") ?? .text]
         #if DIRECT_DIST
@@ -101,7 +126,6 @@ extension BrowserController: UIDocumentPickerDelegate {
         #endif
         }
         let picker = UIDocumentPickerViewController(forOpeningContentTypes: types)
-        picker.directoryURL = pendingFile?.deletingLastPathComponent()
         picker.delegate = self
         present(picker, animated: true)
     }
@@ -111,6 +135,7 @@ extension BrowserController: UIDocumentPickerDelegate {
         Task {
             do {
                 switch pickerPurpose {
+                case .file: openDocument(url)
                 case .folder:
                     let grant = try await Task.detached { try ProjectGrant(folder: url) }.value
                     let saved = LocalProject.saved
@@ -120,8 +145,7 @@ extension BrowserController: UIDocumentPickerDelegate {
                             return previous?.folder.standardizedFileURL == grant.folder.standardizedFileURL
                         }?.id ?? UUID()
                     }.value
-                    try await openProject(grant, entry: pendingFile?.lastPathComponent ?? "index.html", id: id)
-                    pendingFile = nil
+                    try await openProject(grant, entry: "index.html", id: id)
                     banner.isHidden = true
                 case .rules:
                     let data = try await Self.read(url)

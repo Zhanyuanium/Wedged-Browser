@@ -122,3 +122,57 @@ import WedgedMotion
     #expect(capsule.acceptsStart(CGPoint(x: 50, y: 127), in: viewport, viewport: viewport))
     #expect(!capsule.acceptsStart(CGPoint(x: 45, y: 127), in: viewport, viewport: viewport))
 }
+
+@Test func localDocumentsRequireExplicitLocalAddresses() throws {
+    let file = try #require(URL.address("file:///tmp/test page.html"))
+    #expect(file.path == "/tmp/test page.html")
+    #expect(!file.isWebPage)
+    let document = try LocalDocument(file)
+    #expect(document.allows(file))
+    #expect(!document.allows(file.deletingLastPathComponent().appending(path: "other.html")))
+    for invalid in ["file://server/path.html", "file:///tmp/secret", "file:///tmp/file.zip", "file:relative.html"] {
+        #expect(URL.address(invalid) == nil)
+    }
+}
+
+@MainActor @Test func inspectorReadsLiveWebKitDocument() async throws {
+    let web = WKWebView()
+    web.loadHTMLString("""
+        <!DOCTYPE html><title>Document test</title><main><article id="entry">First</article></main>
+        """, baseURL: URL(string: "https://example.org/"))
+    for _ in 0..<200 where web.isLoading { try await Task.sleep(for: .milliseconds(25)) }
+    let session = InspectorSession()
+    try session.attach(web)
+    defer { session.detach() }
+    for _ in 0..<200 where !session.document.contains("First") { try await Task.sleep(for: .milliseconds(25)) }
+    #expect(session.document.contains("<article"))
+    #expect(session.document.contains("First"))
+    session.evaluate("document.getElementById('entry').textContent")
+    for _ in 0..<200 where !session.log.contains("First") { try await Task.sleep(for: .milliseconds(25)) }
+    #expect(session.log.contains("First"))
+}
+
+@MainActor @Test func localFileUsesWebKitFileNavigation() async throws {
+    let folder = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
+    try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    let path = folder.appending(path: "local document.html")
+    try """
+        <!doctype html><title>Local Document</title><link rel="stylesheet" href="style.css">
+        <main>Local content</main>
+        """.write(to: path, atomically: true, encoding: .utf8)
+    try "main{color:rgb(123,45,67)}".write(
+        to: folder.appending(path: "style.css"), atomically: true, encoding: .utf8)
+    let web = WKWebView()
+    let document = try LocalDocument(path)
+    try document.load(in: web)
+    for _ in 0..<200 where web.isLoading || web.title != "Local Document" {
+        try await Task.sleep(for: .milliseconds(25))
+    }
+    #expect(web.url?.isFileURL == true)
+    #expect(web.title == "Local Document")
+    #if DIRECT_DIST
+        let color = try await web.evaluateJavaScript("getComputedStyle(document.querySelector('main')).color")
+        #expect(color as? String == "rgb(123, 45, 67)")
+    #endif
+}

@@ -12,7 +12,7 @@
 	<array>
 		<dict>
 			<key>CFBundleTypeName</key>
-			<string>HTML</string>
+			<string>Web document</string>
 			<key>CFBundleTypeRole</key>
 			<string>Viewer</string>
 			<key>LSHandlerRank</key>
@@ -20,6 +20,10 @@
 			<key>LSItemContentTypes</key>
 			<array>
 				<string>public.html</string>
+				<string>public.xhtml</string>
+				<string>public.plain-text</string>
+				<string>com.adobe.pdf</string>
+				<string>public.svg-image</string>
 			</array>
 		</dict>
 	</array>

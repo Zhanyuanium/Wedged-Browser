@@ -8,6 +8,10 @@
     @MainActor
     enum PersistenceSmoke {
         static func runIfRequested(_ browser: BrowserController) async {
+            if CommandLine.arguments.contains("--wedged-dark-reader") {
+                await darkReader(browser)
+                return
+            }
             let seed = CommandLine.arguments.contains("--wedged-persistence-seed")
             guard seed || CommandLine.arguments.contains("--wedged-persistence-verify") else { return }
             do {
@@ -76,6 +80,67 @@
                 print("FAIL persistence", error, browser.active?.web.title ?? "", browser.active?.web.url as Any)
                 fflush(nil)
                 Darwin.exit(1)
+            }
+        }
+
+        // Opt-in only. Put the official Dark Reader CRX in Documents/dark.crx
+        // in the disposable smoke container. Run twice to verify cold consent.
+        private static func darkReader(_ browser: BrowserController) async {
+            do {
+                let id = "eimadpbcbfnmbkopoojfekhnkhdbieeh"
+                let registry = browser.pool.extensions
+                let fresh = browser.store.model?.extensions.isEmpty == true
+                var requests = 0
+                if fresh {
+                    registry.ask = { name, _ in
+                        requests += 1
+                        return name == "Dark Reader" && browser.store.model?.extensions.first?.extensionId == id
+                    }
+                    let file = URL.documentsDirectory.appending(path: "dark.crx")
+                    try await browser.importPackage(Data(contentsOf: file))
+                }
+                try await wait { registry.controller.extensionContexts.contains { $0.uniqueIdentifier == id } }
+                guard requests == (fresh ? 1 : 0), let page = browser.active?.web else {
+                    throw CocoaError(.coderInvalidValue)
+                }
+                var popup: WKWebView?
+                let present = registry.present
+                registry.present = { action in
+                    try present?(action)
+                    popup = action.popupWebView
+                }
+                let url = URL(string: "https://www.iana.org/help/example-domains")!
+                page.load(URLRequest(url: url))
+                try await wait { page.url == url && !page.isLoading && page.title == "Example Domains" }
+                browser.runExtension(id)
+                try await wait { popup != nil && popup?.isLoading == false }
+                guard let popup else { throw URLError(.resourceUnavailable) }
+                try await waitForScript("!!document.querySelector('.site-toggle')", in: popup)
+                for (step, mode) in ["dynamic", "off", "dynamic"].enumerated() {
+                    if step > 0 {
+                        _ = try await popup.evaluateJavaScript("document.querySelector('.site-toggle').click()")
+                    }
+                    try await waitForScript("""
+                        (document.documentElement.dataset.darkreaderMode || 'off') === '\(mode)' &&
+                        (getComputedStyle(document.body).backgroundColor === 'rgb(255, 255, 255)') === \(mode == "off")
+                        """, in: page)
+                    print("DARK READER", mode, "permission prompts", requests)
+                }
+                print("PASS Dark Reader")
+                fflush(nil)
+                Darwin.exit(0)
+            } catch {
+                print("FAIL Dark Reader", error)
+                fflush(nil)
+                Darwin.exit(1)
+            }
+        }
+
+        private static func waitForScript(_ script: String, in web: WKWebView) async throws {
+            let deadline = ContinuousClock.now.advanced(by: .seconds(30))
+            while try await web.evaluateJavaScript(script) as? Bool != true {
+                guard ContinuousClock.now < deadline else { throw URLError(.timedOut) }
+                try await Task.sleep(for: .milliseconds(100))
             }
         }
 

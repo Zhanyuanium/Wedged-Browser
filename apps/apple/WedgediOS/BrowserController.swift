@@ -29,7 +29,7 @@ final class BrowserController: UIViewController {
     let driver = FrameDriver()
     let link: CADisplayLink
     let neighbors = [-1, 1].map { _ in UIHostingController(rootView: NeighborCapsule(text: "", progress: 0)) }
-    var spaceViews: [UIHostingController<SpacePanel>] = []
+    var spaceView: UIHostingController<SpacePanel>?
     var tabPager: Pager?
     var spacePager: Pager?
     var drawer = DrawerMotion()
@@ -40,8 +40,7 @@ final class BrowserController: UIViewController {
     var source = PagingInput.touch
     var keyboardTop: CGFloat?
     var project: LocalProject?
-    var pickerPurpose = PickerPurpose.folder
-    var pendingFile: URL?
+    var pickerPurpose = PickerPurpose.file
     var workspace: URL?
     var ready = false
     var incoming: URL?
@@ -49,7 +48,11 @@ final class BrowserController: UIViewController {
     var isBackground = false
     var wide: Bool { view.bounds.width >= 740 }
     var isPrivate: Bool { pool.profile.isPrivate }
-    var safe: CGRect { view.safeAreaLayoutGuide.layoutFrame }
+    var safe: CGRect {
+        // SwiftUI may extend the representable through the container safe area.
+        guard let window = view.window else { return view.safeAreaLayoutGuide.layoutFrame }
+        return view.bounds.intersection(view.convert(window.safeAreaLayoutGuide.layoutFrame, from: window))
+    }
     var active: Surface? { pool.current }
     var exposed: Bool { wide ? sidebar : drawer.progress > 0 }
     var busy: Bool { pool.tracking || spacePager?.flying == true || spacePager?.input != nil }
@@ -155,10 +158,6 @@ final class BrowserController: UIViewController {
                 await PersistenceSmoke.runIfRequested(self)
             #endif
             LaunchRequests.shared.deliver(to: self)
-            if let incoming {
-                self.incoming = nil
-                route(incoming)
-            }
         }
     }
 
@@ -166,6 +165,10 @@ final class BrowserController: UIViewController {
         guard !isBackground else { return }
         await send(.refresh)
         project?.resume(in: self)
+        if let incoming {
+            self.incoming = nil
+            route(incoming)
+        }
     }
 
     override func viewDidLayoutSubviews() {
@@ -174,7 +177,6 @@ final class BrowserController: UIViewController {
             previousWidthClass = wide
             bindSpaces()
         }
-        pool.frame = view.bounds
         dismissOverlay.frame = view.bounds
         bar.bounds = view.bounds
         bar.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
@@ -191,14 +193,16 @@ final class BrowserController: UIViewController {
         bar.isHidden = hidden
         panels.isHidden = hidden || !exposed
         dismissOverlay.isHidden = hidden || !(focused || (!wide && exposed))
-        panels.frame = panelFrame
+        let left = wide && sidebar && !hidden ? panelFrame.maxX + 12 : safe.minX
+        pool.frame = CGRect(x: left, y: safe.minY, width: max(1, safe.maxX - left),
+                            height: view.bounds.maxY - safe.minY)
+        panels.isUserInteractionEnabled = !focused
+        panels.bounds = CGRect(origin: .zero, size: panelFrame.size)
+        panels.center = CGPoint(x: panelFrame.midX, y: panelFrame.midY)
         let open = wide ? 1.0 : drawer.progress
         panels.alpha = open
-        for (index, panel) in spaceViews.enumerated() {
-            panel.view.bounds = panels.bounds
-            panel.view.center = CGPoint(x: panels.bounds.midX, y: panels.bounds.midY)
-            panel.view.transform = spaceTransform(index)
-        }
+        spaceView?.view.frame = panels.bounds
+        positionSpaces()
         chrome.state = .init(wide: wide, focused: focused)
         let top = min(keyboardTop ?? safe.maxY, safe.maxY)
         if focused {
@@ -275,9 +279,6 @@ final class BrowserController: UIViewController {
         link.isPaused = true
         project?.suspend()
         pool.background(until: deadline)
-        #if DIRECT_DIST
-            delivery.stop()
-        #endif
     }
 
     @objc func foreground() {
@@ -306,12 +307,5 @@ final class BrowserController: UIViewController {
         link.invalidate()
         project?.suspend()
         pool.close()
-        #if DIRECT_DIST
-            delivery.stop()
-        #endif
     }
-
-    #if DIRECT_DIST
-        let delivery = ProfileDelivery()
-    #endif
 }

@@ -32,7 +32,9 @@ public final class InspectorSession {
         didSet {
             guard frames.indices.contains(selected) else { return }
             frame = frames[selected]
-            do { try bridge.inspect(frames[selected]) } catch { append(error.localizedDescription) }
+            if selected != 0 {
+                do { try bridge.inspect(frames[selected]) } catch { append(error.localizedDescription) }
+            }
             refresh()
         }
     }
@@ -41,8 +43,8 @@ public final class InspectorSession {
         discovering = true
         bridge.discoverFrames()
     }
-    private var sequence = 0
-    private var requests: [Int: Section] = [:]
+    private var snapshot: Task<Void, Never>?
+    private(set) var rows: [String] = []
     @ObservationIgnored private lazy var bridge = ChobitsuBridge { [weak self] frame, packet in
         self?.receive(frame, packet)
     }
@@ -50,6 +52,7 @@ public final class InspectorSession {
     public func attach(_ web: WKWebView) throws {
         view = web
         try bridge.attach(web)
+        refresh()
     }
 
     public func detach() {
@@ -58,7 +61,7 @@ public final class InspectorSession {
         frames.removeAll()
         discovering = false
         view = nil
-        requests.removeAll()
+        snapshot?.cancel()
     }
 
     private func receive(_ source: WKFrameInfo, _ packet: String) {
@@ -72,9 +75,9 @@ public final class InspectorSession {
         case "Wedged.frame":
             guard source.isMainFrame else { return }
             frames = [source]
-            selected = 0
-            requests.removeAll()
             document = ""
+            rows = []
+            selected = 0
             storage = ""
             timing.removeAll()
             log.removeAll()
@@ -90,53 +93,90 @@ public final class InspectorSession {
             timing.append(row)
         case "Runtime.consoleAPICalled", "Console.messageAdded", "Runtime.exceptionThrown":
             append(String(describing: params["args"] ?? params))
-        default:
-            guard let id = data["id"] as? Int,
-                let section = requests.removeValue(forKey: id)
-            else { return }
-            let result = data["result"] as? [String: Any]
-            let remote = result?["result"] as? [String: Any]
-            let text = String(
-                describing: remote?["value"] ?? remote?["description"] ?? data["error"] ?? "undefined")
-            switch section {
-            case .DOM: document = text
-            case .Storage: storage = text
-            default: append(text)
-            }
+        default: break
         }
     }
+
     private func append(_ line: String) {
         if log.count >= 200 { log.removeFirst() }
         log.append(String(line.prefix(4096)))
     }
 
+    // Use the isolated DOM directly. Page CSP, console hooks, and blocked
+    // storage must not prevent inspection of an already loaded document.
+    private static let readTree = #"""
+        const tree = [];
+        const walk = document.createTreeWalker(document, NodeFilter.SHOW_ELEMENT | NodeFilter.SHOW_TEXT);
+        let depth = 0, node = walk.firstChild(), remaining = 500000;
+        while (node && remaining > 0 && tree.length < 5000) {
+            let line;
+            if (node.nodeType === Node.ELEMENT_NODE) {
+                const attrs = Array.from(node.attributes).slice(0, 24)
+                    .map(a => ' ' + a.name + '="' + a.value.slice(0, 150) + '"').join('');
+                line = '<' + node.localName + attrs + '>';
+            } else {
+                const text = node.data.slice(0, 512).trim().replace(/\s+/g, ' ');
+                if (text) line = text;
+            }
+            if (line) {
+                tree.push('  '.repeat(Math.min(depth, 32)) + line);
+                remaining -= line.length;
+            }
+            if (walk.firstChild()) depth++;
+            else {
+                while (!walk.nextSibling()) {
+                    if (!walk.parentNode() || walk.currentNode === document) return tree;
+                    depth--;
+                }
+            }
+            node = walk.currentNode;
+        }
+        if (node) tree.push('… (snapshot truncated)');
+        return tree;
+        """#
+
     func refresh() {
-        evaluate("document.documentElement.outerHTML.slice(0,120000)", target: .DOM)
-        evaluate(
-            "JSON.stringify({localStorage,sessionStorage,cookies:document.cookie},null,2)",
-            target: .Storage)
+        guard let view else { return }
+        snapshot?.cancel()
+        snapshot = Task { [weak self, frame, weak view] in
+            guard let view else { return }
+            do {
+                let result = try await view.callAsyncJavaScript(
+                    Self.readTree, arguments: [:], in: frame, contentWorld: .defaultClient)
+                try Task.checkCancellation()
+                let nodes = result as? [String] ?? []
+                self?.rows = nodes.isEmpty ? ["Waiting for document…"] : nodes
+                self?.document = nodes.joined(separator: "\n")
+                let storage = try await view.callAsyncJavaScript("""
+                    const result = {};
+                    for (const key of ['localStorage', 'sessionStorage', 'cookies']) {
+                        try {
+                            const value = key === 'cookies' ? document.cookie : window[key];
+                            result[key] = JSON.parse(JSON.stringify(value));
+                        } catch (e) { result[key] = e.message; }
+                    }
+                    return JSON.stringify(result, null, 2).slice(0, 120000);
+                    """, arguments: [:], in: frame, contentWorld: .defaultClient)
+                try Task.checkCancellation()
+                self?.storage = storage as? String ?? "{}"
+            } catch {
+                guard !Task.isCancelled else { return }
+                if self?.rows.isEmpty == true { self?.rows = [error.localizedDescription] }
+                self?.append(error.localizedDescription)
+            }
+        }
     }
 
-    public func evaluate(_ expression: String) { evaluate(expression, target: .Console) }
-
-    private func evaluate(_ expression: String, target: Section) {
-        send(
-            "Runtime.evaluate", params: ["expression": expression, "returnByValue": true], target: target)
-    }
-
-    private func send(_ method: String, params: [String: Any] = [:], target: Section? = nil) {
-        guard let frame, let view else { return }
-        sequence += 1
-        let id = sequence
-        requests[id] = target
-        guard
-            let data = try? JSONSerialization.data(withJSONObject: [
-                "id": id, "method": method, "params": params,
-            ])
-        else { return }
-        Task {
-            do { try await bridge.send(String(decoding: data, as: UTF8.self), to: frame, in: view) } catch {
-                append(error.localizedDescription)
+    public func evaluate(_ expression: String) {
+        guard let view else { return }
+        view.evaluateJavaScript(expression, in: frame, in: .page) { [weak self, weak view] result in
+            guard let self, let view, self.view === view else { return }
+            switch result {
+            case .success(let value):
+                append(String(describing: value))
+            case .failure(let error):
+                let info = (error as NSError).userInfo
+                append(info["WKJavaScriptExceptionMessage"] as? String ?? error.localizedDescription)
             }
         }
     }
@@ -172,11 +212,17 @@ public struct InspectorPane: View {
             }.labelsHidden().pickerStyle(.segmented)
             ScrollView {
                 switch session.section {
-                case .DOM: Text(session.document)
+                case .DOM:
+                    LazyVStack(alignment: .leading, spacing: 3) {
+                        ForEach(session.rows.indices, id: \.self) { index in
+                            Text(verbatim: session.rows[index])
+                        }
+                    }
                 case .Storage: Text(session.storage)
                 case .Sources: Text("For breakpoints, select this page from Safari’s Develop menu.")
                 case .Console: Text(session.log.joined(separator: "\n"))
                 case .Network:
+                    if session.timing.isEmpty { Text("No requests recorded") }
                     LazyVStack(alignment: .leading) { waterfall }
                 }
             }.font(.system(.caption, design: .monospaced)).textSelection(.enabled)

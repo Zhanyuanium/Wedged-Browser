@@ -32,7 +32,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
   private(set) var closed = false
   private var ready = false
   var project: LocalProject?
-  var pendingProject: (url: URL, file: URL?)?
+  var pendingDocument: URL?
   var standalone: Bool { c.standalone }
 
   private let initialURL: URL?
@@ -169,18 +169,18 @@ final class Browser: NSWindowController, NSWindowDelegate {
     if model.activeTabId != c.model?.activeTabId { closeInspector() }
     c.model = model
     pool.reconcile(model)
-    loadPendingProject()
+    loadPendingDocument()
     if !c.focused && c.pager == nil { c.text = label }
     input.wake()
   }
   var label: String {
     let tab = c.model?.selected
+    if let url = pool.current?.web.url, url.isFileURL { return url.lastPathComponent }
     if let project { return project.title }
     return URL.web(tab?.url)?.host ?? tab?.title ?? "Wedged"
   }
   func report(_ error: Error) {
     guard !closed else { return }
-    c.grant = nil
     c.banner = error.localizedDescription
   }
 
@@ -221,7 +221,11 @@ final class Browser: NSWindowController, NSWindowDelegate {
       c.drawer = .init()
       if c.pager == nil && pool.tracking { pool.endTracking() }
       c.focused = true
-      c.text = URL.web(c.model?.selected?.url)?.absoluteString ?? ""
+      if let url = pool.current?.web.url, url.isFileURL {
+        c.text = url.absoluteString
+      } else {
+        c.text = URL.web(c.model?.selected?.url)?.absoluteString ?? ""
+      }
       query(c.text)
       DispatchQueue.main.async { [weak self] in
         (self?.window?.firstResponder as? NSTextView)?.selectAll(nil)
@@ -237,7 +241,9 @@ final class Browser: NSWindowController, NSWindowDelegate {
     case .submit(let text):
       guard let url = URL.address(text, search: store.searchTemplate) else { return }
       handle(.dismiss)
-      if project != nil || pool.current == nil {
+      if url.isFileURL {
+        (NSApp.delegate as? WedgedMacApp)?.openDocument(url)
+      } else if project != nil || pool.current == nil {
         openPage(url)
       } else {
         pool.current?.web.load(URLRequest(url: url))
@@ -423,5 +429,5 @@ final class Browser: NSWindowController, NSWindowDelegate {
       } catch { report(error) }
     }
   }
-  @objc func openProject() { authorize(parentOf: nil) }
+  @objc func openProject() { authorize() }
 }

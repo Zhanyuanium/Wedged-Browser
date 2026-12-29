@@ -3,6 +3,7 @@
     // installed canonical bundle. The loopback fixture lives only in the runner.
     import Network
     import XCTest
+    import UIKit
 
     @MainActor
     final class ViewportTests: XCTestCase {
@@ -24,6 +25,60 @@
             let start = root.withOffset(.init(dx: width * (0.5 - 0.31 * sign), dy: y))
             let end = root.withOffset(.init(dx: width * (0.5 + 0.31 * sign), dy: y))
             start.press(forDuration: 0.04, thenDragTo: end, withVelocity: 1400, thenHoldForDuration: 0)
+        }
+
+        func testAddressDismissal() {
+            continueAfterFailure = false
+            XCUIDevice.shared.orientation = .portrait
+            app.launchEnvironment["WEDGED_DB_PATH"] = ":memory:"
+            app.launch()
+            let field = app.textFields.firstMatch
+            XCTAssertTrue(field.waitForExistence(timeout: 12))
+            let cancel = app.buttons["Cancel"]
+            let outside = app.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.13))
+            for action in 0..<4 {
+                field.tap()
+                XCTAssertTrue(cancel.waitForExistence(timeout: 3))
+                XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 4))
+                switch action {
+                case 0: cancel.tap()
+                case 1: outside.tap()
+                case 2: outside.press(forDuration: 0.05, thenDragTo:
+                    app.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.39)))
+                default: field.typeText("about:blank\n")
+                }
+                XCTAssertTrue(cancel.waitForNonExistence(timeout: 4))
+                XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 4))
+                XCTAssertTrue(app.buttons["Menu"].waitForExistence(timeout: 4))
+            }
+        }
+
+        func testSpaceMovement() {
+            guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+            continueAfterFailure = false
+            XCUIDevice.shared.orientation = .landscapeLeft
+            defer { XCUIDevice.shared.orientation = .portrait }
+            app.launchEnvironment["WEDGED_DB_PATH"] = ":memory:"
+            app.launch()
+            let personal = app.buttons["Personal"].firstMatch
+            XCTAssertTrue(personal.waitForExistence(timeout: 14))
+            let start = app.buttons["Close"].firstMatch.frame
+            personal.tap()
+            let create = app.buttons["New Space"].firstMatch
+            XCTAssertTrue(create.waitForExistence(timeout: 5))
+            create.tap()
+            let name = app.alerts.textFields.firstMatch
+            XCTAssertTrue(name.waitForExistence(timeout: 4))
+            name.typeText("Secondary")
+            app.buttons["Continue"].tap()
+            XCTAssertTrue(app.buttons["Secondary"].firstMatch.waitForExistence(timeout: 8))
+            let root = app.coordinate(withNormalizedOffset: .zero)
+            let from = root.withOffset(.init(dx: 110, dy: 180))
+            let to = root.withOffset(.init(dx: 365, dy: 180))
+            from.press(forDuration: 0.1, thenDragTo: to, withVelocity: 180, thenHoldForDuration: 1)
+            XCTAssertTrue(personal.waitForExistence(timeout: 6))
+            XCTAssertEqual(app.buttons["Close"].firstMatch.frame.minX, start.minX, accuracy: 1)
+            XCTAssertGreaterThan(app.webViews.firstMatch.frame.minX, start.maxX)
         }
 
         func testViewport() async throws {
@@ -50,6 +105,7 @@
                 XCTAssertTrue(app.buttons["Sources"].exists)
             } else {
                 let page = app.webViews.firstMatch
+                XCTAssertGreaterThan(page.frame.minY, 0)
                 page.swipeUp()
                 page.swipeUp()
                 let rows = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Row '"))
@@ -64,6 +120,9 @@
                 XCTAssertEqual(app.staticTexts[label].frame.minY, y, accuracy: 1)
                 XCUIDevice.shared.orientation = .landscapeLeft
                 XCTAssertTrue(app.staticTexts[label].waitForExistence(timeout: 5))
+                if app.frame.width >= 740 {
+                    XCTAssertGreaterThan(page.frame.minX, app.textFields.firstMatch.frame.maxX)
+                }
             }
         }
 

@@ -37,6 +37,7 @@ final class Preview: UIView {
 final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDelegate {
     let key: SurfaceKey
     let web: WKWebView
+    var document: LocalDocument?
     let notifications = PageNotifications()
     let history = PageHistory()
     let signals = PageSignals()
@@ -242,7 +243,10 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async
         -> WKNavigationActionPolicy
     {
-        guard let pool, let url = action.request.url, !url.isFileURL else { return .cancel }
+        guard let pool, let url = action.request.url else { return .cancel }
+        if url.isFileURL {
+            return action.targetFrame?.isMainFrame == true && document?.allows(url) == true ? .allow : .cancel
+        }
         guard let frame = action.targetFrame else {
             if url.isWebPage { pool.host?.newTab(url, parent: key.tab) }
             return .cancel
@@ -280,6 +284,10 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
         guard navigation === self.navigation else { return }
         committed = true
+        if let url = web.url, url.isFileURL {
+            lastURL = url
+            pool?.host?.refreshChrome()
+        }
         signals.reset()
         history.didCommit(web)
         publish()
@@ -321,6 +329,7 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if webView.url?.isFileURL == true { webView.reload(); return }
         if let lastURL { webView.load(URLRequest(url: lastURL)) } else { webView.reload() }
     }
 
