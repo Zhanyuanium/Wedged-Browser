@@ -1,10 +1,10 @@
 package app.doubao.wedged.ui
 
-import android.net.Uri
 import androidx.compose.runtime.*
 import androidx.compose.ui.text.TextRange
 import androidx.compose.ui.text.input.TextFieldValue
 import app.doubao.wedged.core.*
+import app.doubao.wedged.localfiles.*
 import app.doubao.wedged.motion.BrowserMotionController
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
@@ -95,6 +95,7 @@ internal class BrowserSession(
     val motion: BrowserMotionController,
     val scope: CoroutineScope,
     modelState: State<BrowserViewModel>,
+    val documents: AndroidLocalDocuments? = null,
 ) {
     val model by modelState
     val core = services.core
@@ -108,7 +109,6 @@ internal class BrowserSession(
     var parentDismissed by mutableStateOf<Pair<WebViewLease, String>?>(null)
     private val parentGrants = mutableMapOf<WebViewLease, ScopedGrant>()
     private val externalGrants = mutableMapOf<WebViewLease, AutoCloseable>()
-    val externalHtmlTabs = mutableStateMapOf<String, Uri>()
     var popupTarget by mutableStateOf<WebViewLease?>(null)
     val zones = HitZones()
 
@@ -176,14 +176,41 @@ internal class BrowserSession(
             onExhausted = { message -> report(IllegalStateException(message)) },
         )
 
-    fun openExternalHtml(uri: Uri) {
+    suspend fun openIncoming(request: OpenRequest) {
         focused = false
         if (panel != null) closePanel()
         motion.settleDrawer(open = false)
         val space = model.activeSpaceId
-        perform {
-            val tab = core.openTab("about:blank", space, null, true, false)
-            externalHtmlTabs[tab.id] = uri
+        when (request) {
+            is OpenRequest.Web -> core.openTab(request.url, space, null, true, false)
+            is DocumentSource -> {
+                val store = checkNotNull(documents)
+                val document = store.prepare(request)
+                // Reserve a tab before publishing its route. No raw location or shared text enters the engine.
+                val tab = core.openTab("about:blank", space, null, true, false)
+                store.tabs[tab.id] = document
+            }
+        }
+    }
+
+    fun localDocument(tab: TabNode?): LocalDocument? {
+        if (tab == null) return null
+        val document = documents?.tabs?.get(tab.id)
+        if (document != null && (tab.url == "about:blank" || document.matches(tab.url))) return document
+        return LocalDocument.expired(tab.url)
+    }
+
+    fun localLabel(tab: TabNode?) = localDocument(tab)?.label
+
+    fun localInput(input: String): Boolean =
+        isLocalInput(input) || (input.isNotBlank() && input == localLabel(model.tab))
+
+    fun submitLocal(input: String) {
+        focused = false
+        if (input == localLabel(model.tab)) {
+            navigate(Navigation.Reload)
+        } else {
+            perform { openIncoming(DocumentSource.Location(input.trim())) }
         }
     }
 
@@ -197,7 +224,8 @@ internal class BrowserSession(
     }
 
     fun edit() {
-        val url = if (focused) query.text else model.tab?.url.orEmpty().takeUnless { it == "about:blank" }.orEmpty()
+        val url = if (focused) query.text else localLabel(model.tab)
+            ?: model.tab?.url.orEmpty().takeUnless { it == "about:blank" }.orEmpty()
         query = TextFieldValue(url, TextRange(0, url.length))
         focused = true
     }
@@ -256,6 +284,7 @@ internal class BrowserSession(
         focused = false
         when {
             item.tabId != null -> choose(item.tabId)
+            isLocalInput(item.urlOrAction) -> submitLocal(item.urlOrAction)
             item.kind == OmniBarSuggestionKind.Command -> error = "Unavailable command"
             item.kind == OmniBarSuggestionKind.LocalProject || model.tab?.isLocalProject == true ->
                 open(item.urlOrAction)
@@ -263,8 +292,7 @@ internal class BrowserSession(
                 val target = current()
                 if (target == null) open(item.urlOrAction)
                 else {
-                    externalHtmlTabs.remove(target.owner.id)
-                    releaseExternalGrant(target)
+                    // Keep the tab-scoped route available to Back until the lease is released.
                     services.localProjects?.folderPrompt?.value?.takeIf { it.lease == target }?.let {
                         services.localProjects.dismissPrompt(it)
                     }

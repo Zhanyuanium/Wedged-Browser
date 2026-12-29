@@ -3,9 +3,7 @@ package app.doubao.wedged.webview
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.HardwareBufferRenderer
-import android.graphics.RenderNode
-import android.hardware.HardwareBuffer
+import android.graphics.Canvas
 import android.util.AtomicFile
 import androidx.compose.foundation.Image
 import androidx.compose.runtime.Composable
@@ -18,16 +16,12 @@ import app.doubao.wedged.core.SurfaceOwner
 import java.io.File
 import java.io.OutputStream
 import java.security.MessageDigest
-import java.time.Duration
 import kotlin.math.roundToInt
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.asExecutor
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 
 @Composable
 fun WebViewPreview(bitmap: Bitmap, modifier: Modifier = Modifier) {
@@ -37,52 +31,26 @@ fun WebViewPreview(bitmap: Bitmap, modifier: Modifier = Modifier) {
     )
 }
 
-/** Record the page itself, excluding sibling chrome and window transforms. Never wait on the GPU on Main. */
-private fun capture(view: NestedScrollWebView): CompletableDeferred<Bitmap?> {
-    val scale = minOf(1f, 1280f / maxOf(view.width, view.height))
+/**
+ * Record the page onto a software canvas so Chromium uses its software snapshot path rather than
+ * invoking HardwareRenderer::DrawAndSwap with a scaled offscreen viewport (which mutates
+ * ParentCompositorDrawConstraints and causes live tile thrashing / flicker on public pages).
+ */
+private fun capture(view: NestedScrollWebView): Bitmap? {
+    val scale = minOf(1f, 960f / maxOf(view.width, view.height))
     val w = (view.width * scale).roundToInt().coerceAtLeast(1)
     val h = (view.height * scale).roundToInt().coerceAtLeast(1)
-    val node = RenderNode("Wedged preview")
-    node.setPosition(0, 0, w, h)
-    val canvas = node.beginRecording()
-    try {
+    val bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    return try {
+        val canvas = Canvas(bitmap)
         canvas.scale(scale, scale)
         canvas.translate(-view.scrollX.toFloat(), -view.scrollY.toFloat())
         view.draw(canvas)
-    } finally {
-        node.endRecording()
-    }
-    val result = CompletableDeferred<Bitmap?>()
-    val buffer = HardwareBuffer.create(
-        w, h, HardwareBuffer.RGBA_8888, 1,
-        HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE or HardwareBuffer.USAGE_GPU_COLOR_OUTPUT,
-    )
-    try {
-        val renderer = HardwareBufferRenderer(buffer)
-        try {
-            renderer.setContentRoot(node)
-            renderer.obtainRenderRequest().draw(Dispatchers.IO.asExecutor()) { frame ->
-                buffer.use {
-                    renderer.use {
-                        result.complete(runCatching {
-                            frame.fence.use { fence ->
-                                if (frame.status == HardwareBufferRenderer.RenderResult.SUCCESS &&
-                                    fence.await(Duration.ofMillis(200))
-                                ) Bitmap.wrapHardwareBuffer(buffer, null) else null
-                            }
-                        }.getOrNull())
-                    }
-                }
-            }
-        } catch (failure: Throwable) {
-            renderer.close()
-            throw failure
-        }
+        bitmap
     } catch (failure: Throwable) {
-        buffer.close()
+        bitmap.recycle()
         throw failure
     }
-    return result
 }
 
 /**
@@ -164,12 +132,11 @@ internal class Previews(private val context: Context, private val scope: Corouti
 
     fun refresh(owner: SurfaceOwner, view: NestedScrollWebView): Job? {
         if (view.width <= 0 || view.height <= 0 || !view.isAttachedToWindow) return pending[owner]
-        val frame = runCatching { capture(view) }.getOrNull() ?: return pending[owner]
+        val bitmap = runCatching { capture(view) }.getOrNull() ?: return pending[owner]
         pending.remove(owner)?.cancel()
+        put(owner, bitmap)
         return scope.launch(Dispatchers.Main) {
             try {
-                val bitmap = withTimeoutOrNull(250) { frame.await() } ?: return@launch
-                put(owner, bitmap)
                 withContext(disk) {
                     val file = file(owner)
                     val output = file.startWrite()

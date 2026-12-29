@@ -18,6 +18,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import app.doubao.wedged.core.*
+import app.doubao.wedged.localfiles.DocumentSource
 
 @Composable
 internal fun BrowserSession.Panels(stage: Stage, parentEntry: String?, candidate: PwaManifestCandidate?) {
@@ -26,6 +27,9 @@ internal fun BrowserSession.Panels(stage: Stage, parentEntry: String?, candidate
     val revokedIds = projects?.revokedProjectIds?.collectAsState()?.value.orEmpty()
     var entry by remember { mutableStateOf("index.html") }
     var requested by remember { mutableStateOf<Pair<WebViewLease?, String>?>(null) }
+    val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) perform { openIncoming(DocumentSource.Location(uri.toString())) }
+    }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         val request = requested
         requested = null
@@ -43,7 +47,6 @@ internal fun BrowserSession.Panels(stage: Stage, parentEntry: String?, candidate
                     it.entryRelativePathOrDefault(activePrompt.entry) == activePrompt.entry
                 }
                 replaceParentGrant(target, registration, matchedProject?.id)
-                externalHtmlTabs.remove(target.owner.id)
                 return@perform
             }
             val project = projects.authorize(uri, path)
@@ -57,7 +60,6 @@ internal fun BrowserSession.Panels(stage: Stage, parentEntry: String?, candidate
                     return@perform
                 }
                 replaceParentGrant(target, registration, project.id)
-                externalHtmlTabs.remove(target.owner.id)
                 parentDismissed = target to path
                 services.webViewHost?.load(target, project.entryUrl)
             }
@@ -71,6 +73,13 @@ internal fun BrowserSession.Panels(stage: Stage, parentEntry: String?, candidate
     Box(Modifier.fillMaxSize()) {
         if (selected == null) {
             val page = current()
+            val failed = localDocument(model.tab)?.failed?.collectAsState()?.value
+            if (!focused && page != null && failed == true) {
+                FilledTonalButton(
+                    onClick = { filePicker.launch(arrayOf("*/*")) },
+                    modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(12.dp),
+                ) { Text("选择文件打开") }
+            }
             val activePrompt = prompt?.takeIf { it.lease == page }
             val grantEntry = activePrompt?.entry ?: parentEntry
             if (projects != null && grantEntry != null && page != null && parentDismissed != (page to grantEntry)) {

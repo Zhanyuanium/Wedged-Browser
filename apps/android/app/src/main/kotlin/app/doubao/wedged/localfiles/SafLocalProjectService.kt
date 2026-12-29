@@ -175,26 +175,6 @@ class SafLocalProjectService(
         return state.trackHandle(projectId, lease, rawRegistration)
     }
 
-    /** The UI observes folderPrompt and launches its picker only after a banner tap. */
-    override suspend fun openExternalHtml(file: Uri, lease: WebViewLease): AutoCloseable {
-        require(file.scheme == "content")
-        val entry = withContext(Dispatchers.IO) { displayName(file) }
-        require(validSegment(entry) && entry.substringAfterLast('.').lowercase() in setOf("html", "htm"))
-        val domain = "${identity(file)}.local.androidplatform.net"
-        val prompt = FolderPrompt(lease, entry, file)
-        val registration = register(lease, domain, { path, range ->
-            if (path == entry) serve(file, path, Document("", "text/html", null), range)
-            else {
-                if (path != "favicon.ico") state.showPrompt(prompt)
-                error(404, "Not Found")
-            }
-        }) { state.showPrompt(prompt) }
-        withContext(Dispatchers.Main.immediate) {
-            if (host.isCurrent(lease)) host.load(lease, "https://$domain/${Uri.encode(entry)}")
-        }
-        return registration
-    }
-
     override fun dismissPrompt(prompt: FolderPrompt) {
         state.dismissPrompt(prompt)
     }
@@ -246,36 +226,6 @@ class SafLocalProjectService(
 
     private fun serve(uri: Uri, path: String, doc: Document, range: String?): WebResourceResponse {
         val descriptor = resolver.openAssetFileDescriptor(uri, "r") ?: return error(404, "Not Found")
-        try {
-            val size = descriptor.length.takeIf { it >= 0 } ?: doc.size
-            val headers = mutableMapOf("Cache-Control" to "no-store")
-            val mime = contentType(path, doc.mime)
-            if (size != null) {
-                headers["Accept-Ranges"] = "bytes"
-                headers["Content-Length"] = size.toString()
-                if (range != null) {
-                    val bounds = byteRange(range, size)
-                    if (bounds == null) {
-                        descriptor.close()
-                        return error(416, "Range Not Satisfiable", mapOf("Content-Range" to "bytes */$size"))
-                    }
-                    val length = bounds.last - bounds.first + 1
-                    headers["Content-Range"] = "bytes ${bounds.first}-${bounds.last}/$size"
-                    headers["Content-Length"] = length.toString()
-                    val stream = descriptor.createInputStream()
-                    try {
-                        seekInputStream(stream, bounds.first)
-                    } catch (failure: Exception) {
-                        runCatching { stream.close() }
-                        throw failure
-                    }
-                    return WebResourceResponse(mime, null, 206, "Partial Content", headers, Slice(stream, length))
-                }
-            }
-            return WebResourceResponse(mime, null, 200, "OK", headers, descriptor.createInputStream())
-        } catch (failure: Exception) {
-            descriptor.close()
-            throw failure
-        }
+        return descriptor.respond(DocumentType(contentType(path, doc.mime), null), range, doc.size).toWebResponse()
     }
 }

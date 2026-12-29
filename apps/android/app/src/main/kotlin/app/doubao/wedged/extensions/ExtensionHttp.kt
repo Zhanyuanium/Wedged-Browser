@@ -5,6 +5,7 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import java.io.ByteArrayInputStream
 import java.nio.charset.StandardCharsets
+import java.util.Base64
 import java.util.concurrent.TimeUnit
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
@@ -224,15 +225,67 @@ internal fun hostAllowed(pattern: String, url: HttpUrl): Boolean {
         (url.host == rule.drop(2) || url.host.endsWith(rule.drop(1)))
 }
 
-internal fun fetch(client: OkHttpClient, data: JsonObject, hosts: List<String>, cssOnly: Boolean): JsonObject {
+internal fun virtualHost(host: String): Boolean {
+    val normalized = host.trimEnd('.').lowercase()
+    return isVirtualExtensionOrLocalHost(normalized) ||
+        normalized == "androidplatform.net" || normalized.endsWith(".androidplatform.net")
+}
+
+private fun checkDestination(url: HttpUrl, hosts: List<String>, allowed: (HttpUrl) -> Boolean) {
+    require(url.scheme == "http" || url.scheme == "https")
+    require(url.username.isEmpty() && url.password.isEmpty() && !virtualHost(url.host))
+    require(hosts.any { hostAllowed(it, url) } && allowed(url))
+}
+
+// Redirects must never skip host_permissions or a userscript's narrower @connect.
+private fun followResource(
+    client: OkHttpClient,
+    initial: Request,
+    hosts: List<String>,
+    allowed: (HttpUrl) -> Boolean,
+    redirects: Boolean,
+): okhttp3.Response {
+    require(!client.followRedirects && !client.followSslRedirects)
+    var request = initial
+    repeat(6) { hop ->
+        checkDestination(request.url, hosts, allowed)
+        val response = client.newCall(request).execute()
+        if (!response.isRedirect) return response
+        response.use {
+            require(redirects && hop < 5)
+            val next = requireNotNull(request.url.resolve(requireNotNull(it.header("Location"))))
+            require(!request.url.isHttps || next.isHttps)
+            val crossOrigin = next.scheme != request.url.scheme || next.host != request.url.host ||
+                next.port != request.url.port
+            val builder = request.newBuilder().url(next)
+            if (it.code == 303 && request.method != "HEAD" ||
+                it.code in 301..302 && request.method == "POST"
+            ) builder.get()
+            if (crossOrigin) {
+                require(builder.build().body == null)
+                for (header in request.headers.names()) builder.removeHeader(header)
+            }
+            request = builder.build()
+        }
+    }
+    error("Redirect limit")
+}
+
+internal fun fetch(
+    client: OkHttpClient,
+    data: JsonObject,
+    hosts: List<String>,
+    resource: Boolean = false,
+    allowText: Boolean = false,
+    allowed: (HttpUrl) -> Boolean = { true },
+): JsonObject {
     val rawUrl = (data["url"] as? JsonPrimitive)?.takeIf { it.isString }?.content
         ?: throw IllegalArgumentException("Missing fetch url")
     val url = requireNotNull(rawUrl.toHttpUrlOrNull())
-    require(url.username.isEmpty() && url.password.isEmpty() && hosts.any { hostAllowed(it, url) })
     val method = ((data["method"] as? JsonPrimitive)?.takeIf { it.isString }?.content ?: "GET").uppercase()
-    require(method in setOf("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD") && (!cssOnly || method == "GET"))
+    require(method in setOf("GET", "POST", "PUT", "PATCH", "DELETE", "HEAD") && (!resource || method == "GET"))
     val builder = Request.Builder().url(url)
-    if (!cssOnly) {
+    if (!resource) {
         data["headers"]?.takeUnless { it is JsonNull }?.jsonObject?.forEach { (key, element) ->
             val value = element.jsonPrimitive.contentOrNull ?: return@forEach
             if (key.lowercase() in setOf("accept", "accept-language", "content-type", "authorization") ||
@@ -248,11 +301,23 @@ internal fun fetch(client: OkHttpClient, data: JsonObject, hosts: List<String>, 
     } else {
         payloadText.toRequestBody("text/plain".toMediaTypeOrNull())
     }
-    return client.newCall(builder.method(method, body).build()).execute().use { response ->
-        if (cssOnly) require(response.body.contentType()?.subtype == "css")
+    val request = builder.method(method, body).build()
+    val redirects = !resource || (data["redirect"]?.jsonPrimitive?.contentOrNull ?: "follow") == "follow"
+    return followResource(client, request, hosts, allowed, redirects).use { response ->
+        val type = response.body.contentType()
+        val css = type?.type == "text" && type.subtype == "css"
+        val image = type?.type == "image"
+        if (resource) require(css || image || allowText && (type?.type == "text" || type?.subtype == "json"))
         val bytes = response.body.byteStream().readNBytes(4 * 1024 * 1024 + 1)
         require(bytes.size <= 4 * 1024 * 1024)
-        val text = String(bytes, response.body.contentType()?.charset() ?: StandardCharsets.UTF_8)
+        if (resource) return@use buildJsonObject {
+            put("status", response.code)
+            put("finalUrl", response.request.url.toString())
+            put("contentType", type.toString())
+            if (image) put("base64", Base64.getEncoder().encodeToString(bytes))
+            else put("responseText", String(bytes, type?.charset() ?: StandardCharsets.UTF_8))
+        }
+        val text = String(bytes, type?.charset() ?: StandardCharsets.UTF_8)
         val rawHeaders = buildList {
             for (i in 0 until response.headers.size) {
                 add(response.headers.name(i) to response.headers.value(i))
@@ -275,7 +340,7 @@ internal fun fetch(client: OkHttpClient, data: JsonObject, hosts: List<String>, 
             put("headers", headerMap)
             put("responseText", text)
             put("response", text)
-            put("finalUrl", url.toString())
+            put("finalUrl", response.request.url.toString())
         }
     }
 }

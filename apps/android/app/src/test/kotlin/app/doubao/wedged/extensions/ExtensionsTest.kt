@@ -1,10 +1,32 @@
 package app.doubao.wedged.extensions
 
+import android.content.SharedPreferences
 import app.doubao.wedged.BuildConfig
+import app.doubao.wedged.core.AdblockSummary
+import app.doubao.wedged.core.BrowserViewModel
+import app.doubao.wedged.core.CoreService
 import app.doubao.wedged.core.InstalledExtensionInfo
+import app.doubao.wedged.core.Space
+import app.doubao.wedged.core.SurfaceOwner
+import app.doubao.wedged.core.SurfaceRole
+import app.doubao.wedged.core.TabMemoryTier
+import app.doubao.wedged.core.TabNode
+import app.doubao.wedged.core.WebViewLease
 import java.io.File
+import java.lang.reflect.Proxy
 import java.nio.file.Files
+import java.util.Locale
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -440,7 +462,6 @@ class ExtensionsTest {
                 unapprovedClient,
                 buildJsonObject { put("url", "https://unapproved.test/secret") },
                 pkg.hosts,
-                cssOnly = false,
             )
         }
 
@@ -608,7 +629,6 @@ class ExtensionsTest {
             client,
             buildJsonObject { put("url", targetUrl) },
             listOf("https://*.example.org/*"),
-            cssOnly = false,
         )
         val rawHeaderText = fetchResponse.getValue("responseHeaders").jsonPrimitive.content
         assertTrue(rawHeaderText.contains("Set-Cookie: $cookie1"))
@@ -687,5 +707,400 @@ class ExtensionsTest {
         assertTrue(hostAllowed(pattern, "https://cdn.example.org/s.css".toHttpUrl()))
         assertFalse(hostAllowed(pattern, "https://evil-example.org/".toHttpUrl()))
         assertFalse(hostAllowed(pattern, "http://example.org/".toHttpUrl()))
+    }
+
+    private fun json(source: String) = Json.parseToJsonElement(source).jsonObject
+
+    @Test fun darkReaderManifestAndLocaleFallbackArePreserved() = withTempExtensionDir { dir ->
+        writeAsset(dir, "ui/popup/index.html", "<body>")
+        writeAsset(dir, "inject/index.js", "chrome.runtime.onMessage.addListener(()=>{});")
+        writeAsset(dir, "inject/watcher.js", "void chrome.runtime.id;")
+        writeAsset(dir, "manifest.json", """
+            {"manifest_version":2,"default_locale":"fr","version":"1.0.0","name":"test",
+             "browser_action":{"default_popup":"/ui/popup/index.html"},"optional_permissions":["contextMenus"]}
+        """.trimIndent())
+        writeAsset(dir, "_locales/zh_CN/messages.json", """{"ON":{"message":"开启"}}""")
+        writeAsset(dir, "_locales/zh/messages.json", """{"on":{"message":"開"},"off":{"message":"关"}}""")
+        writeAsset(dir, "_locales/fr/messages.json", """{"menu":{"message":"Menu FR"}}""")
+        writeAsset(dir, "_locales/en/messages.json", """{"menu":{"message":"Menu"},"last":{"message":"Last"}}""")
+        writeAsset(dir, "_wedged_android.json", """
+            {"extension_id":"$sampleId","origin":"https://$sampleId.ext.wedged.local/",
+             "manifest_version":2,"version":"1.0.0","name":"test",
+             "content_scripts":[
+              {"matches":["<all_urls>"],"js":["inject/index.js"],"all_frames":true,
+               "match_about_blank":true,"run_at":"document_start"},
+              {"matches":["<all_urls>"],"js":["inject/watcher.js"],"run_at":"document_idle"}
+             ]}
+        """.trimIndent())
+        val pkg = ExtensionPackage(extensionInfo(dir), Locale.SIMPLIFIED_CHINESE)
+        assertEquals("ui/popup/index.html", pkg.defaultPopupPath)
+        assertTrue("optional_permissions" in pkg.manifest)
+        assertFalse("contextMenus" in pkg.permissions)
+        fun message(key: String) = pkg.messages.getValue(key).jsonObject.requiredStringField("message")
+        assertEquals("开启", message("on"))
+        assertEquals("关", message("off"))
+        assertEquals("Menu FR", message("menu"))
+        assertEquals("Last", message("last"))
+        assertTrue(pkg.scripts.first().matchAboutBlank)
+        assertFalse(pkg.scripts.last().matchAboutBlank)
+        assertEquals(setOf("inject/index.js", "inject/watcher.js"), pkg.declaredScripts)
+        val first = runtimeApi(pkg, "Wedged_1", pkg.scripts.first(), "{}")
+        val second = runtimeApi(pkg, "Wedged_2", pkg.scripts.last(), "{}")
+        for (source in listOf(first, second)) {
+            assertTrue(source.contains("Symbol.for('wedged.runtime.$sampleId')"))
+            assertTrue(source.contains("globalThis[runtimeKey]??="))
+            assertTrue(source.contains("href:location.href"))
+            assertFalse(source.contains("globalThis[grant]"))
+        }
+        assertEquals("${pkg.origin}/ui/popup/index.html", extensionNavigationUrl(pkg, "ui/popup/index.html"))
+        for (url in listOf("javascript:alert(1)", "file:///test", "https://other.ext.wedged.local/index.html")) {
+            assertThrows(IllegalArgumentException::class.java) { extensionNavigationUrl(pkg, url) }
+        }
+        for (suffix in listOf("config", "drconf")) assertEquals("text/plain", extensionMime("file.$suffix", null))
+        assertEquals("text/javascript", extensionMime("bg.mjs", null))
+        assertEquals("application/json", extensionMime("_locales/en/messages.json", null))
+    }
+
+    @Test fun senderUrlAndMessageTargetRespectFrameBoundaries() {
+        val source = "https://github.com".toHttpUrl()
+        val url = "https://github.com/user/repo?q=1#abc"
+        assertEquals(url, checkedDocumentUrl(source, url, false))
+        assertEquals("about:blank", checkedDocumentUrl(source, "about:blank", true))
+        assertNull(checkedDocumentUrl(source, "about:blank", false))
+        for (spoof in listOf("https://github.com.evil.org/", "http://github.com/", "file:///tmp",
+            "https://github.com:8080/", "https://evil@github.com/", "https://$sampleId.ext.wedged.local/")) {
+            assertNull(checkedDocumentUrl(source, spoof, true))
+        }
+        assertTrue(targetsDocument(json("{}"), 1, "abc"))
+        assertTrue(targetsDocument(json("""{"documentId":"abc"}"""), 1, "abc"))
+        assertTrue(targetsDocument(json("""{"frameId":0}"""), 0, "abc"))
+        assertFalse(targetsDocument(json("""{"frameId":0}"""), 1, "abc"))
+        assertFalse(targetsDocument(json("""{"frameId":1,"documentId":"old"}"""), 1, "abc"))
+        assertTrue(MAX_MESSAGE_CHARS >= 8 * 1024 * 1024)
+    }
+
+    @Test fun firstHandledReplyWinsEvenAfterNegativeAcknowledgement() = runBlocking {
+        val pending = Replies(listOf("watcher", "background", "late"))
+        pending.accept("stranger", true, JsonPrimitive("wrong extension"))
+        pending.accept("watcher", false, null)
+        pending.accept("watcher", true, JsonPrimitive("duplicate"))
+        assertFalse(pending.result.isCompleted)
+        pending.accept("background", true, JsonPrimitive("data"))
+        pending.accept("late", true, JsonPrimitive("late"))
+        assertEquals(JsonPrimitive("data"), pending.result.await())
+        val none = Replies(listOf(1, 2))
+        none.accept(1, false, null)
+        none.accept(2, false, null)
+        assertNull(none.result.await())
+    }
+
+    @Test fun tabQueriesRespectActiveWindowAndMatchPatterns() {
+        val tab = json("""{"id":7,"active":true,"url":"https://www.example.org/path?q=1","windowId":1}""")
+        assertTrue(tabMatches(tab, json("""{"active":true,"currentWindow":true,"url":"*://*.example.org/*"}""")))
+        assertTrue(tabMatches(tab, json("""{"url":["https://other.org/*","https://www.example.org/path*"]}""")))
+        assertFalse(tabMatches(tab, json("""{"active":false}""")))
+        assertFalse(tabMatches(tab, json("""{"currentWindow":false}""")))
+        assertFalse(tabMatches(tab, json("""{"windowId":2}""")))
+        assertFalse(tabMatches(tab, json("""{"url":"http://*.example.org/*"}""")))
+        assertFalse(tabMatches(tab, json("""{"url":"https://*.example.org/private/*"}""")))
+    }
+
+    @Test fun alarmsFireOnceAndRemainScopedToEachExtension() = runBlocking {
+        val fired = CompletableDeferred<Pair<String, JsonObject>>()
+        val alarms = ExtensionAlarms(this) { id, alarm -> fired.complete(id to alarm) }
+        val create = json("""{"method":"create","name":"wake","info":{"delayInMinutes":0}}""")
+        val get = json("""{"method":"get","name":"wake"}""")
+        for (period in listOf("1e-9", "0.499")) {
+            val tiny = json("""{"method":"create","name":"wake","info":{"periodInMinutes":$period}}""")
+            assertThrows(IllegalArgumentException::class.java) { alarms.access(sampleId, tiny) }
+            assertNull(alarms.access(sampleId, get))
+        }
+        alarms.access(sampleId, create)
+        alarms.access("other", json("""{"method":"create","name":"wake","info":{"periodInMinutes":0.5}}"""))
+        try {
+            val (id, alarm) = withTimeout(2000) { fired.await() }
+            assertEquals(sampleId, id)
+            assertEquals("wake", alarm.requiredStringField("name"))
+            assertNull(alarms.access(sampleId, get))
+            assertNotNull(alarms.access("other", get))
+            assertEquals(JsonPrimitive(true), alarms.access("other", json("""{"method":"clearAll"}""")))
+        } finally {
+            alarms.clear("other")
+            alarms.clear(sampleId)
+        }
+        Unit
+    }
+
+    private fun preferences(values: MutableMap<String, String>): SharedPreferences {
+        val loader = javaClass.classLoader
+        val editor = Proxy.newProxyInstance(loader, arrayOf(SharedPreferences.Editor::class.java)) { proxy, method, args ->
+            when (method.name) {
+                "putString" -> { values[args!![0] as String] = args[1] as String; proxy }
+                "remove" -> { values.remove(args!![0] as String); proxy }
+                "apply" -> null
+                else -> error(method.name)
+            }
+        }
+        return Proxy.newProxyInstance(loader, arrayOf(SharedPreferences::class.java)) { _, method, args ->
+            when (method.name) {
+                "edit" -> editor
+                "contains" -> values.containsKey(args!![0] as String)
+                "getString" -> values[args!![0] as String] ?: args[1]
+                else -> error(method.name)
+            }
+        } as SharedPreferences
+    }
+
+    @Test fun storageMigratesLegacyKeysOnceWithoutMergingAreas() {
+        val disk = mutableMapOf(sampleId to """{"enabled":true}""")
+        val store = ExtensionStorage(preferences(disk))
+        val events = mutableListOf<JsonObject>()
+        fun access(area: String, op: String = "get", payload: String = "{}") =
+            store.access(sampleId, area, op, json(payload)) { events.add(it) }
+        access("local", "set", """{"items":{"enabled":false}}""")
+        assertEquals(json("""{"enabled":false}"""), access("local"))
+        assertEquals(json("""{"enabled":true}"""), access("sync"))
+        assertEquals(json("""{"enabled":{"oldValue":true,"newValue":false}}"""), events.single())
+        access("local", "set", """{"items":{"enabled":false}}""")
+        assertEquals(1, events.size)
+        access("session", "set", """{"items":{"tab":9}}""")
+        assertEquals(json("""{"tab":9,"other":1}"""), access("session", "get", """{"keys":{"tab":null,"other":1}}"""))
+        assertFalse(disk.containsKey("session.$sampleId"))
+        store.endSession(sampleId)
+        assertEquals(json("{}"), access("session"))
+        access("sync", "clear")
+        assertEquals(json("{}"), access("sync"))
+        assertEquals(json("""{"enabled":false}"""), access("local"))
+        store.clear(sampleId)
+        assertTrue(disk.isEmpty())
+    }
+
+    private fun tabCore(onUpdate: (String) -> Unit = { error("Unexpected navigation") }): CoreService {
+        val page = TabNode("t", "space", orderKey = "0", title = "GitHub", url = "https://github.com/",
+            isPinned = false, isActive = true, isLoading = false, canGoBack = false, canGoForward = false,
+            isMuted = false, isAudible = false, memoryTier = TabMemoryTier.Active, blockedCount = 0,
+            isLocalProject = false, lastActiveUnixMs = 0L, depth = 0)
+        val model = MutableStateFlow(BrowserViewModel("space", "t",
+            listOf(Space("space", "", "", "", "", emptyList(), listOf(page))),
+            AdblockSummary(false, 0L, 0, false), emptyList(), emptyList(), emptyList(), 0L, "device"))
+        return Proxy.newProxyInstance(javaClass.classLoader, arrayOf(CoreService::class.java)) { _, method, args ->
+            when (method.name) {
+                "getViewModel" -> model
+                "updateTabNavigation" -> {
+                    onUpdate(args!![1] as String)
+                    model.value
+                }
+                else -> error(method.name)
+            }
+        } as CoreService
+    }
+
+    @Test fun tabsUpdateAuthorizesPrivateAssetsAndReadyBeforeModelPublication() = withTempExtensionDir { root ->
+        writeAsset(root, "ui/options/index.html", """<script src="index.js"></script>""")
+        writeAsset(root, "ui/options/index.js", "void 0")
+        writeAsset(root, "_wedged_android.json", """
+            {"extension_id":"$sampleId","origin":"https://$sampleId.ext.wedged.local/",
+             "manifest_version":3,"name":"test","version":"1","permissions":["tabs"]}
+        """.trimIndent())
+        val pkg = ExtensionPackage(extensionInfo(root, hasBackground = false))
+        val persisted = mutableListOf<String>()
+        val core = tabCore { persisted.add(it) }
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val owners = ExtensionPageOwners()
+        val tab = WebViewLease(SurfaceOwner("p", "t", SurfaceRole.Tab), 0, 1)
+        val popup = WebViewLease(SurfaceOwner("p", sampleId, SurfaceRole.ExtensionPopup), 1, 1)
+        val caller = ExtensionRouter.Endpoint(pkg, popup, null, tab) { true }
+        val target = ExtensionRouter.Endpoint(pkg, tab, null, tab) { owners.owns("t", pkg) }
+        val router = ExtensionRouter(core, restrictedClient(), preferences(mutableMapOf()), scope) { _, _ ->
+            error("Unexpected nested navigation")
+        }
+        val replies = mutableListOf<JsonObject>()
+        var attached = true
+        fun script() = pkg.requestedAsset("ui/options/index.js", publicOnly = !owners.owns("t", pkg))
+        val tabs = ExtensionTabs(core, { _, _, _ -> error("Unexpected new tab") }) { page, url ->
+            owners.update(core, page, url, pkg.takeIf { url.startsWith("${it.origin}/") }) {
+                if (!attached) return@update false
+                // Simulate synchronous subresource and bridge requests inside host.load().
+                assertEquals("https://github.com/", core.viewModel.value.extensionTabs().single().url)
+                assertEquals("void 0", script()?.readText())
+                val ready = """{"op":"ready","id":"init","token":"options","href":"$url","data":{}}"""
+                router.receive(target, pkg.origin, true, Any(), ready) { replies.add(json(it)) }
+                true
+            }
+        }
+        fun update(url: String) = runBlocking {
+            tabs.run(caller, "updateTab", json("""{"tabId":${tabs.number("t")},"url":"$url"}"""))
+        }
+        try {
+            val path = "ui/options/index.html"
+            val destination = "${pkg.origin}/$path"
+            assertNull(script())
+            assertEquals(destination, update(path).jsonObject.requiredStringField("url"))
+            assertEquals(json("""{"id":"init","value":true}"""), replies.single())
+            assertTrue(persisted.isEmpty())
+            owners.onMainFrame("t", pkg.origin)
+            assertTrue(target.valid())
+            owners.onMainFrame("t", "https://github.com")
+            assertFalse(target.valid())
+            assertNull(script())
+
+            attached = false
+            update(path)
+            assertTrue(owners.owns("t", pkg))
+            update("https://bing.com/")
+            assertFalse(owners.owns("t", pkg))
+            assertEquals(listOf(destination, "https://bing.com/"), persisted)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun coldPopupAndContentMessagesKeepNativeDocumentIdentity() = withTempExtensionDir { root ->
+        writeAsset(root, "bg.html", "<body>")
+        writeAsset(root, "inject.js", "void 0")
+        writeAsset(root, "_wedged_android.json", """
+            {"extension_id":"$sampleId","origin":"https://$sampleId.ext.wedged.local/",
+             "manifest_version":3,"name":"test","version":"1","host_permissions":["*://*/*"],
+             "background":{"page":"bg.html"},
+             "content_scripts":[{"matches":["<all_urls>"],"all_frames":true,"js":["inject.js"]}]}
+        """.trimIndent())
+        val pkg = ExtensionPackage(extensionInfo(root))
+        val core = tabCore()
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        val router = ExtensionRouter(core, restrictedClient(), preferences(mutableMapOf()), scope) { _, _ -> error("navigation") }
+        fun lease(slot: Int, role: SurfaceRole) = WebViewLease(SurfaceOwner("p", "t", role), slot, 1)
+        val tab = lease(0, SurfaceRole.Tab)
+        val content = ExtensionRouter.Endpoint(pkg, tab, pkg.scripts.single(), tab) { true }
+        val bg = ExtensionRouter.Endpoint(pkg, lease(1, SurfaceRole.ExtensionBackground), null, null) { true }
+        val popup = ExtensionRouter.Endpoint(pkg, lease(2, SurfaceRole.ExtensionPopup), null, tab) { true }
+        val popupUrl = "${pkg.origin}/ui/popup/index.html"
+        val replies = mutableMapOf<String, MutableList<JsonObject>>()
+        val keys = mutableMapOf<String, Any>()
+        fun post(client: String, op: String, data: String = "{}", key: Any = keys.getOrPut(client) { Any() }) {
+            val endpoint = when (client) { "bg" -> bg; "popup" -> popup; else -> content }
+            val origin = if (endpoint == content) "https://github.com" else pkg.origin
+            val href = when (client) { "bg" -> "$origin/bg.html"; "popup" -> popupUrl; else -> "$origin/$client" }
+            val body = buildJsonObject {
+                put("op", op)
+                put("id", "$client-$op")
+                put("href", href)
+                put("token", client)
+                put("data", json(data))
+            }
+            router.receive(endpoint, origin, client != "child" && client != "bg", key, body.toString()) {
+                replies.getOrPut(client) { mutableListOf() }.add(json(it))
+            }
+        }
+        fun messages(client: String) = replies[client].orEmpty().filter { it.optionalStringField("event") == "message" }
+        try {
+            post("popup", "ready")
+            post("popup", "send", """{"value":{"type":"ui-bg-get-data"}}""")
+            post("bg", "ready")
+            assertTrue(messages("bg").isEmpty())
+            post("bg", "listening", """{"message":true,"connect":true}""")
+            val request = messages("bg").single()
+            val sender = request.getValue("sender").jsonObject
+            assertEquals(popupUrl, sender.requiredStringField("url"))
+            assertEquals(pkg.origin, sender.requiredStringField("origin"))
+            assertFalse("tab" in sender)
+            val id = request.requiredStringField("id")
+            post("bg", "reply", """{"id":"$id","handled":true,"value":{"data":{"isReady":true}}}""")
+            assertEquals(json("""{"data":{"isReady":true}}"""), replies.getValue("popup").last()["value"])
+            for (client in listOf("main", "child")) {
+                post(client, "ready")
+                post(client, "listening", """{"message":true}""")
+                post(client, "send", """{"value":{"type":"cs-bg-document-connect"}}""")
+            }
+            val main = messages("bg")[1].getValue("sender").jsonObject
+            val child = messages("bg")[2].getValue("sender").jsonObject
+            assertEquals(JsonPrimitive(0), main["frameId"])
+            assertNotEquals(main["frameId"], child["frameId"])
+            assertNotEquals(main["documentId"], child["documentId"])
+            assertEquals("https://github.com/main", main.requiredStringField("url"))
+            assertEquals(main["url"], main.getValue("tab").jsonObject["url"])
+            val tabId = main.getValue("tab").jsonObject.getValue("id")
+            val doc = child.getValue("documentId")
+            post("bg", "send", """{"tabId":$tabId,"options":{"documentId":$doc},"value":"theme"}""")
+            assertTrue(messages("main").isEmpty())
+            assertEquals("theme", messages("child").single().requiredStringField("value"))
+            post("main", "send", key = Any())
+            assertEquals(3, messages("bg").size)
+            post("main", "send")
+            assertEquals(main["documentId"], messages("bg").last().getValue("sender").jsonObject["documentId"])
+            // An iframe that never reached pagehide cannot receive or send after main-frame replacement.
+            post("new-main", "ready")
+            post("new-main", "listening", """{"message":true}""")
+            val count = messages("bg").size
+            post("child", "send")
+            post("main", "send")
+            assertEquals(count, messages("bg").size)
+            post("bg", "send", """{"tabId":$tabId,"value":"new theme"}""")
+            assertTrue(messages("main").isEmpty())
+            assertEquals(1, messages("child").size)
+            assertEquals("new theme", messages("new-main").single().requiredStringField("value"))
+            post("popup", "connect", """{"channel":"p","name":"test"}""")
+            assertEquals("connect", replies.getValue("bg").last().requiredStringField("event"))
+            post("bg", "portMessage", """{"channel":"p","value":"reply"}""")
+            assertEquals("reply", replies.getValue("popup").last().requiredStringField("value"))
+            router.remove(bg)
+            assertTrue(replies.getValue("popup").any { it.optionalStringField("event") == "disconnect" })
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun extensionFetchRevalidatesEveryRedirectAndStripsSensitiveHeaders() {
+        val calls = mutableListOf<Request>()
+        var next = "https://cdn.example.org/final"
+        val client = restrictedClient().newBuilder().addInterceptor { chain ->
+            val request = chain.request()
+            calls.add(request)
+            val response = Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("Test")
+            if (request.url.host == "example.org") {
+                response.code(302).header("Location", next).body("".toResponseBody()).build()
+            } else {
+                response.code(200).body("body{}".toResponseBody("text/css".toMediaType())).build()
+            }
+        }.build()
+        val request = json("""{"url":"https://example.org/start","headers":{"Authorization":"private","X-ID":"abc"}}""")
+        val hosts = listOf("https://*.example.org/*")
+        assertEquals(next, fetch(client, request, hosts).requiredStringField("finalUrl"))
+        assertEquals(2, calls.size)
+        assertEquals("private", calls.first().header("Authorization"))
+        assertNull(calls.last().header("Authorization"))
+        assertNull(calls.last().header("X-ID"))
+        assertEquals("body{}", fetch(client, request, hosts, resource = true).requiredStringField("responseText"))
+        assertThrows(IllegalArgumentException::class.java) {
+            fetch(client, request, hosts) { it.host == "example.org" }
+        }
+        for (bad in listOf("https://other.org/", "https://background.wedged.local/",
+            "https://p.local.androidplatform.net/", "https://cdn.androidplatform.net/",
+            "http://cdn.example.org/", "file:///bad")) {
+            calls.clear()
+            next = bad
+            val permissions = if (bad == "https://other.org/") hosts else listOf("<all_urls>")
+            assertThrows(IllegalArgumentException::class.java) { fetch(client, request, permissions, resource = true) }
+            assertEquals(1, calls.size)
+        }
+        calls.clear()
+        next = "/loop"
+        assertThrows(IllegalArgumentException::class.java) { fetch(client, request, hosts, resource = true) }
+        assertEquals(6, calls.size)
+        assertFalse(client.followRedirects)
+    }
+
+    @Test fun resourceFetchPreservesImageBytesAndLimitsMimeTypes() {
+        var type = "image/png"
+        val client = restrictedClient().newBuilder().addInterceptor { chain ->
+            Response.Builder().request(chain.request()).protocol(Protocol.HTTP_1_1).message("OK").code(200)
+                .body(byteArrayOf(0, -1, 1).toResponseBody(type.toMediaType())).build()
+        }.build()
+        val request = json("""{"url":"https://example.org/icon.png"}""")
+        val hosts = listOf("*://*/*")
+        val image = fetch(client, request, hosts, resource = true)
+        assertEquals("AP8B", image.requiredStringField("base64"))
+        assertFalse("responseText" in image)
+        type = "text/html"
+        assertThrows(IllegalArgumentException::class.java) { fetch(client, request, hosts, resource = true) }
     }
 }

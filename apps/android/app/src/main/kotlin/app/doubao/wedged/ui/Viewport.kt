@@ -1,6 +1,5 @@
 package app.doubao.wedged.ui
 
-import android.net.Uri
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -9,16 +8,16 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.layer.GraphicsLayer
-import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.input.nestedscroll.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.dp
 import app.doubao.wedged.core.*
+import app.doubao.wedged.localfiles.LocalDocument
 import app.doubao.wedged.motion.BrowserMotionController
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
@@ -63,43 +62,30 @@ private fun BrowserSession.BindSurface(host: WebViewHost) {
     // live document can crash Chromium when the old page posts its pagehide message.
     LaunchedEffect(this, host) {
         val mounted = mutableMapOf<String, WebViewLease>()
-        val mountedExternal = mutableMapOf<WebViewLease, Uri>()
+        val mountedExternal = mutableMapOf<WebViewLease, String>()
+        fun bindDocument(target: WebViewLease, document: LocalDocument, load: Boolean) {
+            if (mountedExternal[target] == document.host) return
+            val handle = checkNotNull(documents).attach(host, target, document)
+            try {
+                if (load) host.load(target, document.entryUrl)
+                replaceExternalGrant(target, handle)
+                mountedExternal[target] = document.host
+            } catch (failure: Exception) {
+                handle.close()
+                throw failure
+            }
+        }
         snapshotFlow {
             val activeId = model.activeTabId
-            Triple(activeId, retry, activeId?.let(externalHtmlTabs::get))
-        }.collectLatest { (id, _, rawExternalUri) ->
+            Triple(activeId, retry, activeId?.let { documents?.tabs?.get(it) })
+        }.collectLatest { (id, _, document) ->
             lease = null
             motion.resetScroll()
             val tab = model.tab ?: return@collectLatest
             if (id != tab.id) return@collectLatest
-            val pendingExternalUri = if (
-                rawExternalUri != null &&
-                tab.url != "about:blank" &&
-                !tab.url.contains(".local.androidplatform.net/")
-            ) {
-                externalHtmlTabs.remove(id)
-                null
-            } else {
-                rawExternalUri
-            }
             mounted[id]?.takeIf(host::isCurrent)?.let { existing ->
-                if (pendingExternalUri != null && mountedExternal[existing] != pendingExternalUri) {
-                    val localService = services.localProjects
-                    if (localService == null) {
-                        report(IllegalStateException("Local projects unavailable"))
-                        return@collectLatest
-                    }
-                    try {
-                        val extGrant = localService.openExternalHtml(pendingExternalUri, existing)
-                        if (!host.isCurrent(existing) || id != model.activeTabId) {
-                            runCatching { extGrant.close() }
-                            return@collectLatest
-                        }
-                        replaceExternalGrant(existing, extGrant)
-                        mountedExternal[existing] = pendingExternalUri
-                    } catch (e: Exception) {
-                        report(e)
-                    }
+                if (document != null && tab.url == "about:blank") {
+                    try { bindDocument(existing, document, load = true) } catch (e: Exception) { report(e) }
                 }
                 lease = existing
                 return@collectLatest
@@ -147,16 +133,13 @@ private fun BrowserSession.BindSurface(host: WebViewHost) {
                 }
                 try { services.extensions?.attach(target) } catch (e: Exception) { report(e) }
                 if (!host.isCurrent(target) || id != model.activeTabId) return@collectLatest
-                if (pendingExternalUri != null && !tab.isLocalProject) {
-                    val localService = services.localProjects ?: error("Local projects unavailable")
-                    val extGrant = localService.openExternalHtml(pendingExternalUri, target)
-                    if (!host.isCurrent(target) || id != model.activeTabId) {
-                        runCatching { extGrant.close() }
-                        return@collectLatest
+                if (!tab.isLocalProject) {
+                    // Reattach the same origin after pool eviction. A restored URL alone never grants access.
+                    val source = document ?: LocalDocument.expired(tab.url)
+                    if (source != null) {
+                        loadedExternal = tab.url == "about:blank" || source.matches(tab.url)
+                        bindDocument(target, source, load = loadedExternal)
                     }
-                    replaceExternalGrant(target, extGrant)
-                    mountedExternal[target] = pendingExternalUri
-                    loadedExternal = true
                 }
                 if (authorized && !loadedExternal) host.restoreTab(target)
                 mounted[id] = target
@@ -180,7 +163,6 @@ private fun BrowserSession.BindSurface(host: WebViewHost) {
                     try {
                         combine(host.leases, core.viewModel) { live, state ->
                             val tabGone = state.spaces.none { space -> space.tabs.any { it.id == id } }
-                            if (tabGone) externalHtmlTabs.remove(id)
                             target !in live || tabGone
                         }.first { it }
                     } finally {
@@ -199,12 +181,18 @@ private fun BrowserSession.BindSurface(host: WebViewHost) {
 }
 
 @Composable
-internal fun BrowserSession.Pages(stage: Stage, center: String?, backdrop: GraphicsLayer, inspecting: Boolean) {
+internal fun BrowserSession.Pages(stage: Stage, center: String?, inspecting: Boolean) {
     val host = services.webViewHost
     if (host != null) BindSurface(host)
     val target = current()
     val scroll = remember(target) { ViewportScroll(motion) }
-    val start = with(LocalDensity.current) { stage.sidebar.toDp() }
+    val density = LocalDensity.current
+    val direction = LocalLayoutDirection.current
+    val bars = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+    val start = with(density) { maxOf(stage.sidebar, bars.getLeft(density, direction).toFloat()).toDp() }
+    val end = if (inspecting) 0.dp else with(density) { bars.getRight(density, direction).toDp() }
+    val top = with(density) { bars.getTop(density).toDp() }
+    val bottom = with(density) { bars.getBottom(density).toDp() }
     val tabs = remember(model.space) { model.space?.tabs.orEmpty() }
     val index = tabs.indexOfFirst { it.id == center }
     var retryVisible by remember(model.activeTabId, retry, target) { mutableStateOf(false) }
@@ -216,10 +204,7 @@ internal fun BrowserSession.Pages(stage: Stage, center: String?, backdrop: Graph
     }
     val track = stage.tabs
     Box(Modifier.fillMaxWidth(if (inspecting) .58f else 1f).fillMaxHeight()
-        .padding(start = start).clipToBounds().drawWithContent {
-        backdrop.record { this@drawWithContent.drawContent() }
-        drawLayer(backdrop)
-    }.graphicsLayer {
+        .padding(start = start, top = top, end = end, bottom = bottom).clipToBounds().graphicsLayer {
         val back = if (!focused && panel == null && motion.drawerProgress == 0f) motion.backProgress else 0f
         translationX = size.width * .1f * back
         scaleX = 1f - .05f * back

@@ -9,6 +9,7 @@ import app.doubao.wedged.core.WebViewLease
 import app.doubao.wedged.extensions.AndroidExtensionHost
 import app.doubao.wedged.ffi.EngineCoreService
 import app.doubao.wedged.ffi.RustWedgedEngineClient
+import app.doubao.wedged.localfiles.AndroidLocalDocuments
 import app.doubao.wedged.localfiles.SafLocalProjectService
 import app.doubao.wedged.pwa.AndroidPwaService
 import app.doubao.wedged.webview.AndroidWebViewHost
@@ -17,6 +18,7 @@ import kotlinx.coroutines.*
 internal const val PROFILE = "Wedged"
 
 class WedgedApplication : Application() {
+    internal val documents by lazy { AndroidLocalDocuments(this) }
     private val process = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     // A launcher task and a shortcut can race on cold start. Share one open and one pool.

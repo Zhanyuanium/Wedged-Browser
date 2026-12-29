@@ -112,7 +112,12 @@ data class DocumentScript(
     val mainFrameOnly: Boolean,
 )
 
-data class ScriptMessage(val origin: Uri, val mainFrame: Boolean, val body: String)
+data class ScriptMessage(
+    val origin: Uri,
+    val mainFrame: Boolean,
+    val body: String,
+    val senderKey: Any? = null,
+)
 
 /**
  * One process-wide factory. Reserve before construction, count detached and auxiliary views,
@@ -135,6 +140,7 @@ interface WebViewHost {
     suspend fun release(lease: WebViewLease)
     fun currentLease(slot: Int): WebViewLease?
     fun isCurrent(lease: WebViewLease): Boolean = lease.matches(currentLease(lease.slot))
+    @MainThread fun touch(lease: WebViewLease) = Unit
     val missingFeatures: StateFlow<Set<String>>
 
     @Composable
@@ -234,7 +240,6 @@ interface LocalProjectService {
     val revokedProjectIds: StateFlow<Set<String>>
     suspend fun authorize(tree: Uri, entryRelativePath: String): LocalProjectInfo
     suspend fun attach(projectId: String, lease: WebViewLease): AutoCloseable
-    suspend fun openExternalHtml(file: Uri, lease: WebViewLease): AutoCloseable
     fun dismissPrompt(prompt: FolderPrompt)
     suspend fun authorizeAndReload(prompt: FolderPrompt, tree: Uri): AutoCloseable
     suspend fun revoke(projectId: String)

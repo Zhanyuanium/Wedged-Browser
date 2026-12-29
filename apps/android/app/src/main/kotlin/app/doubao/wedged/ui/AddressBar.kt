@@ -1,7 +1,5 @@
 package app.doubao.wedged.ui
 
-import android.graphics.RenderEffect
-import android.graphics.Shader
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.*
@@ -14,16 +12,12 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.*
-import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.graphics.layer.GraphicsLayer
-import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.platform.*
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -59,7 +53,7 @@ private data class CenteredRoundedShape(
 }
 
 @Composable
-internal fun BrowserSession.AddressBar(stage: Stage, center: String?, backdrop: GraphicsLayer) {
+internal fun BrowserSession.AddressBar(stage: Stage, center: String?) {
     val scheme = MaterialTheme.motionScheme
     val spatial = scheme.defaultSpatialSpec<Float>()
     val anchor by motion.anchor.collectAsState()
@@ -87,10 +81,6 @@ internal fun BrowserSession.AddressBar(stage: Stage, center: String?, backdrop: 
     val narrow = !stage.wide
     val compact = stage.wide && collapsed && !focused
     val row by remember { derivedStateOf { motion.drawerProgress > .95f } }
-    val blur = remember(density) {
-        val radius = 18f * density.density
-        RenderEffect.createBlurEffect(radius, radius, Shader.TileMode.CLAMP).asComposeRenderEffect()
-    }
     fun pull() = if (narrow && !focused) {
         motion.drawerProgress * (if (panel == null) 1f - motion.backProgress else 1f)
     } else 0f
@@ -124,15 +114,24 @@ internal fun BrowserSession.AddressBar(stage: Stage, center: String?, backdrop: 
             keyboard?.hide()
         }
     }
-    LaunchedEffect(focused, query.text, lease) {
+    val suggestionInput = query.text
+    val local = localInput(suggestionInput)
+    LaunchedEffect(focused, suggestionInput, lease, local) {
         if (!focused) return@LaunchedEffect
-        val input = query.text
+        if (local) {
+            suggestions = listOf(OmniBarSuggestion(
+                "local-document", OmniBarSuggestionKind.NavigateUrl, "打开本地文件", suggestionInput, suggestionInput, 100,
+            ))
+            resultFor = suggestionInput
+            return@LaunchedEffect
+        }
         delay(65)
+        if (!focused || query.text != suggestionInput) return@LaunchedEffect
         try {
-            val ranked = core.queryOmniBar(input, 8)
-            if (focused && query.text == input) {
+            val ranked = core.queryOmniBar(suggestionInput, 8)
+            if (focused && query.text == suggestionInput) {
                 suggestions = ranked
-                resultFor = input
+                resultFor = suggestionInput
             }
         } catch (e: Exception) { report(e) }
     }
@@ -141,6 +140,11 @@ internal fun BrowserSession.AddressBar(stage: Stage, center: String?, backdrop: 
         val target = current()
         if (input.isBlank()) {
             dismissEditor()
+            return
+        }
+        if (localInput(input)) {
+            dismissEditor()
+            submitLocal(input)
             return
         }
         perform {
@@ -174,7 +178,7 @@ internal fun BrowserSession.AddressBar(stage: Stage, center: String?, backdrop: 
                     Column(Modifier.fillMaxWidth().clickable(enabled = focused && resultFor == query.text) {
                         manager.clearFocus()
                         keyboard?.hide()
-                        submit(item)
+                        if (local) submitLocal(suggestionInput) else submit(item)
                     }.padding(horizontal = 20.dp, vertical = 10.dp)) {
                         Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         Text(item.subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
@@ -217,15 +221,8 @@ internal fun BrowserSession.AddressBar(stage: Stage, center: String?, backdrop: 
                 shadowElevation = (8f - 6f * currentPull).dp.toPx()
                 zones.pills[i + 1] = Pill(barX(i), barY(), targetW * factor, targetH * factor)
             }) {
-                if (narrow) {
-                    // Replay only the recorded web stage through a hardware blur. Text, controls
-                    // and the live viewport itself stay sharp.
-                    Box(Modifier.matchParentSize().graphicsLayer { renderEffect = blur }.drawBehind {
-                        translate(size.width / 2 - barX(i), size.height / 2 - barY()) { drawLayer(backdrop) }
-                    })
-                }
                 Box(Modifier.matchParentSize().background(
-                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (narrow) .83f else 1f)))
+                    MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = if (narrow) .94f else 1f)))
                 if (i == 0) {
                     // The editor never changes identity, even while its resting label is visible.
                     BasicTextField(query, { query = it },
@@ -258,7 +255,7 @@ internal fun BrowserSession.AddressBar(stage: Stage, center: String?, backdrop: 
                             TextButton({ panel = Panel.Shield }, Modifier.width(52.dp).graphicsLayer {
                                 translationX = ((boxWidthPx - barWidth().coerceAtMost(boxWidthPx)) / 2f).coerceAtLeast(0f)
                             }, contentPadding = PaddingValues(0.dp)) { Text("◇ " + (tab?.blockedCount ?: 0)) }
-                            Text(if (row) tab?.title.orEmpty().ifBlank { tab?.url.orEmpty() }
+                            Text(localLabel(tab) ?: if (row) tab?.title.orEmpty().ifBlank { tab?.url.orEmpty() }
                                 else tab?.url?.removePrefix("https://")?.takeUnless { it == "about:blank" } ?: "Search",
                                 Modifier.weight(1f).padding(horizontal = 4.dp), maxLines = 1, overflow = TextOverflow.Ellipsis,
                                 style = MaterialTheme.typography.bodyMedium)

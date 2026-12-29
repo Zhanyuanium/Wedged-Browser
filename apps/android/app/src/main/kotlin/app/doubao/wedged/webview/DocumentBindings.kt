@@ -101,7 +101,7 @@ internal class DocumentBindings(
                     (origin.scheme == "https" || origin.scheme == "http") && origin.host != null
                 ) {
                     val body = message.data ?: return@addWebMessageListener
-                    receive(ScriptMessage(origin, top, body)) { reply ->
+                    receive(ScriptMessage(origin, top, body, proxy)) { reply ->
                         main.post {
                             if (valid() && registration.active.get()) proxy.postMessage(reply)
                         }
