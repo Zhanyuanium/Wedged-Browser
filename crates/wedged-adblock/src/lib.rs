@@ -203,7 +203,10 @@ impl AdblockEngine {
         source_url: &str,
         request_type: &str,
     ) -> AdblockCheckResult {
-        if !self.enabled() || self.is_site_allowlisted(source_url) {
+        if !self.enabled()
+            || self.is_site_allowlisted(source_url)
+            || Url::parse(url).is_ok_and(|u| u.scheme() == "file")
+        {
             return Default::default();
         }
         let kind = request_type.to_ascii_lowercase();
@@ -212,7 +215,12 @@ impl AdblockEngine {
             "cspviolationreport" => "csp_report",
             other => other,
         };
-        let Ok(request) = Request::new(url, source_url, kind, "") else {
+        let effective_source = if Url::parse(source_url).is_ok_and(|u| u.scheme() == "file") {
+            ""
+        } else {
+            source_url
+        };
+        let Ok(request) = Request::new(url, effective_source, kind, "") else {
             return Default::default();
         };
         let result = self.engine.check_network_request(&request);

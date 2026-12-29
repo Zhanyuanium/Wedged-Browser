@@ -225,6 +225,14 @@ fn set_setting(m: &mut Model, key: String, value: String) -> Effect {
     Effect::allocate(Entity::Setting { key, value })
 }
 
+fn normalize_committed_url(input: &str) -> Option<String> {
+    let trimmed = input.trim();
+    if let Some(file_url) = crate::sync::parse_file_url(trimmed) {
+        return Some(file_url.into());
+    }
+    crate::sync::valid_navigable_url(trimmed).then(|| trimmed.to_owned())
+}
+
 pub fn update(m: &mut Model, event: Event) -> Vec<Effect> {
     use Action::*;
     let now = event.now_unix_ms;
@@ -441,13 +449,31 @@ pub fn update(m: &mut Model, event: Event) -> Vec<Effect> {
             let Some(t) = m.tabs.get_mut(&tab_id) else {
                 return reject("unknown tab");
             };
-            let visit = !n.is_loading && (t.url != n.url || t.is_loading || t.title == t.url);
-            t.url = n.url;
-            t.title = if n.title.trim().is_empty() {
-                t.url.clone()
+            let visit;
+            if crate::sync::is_blank_url(&n.url) {
+                if crate::sync::is_blank_url(&t.url) {
+                    t.url = "about:blank".into();
+                    t.title = if n.title.trim().is_empty() {
+                        t.url.clone()
+                    } else {
+                        n.title
+                    };
+                } else if t.title.trim().is_empty() {
+                    t.title = t.url.clone();
+                }
+                visit = false;
             } else {
-                n.title
-            };
+                let Some(next_url) = normalize_committed_url(&n.url) else {
+                    return reject("invalid navigation URL");
+                };
+                visit = !n.is_loading && (t.url != next_url || t.is_loading || t.title == t.url);
+                t.url = next_url;
+                t.title = if n.title.trim().is_empty() {
+                    t.url.clone()
+                } else {
+                    n.title
+                };
+            }
             t.favicon_url = n.favicon_url.or_else(|| t.favicon_url.take());
             t.is_loading = n.is_loading;
             t.is_audible = n.is_audible;
@@ -477,9 +503,28 @@ pub fn update(m: &mut Model, event: Event) -> Vec<Effect> {
             t.memory_tier = tier;
             changed.insert(tab_id);
         }
-        SaveTabHistorySnapshot { tab_id, snapshot } => {
-            if !m.tabs.contains_key(&tab_id) {
+        SaveTabHistorySnapshot {
+            tab_id,
+            mut snapshot,
+        } => {
+            let Some(tab) = m.tabs.get(&tab_id) else {
                 return reject("unknown tab");
+            };
+            for entry in &mut snapshot.entries {
+                let Some(url) = normalize_committed_url(&entry.url) else {
+                    return reject("invalid navigation snapshot");
+                };
+                entry.url = url;
+            }
+            if !crate::sync::valid_navigation_snapshot(&snapshot) {
+                return reject("invalid navigation snapshot");
+            }
+            let current_blank = usize::try_from(snapshot.current_index)
+                .ok()
+                .and_then(|i| snapshot.entries.get(i))
+                .is_none_or(|entry| crate::sync::is_blank_url(&entry.url));
+            if !crate::sync::is_blank_url(&tab.url) && current_blank {
+                return reject("incomplete navigation snapshot");
             }
             out.push(Effect::put(&tab_id, Entity::Navigation(snapshot)));
         }
@@ -489,8 +534,20 @@ pub fn update(m: &mut Model, event: Event) -> Vec<Effect> {
             }
             out.push(set_setting(m, key, value));
         }
-        RecordVisit(entry) => out.push(Effect::allocate(Entity::History(entry))),
-        AddBookmark { id, entry } => out.push(Effect::put(&id, Entity::Bookmark(entry))),
+        RecordVisit(mut entry) => {
+            let Some(url) = normalize_committed_url(&entry.url) else {
+                return reject("invalid visit URL");
+            };
+            entry.url = url;
+            out.push(Effect::allocate(Entity::History(entry)));
+        }
+        AddBookmark { id, mut entry } => {
+            let Some(url) = normalize_committed_url(&entry.url) else {
+                return reject("invalid bookmark URL");
+            };
+            entry.url = url;
+            out.push(Effect::put(&id, Entity::Bookmark(entry)));
+        }
         RemoveBookmark(id) => out.push(Effect::Delete {
             kind: EntityType::Bookmark,
             id,

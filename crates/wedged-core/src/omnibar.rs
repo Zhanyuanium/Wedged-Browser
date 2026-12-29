@@ -4,11 +4,14 @@ use url::Url;
 
 fn navigation(input: &str) -> Option<String> {
     let input = input.trim();
-    if input.is_empty() || input.chars().any(char::is_whitespace) {
+    if input.is_empty() || input.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return None;
     }
     if input.eq_ignore_ascii_case("about:blank") {
         return Some("about:blank".into());
+    }
+    if let Some(url) = crate::sync::parse_file_url(input) {
+        return Some(url.into());
     }
     let explicit = input.contains("://");
     let url = if explicit {
@@ -20,10 +23,7 @@ fn navigation(input: &str) -> Option<String> {
     if crate::sync::is_project_url(&url) {
         return Some(url.into());
     }
-    if !matches!(url.scheme(), "http" | "https")
-        || !url.username().is_empty()
-        || url.password().is_some()
-    {
+    if !crate::sync::is_web_url(&url) {
         return None;
     }
     let host = url.host_str()?;
