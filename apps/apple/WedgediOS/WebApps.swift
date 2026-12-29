@@ -54,13 +54,12 @@ extension BrowserController {
     }
 
     func route(_ input: URL) {
-        guard ready, store.model != nil else {
+        guard ready, !isBackground, pool.shutdown == nil, store.model != nil else {
             incoming = input
             return
         }
         if input.isFileURL {
-            pendingFile = input
-            grantBanner()
+            openDocument(input)
             return
         }
         var url = input
@@ -94,26 +93,37 @@ extension BrowserController {
             }
         }
         if let page = active?.lastURL, page.scheme == "https" {
-            sheet.item("Save Web App") { [weak self] in
+            sheet.item("Save and Open in Workspace") { [weak self] in
                 guard let self else { return }
                 Task {
                     do {
                         let app = try await saveWebApp(page)
-                        notice(app.name, "Saved to Web Apps. Use Shortcuts to add it to your Home Screen.")
+                        if let start = URL.web(app.startUrl) { route(start) }
                     } catch { report(error) }
                 }
             }
             sheet.item("Open in Workspace") { [weak self] in self?.route(page) }
-            #if DIRECT_DIST
-                addProfileAction(to: sheet, page: page)
-            #endif
+            sheet.item("Add to Home Screen via Shortcuts…") { [weak self] in
+                self?.createShortcut(for: page)
+            }
         }
-        sheet.item("Add to Home Screen with Shortcuts") { [weak self] in
-            self?.notice(
-                "Shortcuts",
-                "Create a shortcut with Wedged’s Open Web App action. Enter the HTTPS address, then choose Add to Home Screen from the shortcut menu."
-            )
+        present(sheet, animated: true)
+    }
+
+    private func createShortcut(for page: URL) {
+        let sheet = UIAlertController(
+            title: "Add to Home Screen",
+            message: "In Shortcuts, add Wedged’s Open Web App action and paste the address. In Details, choose Add to Home Screen.",
+            preferredStyle: .alert)
+        sheet.item("Copy Address and Open Shortcuts") { [weak self] in
+            UIPasteboard.general.setItems(
+                [["public.utf8-plain-text": page.absoluteString]],
+                options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(300)])
+            UIApplication.shared.open(URL(string: "shortcuts://create-shortcut")!) { success in
+                if !success { self?.notice("Shortcuts unavailable", "Install Shortcuts to continue.") }
+            }
         }
+        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         present(sheet, animated: true)
     }
 
@@ -122,7 +132,17 @@ extension BrowserController {
             let root = pool.profile.database?.deletingLastPathComponent(), project == nil
         else { throw URLError(.badURL) }
         let token = surface.token
-        let manifest = try await store.manifest(in: surface.web)
+        let manifest: WebAppManifest
+        do {
+            manifest = try await store.manifest(in: surface.web)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch {
+            // A missing or malformed optional manifest still permits a page shortcut.
+            let data = try JSONEncoder().encode(["name": surface.web.title ?? page.host ?? "Web App"])
+            manifest = try await store.parsePwaManifest(
+                manifestJson: String(decoding: data, as: UTF8.self), pageUrl: page.absoluteString)
+        }
         guard active === surface, token == surface.token, surface.web.url == page, !isBackground
         else { throw CancellationError() }
         return try await store.preparePwaInstallForPlatform(

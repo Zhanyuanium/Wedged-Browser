@@ -46,7 +46,9 @@ extension BrowserController: AddressBarInteraction {
 
     func refreshChrome() {
         guard !busy else { return }
-        chrome.text = editingAddress ? draft : (active?.lastURL?.host ?? (isPrivate ? "Private" : ""))
+        let url = active?.lastURL
+        let label = url?.isFileURL == true ? url?.lastPathComponent : url?.host
+        chrome.text = editingAddress ? draft : (label ?? (isPrivate ? "Private" : ""))
         chrome.follower = active?.follower ?? .init()
         chrome.suggestions = editingAddress ? store.suggestions : []
     }
@@ -55,24 +57,29 @@ extension BrowserController: AddressBarInteraction {
         guard !busy else { return }
         switch intent {
         case .focus:
-            if !editingAddress { draft = active?.lastURL.flatMap(storedAddress) ?? "" }
+            if !editingAddress {
+                draft = active?.lastURL.flatMap { $0.isFileURL ? $0.absoluteString : storedAddress($0) } ?? ""
+            }
             editingAddress = true
             query("")
         case .dismiss:
             editingAddress = false
+            bar.endEditing(true)
             store.dismissSuggestions()
         case .edit(let value):
+            guard editingAddress else { return }
             draft = value
-            editingAddress = true
             query(value)
         case .submit(let value):
+            handle(.dismiss)
             let address = value
             if let project, let web = active?.web, address.hasPrefix("wedged-project://") {
-                handle(.dismiss)
                 project.load(address, in: web)
-            } else if let url = URL.address(address, search: store.searchTemplate), allows(url) {
-                handle(.dismiss)
-                active?.web.load(URLRequest(url: url))
+            } else if let url = URL.address(address, search: store.searchTemplate) {
+                if url.isFileURL { openDocument(url) }
+                else if allows(url) { active?.web.load(URLRequest(url: url)) }
+            } else if address.lowercased().hasPrefix("file:") {
+                report(URLError(.unsupportedURL))
             }
         case .choose(let choice):
             handle(.dismiss)
@@ -171,7 +178,7 @@ extension BrowserController: AddressBarInteraction {
                 self?.present(browser, animated: true)
             }
             sheet.item("Extensions") { [weak self] in self?.extensionsMenu() }
-            sheet.item("Authorize Local Project Folder") { [weak self] in self?.pick(.folder) }
+            sheet.item("Open File…") { [weak self] in self?.pick(.file) }
             if !LocalProject.saved.isEmpty {
                 sheet.item("Local Projects") { [weak self] in self?.projectsMenu() }
             }

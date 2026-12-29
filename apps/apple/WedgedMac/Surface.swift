@@ -27,6 +27,7 @@ final class Preview: NSView {
 final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
   let key: SurfaceKey
   let web: WKWebView
+  var document: LocalDocument?
   let store: BrowserStore
   let blocker: ContentBlocker
   let notifications = PageNotifications()
@@ -171,7 +172,10 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
   func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async
     -> WKNavigationActionPolicy
   {
-    guard live, let url = action.request.url, !url.isFileURL else { return .cancel }
+    guard live, let url = action.request.url else { return .cancel }
+    if url.isFileURL {
+      return action.targetFrame?.isMainFrame == true && document?.allows(url) == true ? .allow : .cancel
+    }
     guard action.targetFrame?.isMainFrame == true else { return .allow }
     guard url.isWebPage, let host = url.host, logicalURL(url) != nil else {
       return url.scheme == "about" ? .allow : .cancel
@@ -212,6 +216,7 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
     web.isHidden = false
     scroll = ScrollFollower()
     fallbackOffset = .zero
+    if web.url?.isFileURL == true { onChange?() }
     history.didCommit(web)
     signals.reset()
     dirty = true

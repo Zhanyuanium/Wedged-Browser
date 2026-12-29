@@ -6,7 +6,16 @@ public final class WebExtensions {
     private let window = ExtensionWindow()
     private let extensionDirectory: URL?
     private var contexts: [String: WKWebExtensionContext] = [:]
-    private var grants: [String: Bool] = [:]
+    private var declined = Set<String>()
+    private var approvals: [String: String] = [:]
+    private var approvalsURL: URL? {
+        extensionDirectory?.deletingLastPathComponent().appending(path: "ExtensionApprovals.json")
+    }
+
+    private func saveApprovals() throws {
+        guard let approvalsURL else { return }
+        try JSONEncoder().encode(approvals).write(to: approvalsURL, options: .atomic)
+    }
     public private(set) var native: [String: String] = [:]
     private var access: [URL] = []
     private var loading = Set<String>()
@@ -32,6 +41,9 @@ public final class WebExtensions {
         }
         config.defaultWebsiteDataStore = dataStore
         controller = WKWebExtensionController(configuration: config)
+        if let approvalsURL, let bytes = try? Data(contentsOf: approvalsURL) {
+            approvals = (try? JSONDecoder().decode([String: String].self, from: bytes)) ?? [:]
+        }
         window.privateBrowsing = profile.isPrivate
         delegate.windows = [window]
         delegate.focused = window
@@ -118,12 +130,22 @@ public final class WebExtensions {
         let permissions =
             "<all_urls>\n" + ext.requestedPermissions.map(\.rawValue).sorted().joined(separator: ", ")
         guard !closed, let ask else { return false }
-        let allowed = await ask(name, permissions)
-        guard !closed, enabled.contains(id) || id.hasPrefix("native.") else { return false }
-        grants[id] = allowed
+        // Only reuse consent for a local installation with the same permission set.
+        // A user-picked native bundle has no verified package identity here.
+        if approvals[id] != permissions {
+            let allowed = await ask(name, permissions)
+            guard !closed, enabled.contains(id) || id.hasPrefix("native.") else { return false }
+            guard allowed else {
+                declined.insert(id)
+                return false
+            }
+            if enabled.contains(id) {
+                approvals[id] = permissions
+                try saveApprovals()
+            }
+        }
         let pattern = try WKWebExtension.MatchPattern(string: "<all_urls>")
-        context.setPermissionStatus(allowed ? .grantedExplicitly : .deniedExplicitly, for: pattern)
-        guard allowed else { return false }
+        context.setPermissionStatus(.grantedExplicitly, for: pattern)
         for permission in ext.requestedPermissions {
             context.setPermissionStatus(.grantedExplicitly, for: permission)
         }
@@ -138,6 +160,12 @@ public final class WebExtensions {
             $0.enabled && $0.targetProfile == "AppleWKExt" && $0.extensionId.wholeMatch(of: /[a-p]{32}/) != nil
         }
         enabled = Set(valid.map(\.extensionId))
+        declined.formIntersection(enabled)
+        let installed = Set(records.filter { $0.targetProfile == "AppleWKExt" }.map(\.extensionId))
+        if !Set(approvals.keys).isSubset(of: installed) {
+            approvals = approvals.filter { installed.contains($0.key) }
+            do { try saveApprovals() } catch { report(error) }
+        }
         for (id, context) in contexts where !enabled.contains(id) && native[id] == nil {
             do {
                 try controller.unload(context)
@@ -146,12 +174,15 @@ public final class WebExtensions {
         }
         for record in valid {
             let id = record.extensionId
-            guard contexts[id] == nil, grants[id] != false, loading.insert(id).inserted else { continue }
+            guard contexts[id] == nil, !declined.contains(id), loading.insert(id).inserted else { continue }
             Task {
                 defer { loading.remove(id) }
                 do {
                     // iOS may relocate its container. Never trust an absolute path from a synced record.
                     let root = extensionDirectory.appending(path: id, directoryHint: .isDirectory)
+                    #if DIRECT_DIST
+                        try Self.prepareBackground(in: root)
+                    #endif
                     let ext = try await WKWebExtension(resourceBaseURL: root)
                     guard enabled.contains(id), !closed else { return }
                     _ = try await authorize(ext, name: record.name, id: id)
@@ -159,6 +190,23 @@ public final class WebExtensions {
             }
         }
     }
+
+    #if DIRECT_DIST
+        // WKWebExtension fails to start Dark Reader's Chrome service worker
+        // on iOS 27. Run the same packaged script in a nonpersistent event
+        // page. Keep the CSP, host permissions and both injection worlds intact.
+        static func prepareBackground(in root: URL) throws {
+            let file = root.appending(path: "manifest.json")
+            guard var manifest = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any],
+                manifest["manifest_version"] as? Int == 3,
+                manifest["name"] as? String == "Dark Reader",
+                let background = manifest["background"] as? [String: Any], background.count == 1,
+                background["service_worker"] as? String == "background/index.js"
+            else { return }
+            manifest["background"] = ["scripts": ["background/index.js"], "persistent": false] as [String: Any]
+            try JSONSerialization.data(withJSONObject: manifest, options: [.sortedKeys]).write(to: file, options: .atomic)
+        }
+    #endif
 
     public func close() {
         guard !closed else { return }

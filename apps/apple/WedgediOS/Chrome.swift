@@ -8,6 +8,7 @@ final class Chrome: AddressBarInteraction {
     weak var owner: BrowserController?
     var state = AddressBarState.narrowCapsule
     var anchor = CGRect.zero
+    var spaceOffset: CGFloat = 0
     var activeRow: CGRect?
     var pose: CapsulePose?
     var follower = ScrollFollower()
@@ -40,6 +41,7 @@ final class BarContainer: UIView {
 struct SpacePanel: View {
     let space: SpaceSnapshot
     let spaces: [SpaceSnapshot]
+    let slots: [String?]
     let selected: String?
     let narrow: Bool
     let control: Chrome
@@ -64,38 +66,17 @@ struct SpacePanel: View {
                     }.labelStyle(.iconOnly)
                 }.frame(height: 34)
                 if !narrow { Color.clear.frame(height: 48) }
-                ScrollViewReader { reader in
-                    ScrollView {
-                        LazyVStack(spacing: 5) {
-                            if !narrow && !space.pinnedTabs.isEmpty {
-                                LazyVGrid(columns: [GridItem(.adaptive(minimum: 70))]) {
-                                    ForEach(space.pinnedTabs) { tab in
-                                        tabButton(tab, pin: true)
-                                    }
-                                }
-                                Divider().padding(.vertical, 6)
-                            }
-                            ForEach(narrow ? space.tabs : space.treeTabs) { tab in
-                                if narrow && tab.id == selected {
-                                    Color.clear.frame(height: 48)
-                                        .onGeometryChange(for: CGRect.self) {
-                                            $0.frame(in: .named("panel"))
-                                        } action: { frame in
-                                            guard let owner = control.owner, owner.pool.active?.tab == tab.id,
-                                                owner.spacePager?.current == space.id
-                                            else { return }
-                                            control.activeRow = frame
-                                            owner.positionChrome()
-                                        }
-                                } else {
-                                    tabButton(tab, pin: tab.isPinned)
-                                }
-                            }
+                ZStack {
+                    ForEach(slots.indices, id: \.self) { index in
+                        if let page = spaces.first(where: { $0.id == slots[index] }) {
+                            tabList(page)
+                                .id(page.id)
+                                .offset(x: control.spaceOffset + CGFloat(index - 1) * (control.owner?.spaceGeometry.stride ?? 0))
+                                .accessibilityHidden(index != 1)
+                                .allowsHitTesting(index == 1)
                         }
-                    }.onChange(of: selected, initial: true) { _, id in
-                        if narrow, let id { reader.scrollTo(id, anchor: .center) }
                     }
-                }
+                }.clipped()
                 HStack {
                     Button("New Tab", systemImage: "plus") { control.handle(.newTab) }
                     Spacer()
@@ -110,6 +91,41 @@ struct SpacePanel: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .coordinateSpace(name: "panel")
             .foregroundStyle(.primary)
+        }
+    }
+
+    private func tabList(_ space: SpaceSnapshot) -> some View {
+        ScrollViewReader { reader in
+            ScrollView {
+                LazyVStack(spacing: 5) {
+                    if !narrow && !space.pinnedTabs.isEmpty {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 70))]) {
+                            ForEach(space.pinnedTabs) { tab in
+                                tabButton(tab, pin: true)
+                            }
+                        }
+                        Divider().padding(.vertical, 6)
+                    }
+                    ForEach(narrow ? space.tabs : space.treeTabs) { tab in
+                        if narrow && tab.id == selected {
+                            Color.clear.frame(height: 48)
+                                .onGeometryChange(for: CGRect.self) {
+                                    $0.frame(in: .named("panel"))
+                                } action: { frame in
+                                    guard let owner = control.owner, owner.pool.active?.tab == tab.id,
+                                        owner.spacePager?.current == space.id
+                                    else { return }
+                                    control.activeRow = frame
+                                    owner.positionChrome()
+                                }
+                        } else {
+                            tabButton(tab, pin: tab.isPinned)
+                        }
+                    }
+                }
+            }.onChange(of: selected, initial: true) { _, id in
+                if narrow, let id { reader.scrollTo(id, anchor: .center) }
+            }
         }
     }
 

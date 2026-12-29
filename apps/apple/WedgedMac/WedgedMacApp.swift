@@ -1,4 +1,5 @@
 import AppKit
+import UniformTypeIdentifiers
 import UserNotifications
 import WedgedCoreBridge
 
@@ -66,10 +67,15 @@ final class WedgedMacApp: NSObject, NSApplicationDelegate, UNUserNotificationCen
   func application(_ application: NSApplication, open urls: [URL]) {
     if launched { urls.forEach(route) } else { pending.append(contentsOf: urls) }
   }
+  func openDocument(_ url: URL) {
+    let browser = open(profile: .ephemeral(UUID()))
+    browser.pendingDocument = url
+    browser.loadPendingDocument()
+  }
   private func route(_ url: URL) {
-    if url.isFileURL && ["html", "htm"].contains(url.pathExtension.lowercased()) {
-      let browser = open(profile: .ephemeral(UUID()))
-      browser.externalHTML(url)
+    if url.isFileURL {
+      openDocument(url)
+      return
     }
     #if DIRECT_DIST
       if let start = Launcher.resolve(url) { open(start: start, standalone: true) }
@@ -169,7 +175,7 @@ final class WedgedMacApp: NSObject, NSApplicationDelegate, UNUserNotificationCen
     command(file, "New Window", "n", #selector(newWindow))
     command(file, "New Private Window", "n", #selector(newPrivate), [.command, .shift])
     command(file, "New Tab", "t", #selector(newTab))
-    command(file, "Authorize Local Project Folder…", "o", #selector(folder))
+    command(file, "Open File…", "o", #selector(chooseFile))
     command(file, "Close Tab", "w", #selector(closeTab))
     let edit = group("Edit")
     command(edit, "Cut", "x", #selector(NSText.cut(_:)))
@@ -186,7 +192,13 @@ final class WedgedMacApp: NSObject, NSApplicationDelegate, UNUserNotificationCen
   }
   @objc func newWindow() { open() }
   @objc func newPrivate() { open(profile: .ephemeral(UUID())) }
-  @objc func folder() { active?.openProject() }
+  @objc func chooseFile() {
+    let panel = NSOpenPanel()
+    panel.allowedContentTypes = [.html, .plainText, .pdf, .svg, .init("public.xhtml") ?? .xml]
+    panel.begin { [weak self] result in
+      if result == .OK, let url = panel.url { self?.openDocument(url) }
+    }
+  }
   @objc func newTab() { active?.handle(.newTab) }
   @objc func closeTab() {
     if let id = active?.store.model?.activeTabId {

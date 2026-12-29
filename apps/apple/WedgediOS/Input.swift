@@ -26,6 +26,14 @@ extension BrowserController: UIGestureRecognizerDelegate {
         pan.delegate = self
         pan.allowedScrollTypesMask = .continuous
         view.addGestureRecognizer(pan)
+        let swipe = UISwipeGestureRecognizer(target: self, action: #selector(dismissAddress))
+        swipe.direction = .down
+        swipe.delegate = self
+        view.addGestureRecognizer(swipe)
+    }
+
+    @objc private func dismissAddress() {
+        if editingAddress { handle(.dismiss) }
     }
 
     private func start(at point: CGPoint, input: PagingInput) -> Bool {
@@ -63,7 +71,8 @@ extension BrowserController: UIGestureRecognizerDelegate {
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        start(at: touch.location(in: view), input: touch.type == .indirectPointer ? .mouseDrag : .touch)
+        if gestureRecognizer is UISwipeGestureRecognizer { return editingAddress }
+        return start(at: touch.location(in: view), input: touch.type == .indirectPointer ? .mouseDrag : .touch)
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
@@ -211,30 +220,22 @@ extension BrowserController: UIGestureRecognizerDelegate {
 
     func bindSpaces() {
         guard let pager = spacePager, let model = store.model else { return }
-        for (index, id) in [pager.previous, pager.current, pager.next].enumerated() {
-            let item = model.spaces.first { $0.id == id }
-            guard let space = item ?? model.selectedSpace else { continue }
-            let content = SpacePanel(
-                space: space, spaces: model.spaces, selected: model.activeTabId, narrow: !wide, control: chrome)
-            if index == spaceViews.count {
-                let controller = UIHostingController(rootView: content)
-                spaceViews.append(controller)
-                mount(controller, in: panels)
-            } else {
-                spaceViews[index].rootView = content
-            }
-            spaceViews[index].view.isHidden = item == nil
+        guard let space = model.spaces.first(where: { $0.id == pager.current }) else { return }
+        let content = SpacePanel(space: space, spaces: model.spaces, slots: pager.slots,
+                                 selected: model.activeTabId, narrow: !wide, control: chrome)
+        if let spaceView {
+            spaceView.rootView = content
+        } else {
+            let controller = UIHostingController(rootView: content)
+            spaceView = controller
+            mount(controller, in: panels)
         }
         positionSpaces()
     }
 
-    func spaceTransform(_ index: Int) -> CGAffineTransform {
-        let delta = spaceGeometry.offset(slot: index - 1, progress: spacePager?.progress ?? 0)
-        return CGAffineTransform(translationX: delta, y: wide ? 0 : (1 - drawer.progress) * 48)
-    }
-
     func positionSpaces() {
-        for (index, controller) in spaceViews.enumerated() { controller.view.transform = spaceTransform(index) }
+        chrome.spaceOffset = spaceGeometry.offset(slot: 0, progress: spacePager?.progress ?? 0)
+        panels.transform = CGAffineTransform(translationX: 0, y: wide ? 0 : (1 - drawer.progress) * 48)
     }
 
     func togglePanel() {

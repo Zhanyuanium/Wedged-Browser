@@ -54,6 +54,12 @@ extension URL {
     public static func address(_ input: String, search: String? = nil) -> URL? {
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return nil }
+        if text.lowercased().hasPrefix("file:") {
+            guard text.lowercased().hasPrefix("file://"), let url = URL(string: text),
+                LocalDocument.supports(url)
+            else { return nil }
+            return url
+        }
         if let url = web(text) { return url }
         if !text.contains(where: \.isWhitespace) {
             if text.contains("://") { return nil }

@@ -72,14 +72,37 @@ targetTemplates:
             exit 1
           fi
 targets:
+  WedgedMacShare:
+    type: app-extension
+    platform: macOS
+    sources: [WedgedMacShare]
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.doubao.wedged.share
+        PRODUCT_NAME: $(TARGET_NAME)
+        SDKROOT: macosx
+        MACOSX_DEPLOYMENT_TARGET: "27.0"
+        SWIFT_VERSION: "6.0"
+        INFOPLIST_FILE: WedgedMacShare/Info.plist
+        CURRENT_PROJECT_VERSION: 1
+        MARKETING_VERSION: 1.0
+        APPLICATION_EXTENSION_API_ONLY: YES
+        ENABLE_APP_SANDBOX: YES
+        ENABLE_USER_SELECTED_FILES: readonly
+        SKIP_INSTALL: YES
+        ALWAYS_SEARCH_USER_PATHS: NO
   WedgedMac:
     templates: [Shell, Mac]
+    dependencies:
+      - target: WedgedMacShare
   WedgediOS:
     templates: [Shell, Mobile]
     scheme:
       testTargets: [WedgediOSUITests]
   WedgedMacDirect:
     templates: [Shell, Mac, Direct]
+    dependencies:
+      - target: WedgedMacShare
     sources: [WedgedMac/DirectOnly]
   WedgediOSDirect:
     templates: [Shell, Mobile, Direct]

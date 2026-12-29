@@ -137,6 +137,14 @@ public struct AddressBar: View {
                 .onChange(of: editing) { _, value in
                     if value != state.focused { interaction.handle(value ? .focus : .dismiss) }
                 }
+                #if os(iOS)
+                    if state.focused {
+                        Button("Cancel") {
+                            editing = false
+                            interaction.handle(.dismiss)
+                        }.buttonStyle(.plain).padding(.leading, 8).frame(minHeight: 44)
+                    }
+                #endif
                 control("Tabs", "square.on.square", .tabs, flank)
                 control("New tab", "plus", .newTab, flank)
                 control("Menu", "ellipsis", .menu, flank)

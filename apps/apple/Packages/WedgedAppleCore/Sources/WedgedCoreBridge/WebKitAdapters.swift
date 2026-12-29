@@ -92,32 +92,40 @@ public final class ChobitsuBridge: NSObject, WKScriptMessageHandler {
         return """
             (() => {
               if (window.wedgedDetachInspector) return;
-              if (!window.chobitsu) {
-                \(modules[0])
-              }
               ;\(modules[1])
-              const api = window.chobitsu;
               const post = packet => window.webkit?.messageHandlers?.wedgedInspector?.postMessage(packet);
-              const observer = new PerformanceObserver(list => {
-                for (const entry of list.getEntries()) {
-                  post(JSON.stringify({method:'Wedged.resourceTiming',params:{
-                    name:entry.name.slice(0,2048),startTime:entry.startTime,duration:entry.duration,
-                    phases:window.wedgedRanges(entry)}}));
-                }
-              });
-              window.wedgedDetachInspector = () => {
-                observer.disconnect();
-                api.setOnMessage(() => {});
-                api.sendRawMessage(JSON.stringify({id:-2,method:'Runtime.disable',params:{}}));
-                delete window.wedgedDetachInspector;
-              };
-              api.setOnMessage(post);
               post(JSON.stringify({method:'Wedged.frame'}));
-              api.sendRawMessage(JSON.stringify({id:-1,method:'Runtime.enable',params:{}}));
-              observer.observe({type:'resource',buffered:true});
               const ready = () => post(JSON.stringify({method:'Wedged.ready'}));
               if (document.readyState === 'loading') addEventListener('DOMContentLoaded',ready,{once:true});
               else ready();
+              function report(entry) {
+                post(JSON.stringify({method:'Wedged.resourceTiming',params:{
+                  name:entry.name.slice(0,2048),startTime:entry.startTime,duration:entry.duration,
+                  phases:window.wedgedRanges(entry)}}));
+              }
+              const observer = new PerformanceObserver(list => list.getEntries().forEach(report));
+              observer.observe({type:'resource',buffered:true});
+              performance.getEntriesByType('navigation').forEach(report);
+              let api;
+              window.wedgedDetachInspector = () => {
+                observer.disconnect();
+                removeEventListener('DOMContentLoaded',ready);
+                api?.setOnMessage(() => {});
+                api?.sendRawMessage(JSON.stringify({id:-2,method:'Runtime.disable',params:{}}));
+                delete window.wedgedDetachInspector;
+              };
+              // Chobitsu can throw on origins without storage. Keep frame discovery,
+              // snapshots and network timing independent of its console hooks.
+              try {
+                if (!window.chobitsu) {
+                  \(modules[0])
+                }
+                api = window.chobitsu;
+                api.setOnMessage(post);
+                api.sendRawMessage(JSON.stringify({id:-1,method:'Runtime.enable',params:{}}));
+              } catch (error) {
+                post(JSON.stringify({method:'Runtime.exceptionThrown',params:{args:String(error)}}));
+              }
             })();
             """
     }
@@ -168,15 +176,6 @@ public final class ChobitsuBridge: NSObject, WKScriptMessageHandler {
             inspected.removeAll()
         }
         receive(message.frameInfo, packet)
-    }
-
-    public func send(_ packet: String, to frame: WKFrameInfo, in view: WKWebView) async throws {
-        guard view.configuration.userContentController === controller, frame.webView === view else {
-            throw URLError(.badURL)
-        }
-        _ = try await view.callAsyncJavaScript(
-            "window.chobitsu.sendRawMessage(packet)",
-            arguments: ["packet": packet], in: frame, contentWorld: .page)
     }
 
     public func detach() {

@@ -31,7 +31,6 @@ final class Chrome: AddressBarInteraction {
   var pane: InspectorSession?
   var paneHeight = 0.5
   var banner: String?
-  var grant: URL?
   var standalone = false
   @ObservationIgnored var regions: [String: CGRect] = [:]
 
@@ -323,12 +322,8 @@ struct ChromeOverlay: View {
         GlassChrome(radius: 16) {
           HStack {
             Text(message).lineLimit(1)
-            if let url = c.grant {
-              Button("Authorize Folder") { c.owner?.authorize(parentOf: url) }
-            }
             Button("Dismiss", systemImage: "xmark") {
               c.banner = nil
-              c.grant = nil
             }.labelStyle(.iconOnly)
           }.padding(10)
         }.frame(maxWidth: c.bannerRect.width)
