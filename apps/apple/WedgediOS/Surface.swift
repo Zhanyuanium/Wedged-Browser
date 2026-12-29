@@ -288,6 +288,7 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
             lastURL = url
             pool?.host?.refreshChrome()
         }
+        follower = .init()
         signals.reset()
         history.didCommit(web)
         publish()

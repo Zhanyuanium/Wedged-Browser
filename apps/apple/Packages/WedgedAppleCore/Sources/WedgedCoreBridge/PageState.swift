@@ -36,6 +36,11 @@ import WebKit
             "window.scrollTo(\(offset.x), \(offset.y))", in: nil, in: .defaultClient, completionHandler: nil)
     }
 
+    public func backTitles(in web: WKWebView) -> [String] {
+        if portable { return entries.prefix(index).reversed().map { $0.title.isEmpty ? $0.url : $0.title } }
+        return web.backForwardList.backList.reversed().map { $0.title ?? $0.url.absoluteString }
+    }
+
     public func canMove(_ delta: Int, in web: WKWebView) -> Bool {
         portable ? entries.indices.contains(index + delta) : (delta < 0 ? web.canGoBack : web.canGoForward)
     }
@@ -43,7 +48,7 @@ import WebKit
     public func move(_ delta: Int, in web: WKWebView) {
         guard canMove(delta, in: web) else { return }
         if !portable {
-            if delta < 0 { web.goBack() } else { web.goForward() }
+            if let item = web.backForwardList.item(at: delta) { web.go(to: item) }
         } else if let url = URL.web(entries[index + delta].url) {
             index += delta
             web.load(URLRequest(url: url))

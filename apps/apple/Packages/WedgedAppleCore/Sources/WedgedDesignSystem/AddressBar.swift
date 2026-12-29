@@ -2,23 +2,12 @@ import SwiftUI
 import WedgedCoreBridge
 import WedgedMotion
 
-public enum AddressBarState: Sendable {
-    case wideDocked, wideFocused, narrowCapsule, narrowFocused
-
-    public init(wide: Bool, focused: Bool) {
-        self = wide ? (focused ? .wideFocused : .wideDocked) : (focused ? .narrowFocused : .narrowCapsule)
-    }
-
-    public var focused: Bool { self == .wideFocused || self == .narrowFocused }
-    public var narrow: Bool { self == .narrowCapsule || self == .narrowFocused }
-}
-
 public enum AddressIntent: Sendable {
     case focus, dismiss
     case edit(String)
     case submit(String)
     case choose(OmniBarSuggestion)
-    case shield, tabs, newTab, menu
+    case tabs, newTab, reload, restore
 }
 
 @MainActor
@@ -77,6 +66,7 @@ public struct SuggestionPanel: View {
                 }.padding(8)
             }
         }
+        .scrollEdges()
         .compositingGroup()
         .opacity(visible ? 1 : 0)
         .scaleEffect(visible ? 1 : 0.96)
@@ -86,133 +76,164 @@ public struct SuggestionPanel: View {
     }
 }
 
-/// Mount once in a stationary overlay. Hosts resolve the current anchor in
-/// stage coordinates including safe area, sidebar and keyboard clearance.
-public struct AddressBar: View {
-    public let state: AddressBarState
-    public let anchor: CGRect
-    public let panelHeight: CGFloat
-    public let text: String
-    public let suggestions: [OmniBarSuggestion]
-    public let interaction: any AddressBarInteraction
-    private let shrink: Double
-    private let pose: CapsulePose?
-    @FocusState private var editing: Bool
-    @State private var draft = ""
-
-    public init(
-        state: AddressBarState, anchor: CGRect, panelHeight: CGFloat, text: String,
-        suggestions: [OmniBarSuggestion], scroll: ScrollFollower = .init(),
-        pose: CapsulePose? = nil, interaction: any AddressBarInteraction
-    ) {
-        self.state = state
-        self.anchor = pose?.frame ?? anchor
-        self.pose = pose
-        self.panelHeight = panelHeight
-        self.text = text
-        self.suggestions = suggestions
-        self.interaction = interaction
-        shrink = state == .narrowCapsule ? scroll.progress : 0
+struct SiteIcon: View {
+    let tab: TabNodeSnapshot?
+    // Never use the shared URL cache or cookie jar for private tabs.
+    private static let icons: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.requestCachePolicy = .returnCacheDataElseLoad
+        return URLSession(configuration: config)
+    }()
+    @State private var icon: Image?
+    private var source: URL? {
+        guard let url = URL.web(tab?.url) else { return nil }
+        if let custom = URL.web(tab?.faviconUrl), custom.host == url.host && custom.scheme == url.scheme {
+            return custom
+        }
+        return URL(string: "/favicon.ico", relativeTo: url)?.absoluteURL
     }
 
-    public var body: some View {
-        let visible = state.focused && !suggestions.isEmpty
-        let flank = state.focused ? 0.0 : 1 - shrink
-        GlassChrome(radius: pose?.radius ?? anchor.height / 2) {
-            HStack(spacing: 0) {
-                control("Shield", "shield", .shield, flank)
-                TextField(
-                    "Search or enter address",
-                    text: Binding(
-                        get: { state.focused ? draft : text },
-                        set: { value in
-                            draft = value
-                            interaction.handle(.edit(value))
-                        }
-                    )
-                )
-                .textFieldStyle(.plain)
-                .focused($editing)
-                .onSubmit { interaction.handle(.submit(draft)) }
-                .onChange(of: editing) { _, value in
-                    if value != state.focused { interaction.handle(value ? .focus : .dismiss) }
+    var body: some View {
+        Group {
+            if let icon {
+                icon.resizable().scaledToFit()
+            } else {
+                Image(systemName: tab?.isLocalProject == true ? "folder" : "globe").foregroundStyle(.secondary)
+            }
+        }.frame(width: 18, height: 18).task(id: source) {
+            icon = nil
+            guard let source else { return }
+            var request = URLRequest(url: source, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 6)
+            request.httpShouldHandleCookies = false
+            guard let (data, response) = try? await Self.icons.data(for: request),
+                !Task.isCancelled, response.url?.host == source.host, data.count <= 524288
+            else { return }
+            #if os(macOS)
+                if let image = NSImage(data: data) { icon = Image(nsImage: image) }
+            #else
+                if let image = UIImage(data: data) { icon = Image(uiImage: image) }
+            #endif
+        }
+    }
+}
+
+struct AddressBar<Page: View>: View {
+    let state: PanelState
+    let g: PanelLayout
+    let page: () -> Page
+    @FocusState private var editing: Bool
+    @State private var draft = ""
+    @State private var hovered = false
+    private var actions: (any PanelActions)? { state.actions }
+
+    var body: some View {
+        let r = g.bar
+        let visible = state.focused && !state.suggestions.isEmpty
+        ZStack(alignment: .topLeading) {
+            SuggestionPanel(rows: state.suggestions, visible: visible, above: g.above) {
+                actions?.handle(.choose($0))
+            }.at(g.suggestions).animation(.interactiveSpring(), value: visible)
+            if g.minimized > 0 {
+                Color.clear.contentShape(Capsule()).at(g.hit)
+                    .onTapGesture { actions?.handle(.restore) }
+            }
+            ForEach(-1...1, id: \.self) { slot in
+                let slice = g.slice(slot: slot, progress: state.tabs?.progress ?? 0)
+                if !slice.isNull && slice.width > 0 {
+                    let id = state.tabs?.slots[slot + 1] ?? state.model?.activeTabId
+                    let tab = state.model?.selectedSpace?.tabs.first { $0.id == id }
+                    content(tab: tab, slot: slot, new: id == BrowserViewModel.newTabSlot)
+                        .frame(width: r.width, height: r.height)
+                        .frame(width: slice.width, height: slice.height).clipShape(.capsule)
+                        .glassEffect(.regular, in: .capsule).contentShape(.capsule)
+                        .contextMenu { if !state.focused { page() } }
+                        .onHover { hovered = $0 }
+                        .position(x: slice.midX, y: slice.midY)
                 }
-                #if os(iOS)
-                    if state.focused {
-                        Button("Cancel") {
-                            editing = false
-                            interaction.handle(.dismiss)
-                        }.buttonStyle(.plain).padding(.leading, 8).frame(minHeight: 44)
-                    }
-                #endif
-                control("Tabs", "square.on.square", .tabs, flank)
-                control("New tab", "plus", .newTab, flank)
-                control("Menu", "ellipsis", .menu, flank)
             }
-            .padding(.horizontal, 12)
-            .frame(width: anchor.width, height: anchor.height)
         }
-        .shadow(color: .black.opacity(0.14), radius: pose?.elevation ?? 0)
-        .contentShape(RoundedRectangle(cornerRadius: pose?.radius ?? anchor.height / 2))
-        .scaleEffect(1 - 0.15 * shrink)
-        .overlay {
-            SuggestionPanel(rows: suggestions, visible: visible, above: state.narrow) {
-                interaction.handle(.choose($0))
-            }
-            .frame(width: anchor.width, height: panelHeight)
-            .offset(y: (state.narrow ? -1 : 1) * (anchor.height / 2 + panelHeight / 2 + 8))
-            .animation(.interactiveSpring(), value: visible)
-        }
-        .background {
-            Button("Focus address") { interaction.handle(.focus) }
-                .keyboardShortcut("l", modifiers: .command).opacity(0).accessibilityHidden(true)
-            Button("Dismiss") { interaction.handle(.dismiss) }
-                .keyboardShortcut(.cancelAction).disabled(!state.focused).opacity(0).accessibilityHidden(true)
-        }
-        .position(x: anchor.midX, y: anchor.midY)
-        .animation(pose == nil ? .interactiveSpring() : nil, value: anchor)
-        .animation(.interactiveSpring(), value: state)
+        .frame(width: state.bounds.width, height: state.bounds.height)
+        .animation(.interactiveSpring(), value: state.focused)
+        .animation(.interactiveSpring(), value: state.keyboard)
+        .animation(.interactiveSpring(), value: state.wide)
+        .animation(.interactiveSpring(), value: state.model?.activeTabId)
         .onChange(of: state.focused, initial: true) { _, value in
-            if value { draft = text }
+            if value { draft = state.text }
             editing = value
         }
     }
 
-    private func control(
-        _ label: LocalizedStringKey, _ icon: String, _ intent: AddressIntent,
-        _ visibility: Double
-    ) -> some View {
-        Button(label, systemImage: icon) { interaction.handle(intent) }
-            .labelStyle(.iconOnly).buttonStyle(.plain)
-            .frame(width: state.focused ? 0 : 32)
-            .opacity(visibility)
-            .allowsHitTesting(visibility > 0.5)
-            .accessibilityHidden(visibility <= 0.5)
+    @ViewBuilder private func content(tab: TabNodeSnapshot?, slot: Int, new: Bool) -> some View {
+        let bad = URL.web(tab?.url)?.scheme == "http" && tab?.isLocalProject != true
+        let host = URL.web(tab?.url)?.host
+        let address = new ? "New Tab" : (host ?? (slot == 0 ? state.text : tab?.title) ?? "")
+        let label = address.isEmpty || address == "about:blank" ? "Search or enter address" : address
+        let t = g.minimized
+        let side = 42 * (1 - t) + (bad ? 24 : 8) * t
+        HStack(spacing: 0) {
+            Group {
+                if bad {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 15 - 5 * t)).foregroundStyle(.red).accessibilityLabel("Not Secure")
+                } else if new {
+                    Image(systemName: "plus")
+                } else {
+                    SiteIcon(tab: tab)
+                }
+            }.frame(width: side).opacity(bad ? 1 : 1 - t)
+            if state.focused && slot == 0 {
+                TextField(
+                    "Search or enter address",
+                    text: Binding(
+                        get: { draft },
+                        set: {
+                            draft = $0
+                            actions?.handle(.edit($0))
+                        })
+                )
+                .textFieldStyle(.plain).focused($editing).onSubmit { actions?.handle(.submit(draft)) }
+                .onChange(of: editing) { _, value in if !value && state.focused { actions?.handle(.dismiss) } }
+                .onExitAddress { actions?.handle(.dismiss) }
+                Button("Cancel", systemImage: "xmark.circle.fill") {
+                    actions?.handle(.dismiss)
+                }.labelStyle(.iconOnly).frame(width: 42, height: 44)
+            } else {
+                Button {
+                    actions?.handle(t > 0.5 ? .restore : .focus)
+                } label: {
+                    VStack(spacing: 1) {
+                        if g.merged {
+                            Text(tab?.url == "about:blank" ? "New Tab" : tab?.title ?? "New Tab").font(
+                                .system(size: 14, weight: .medium)
+                            ).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        Text(label).lineLimit(1).minimumScaleFactor(0.25)
+                            .font(.system(size: g.merged ? 11 : 15 - 4 * t))
+                            .foregroundStyle(bad ? Color.red : g.merged ? .secondary : .primary)
+                    }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                }.accessibilityIdentifier("Address")
+                Button("Reload", systemImage: "arrow.clockwise") { actions?.handle(.reload) }
+                    .labelStyle(.iconOnly).frame(width: side).opacity(new ? 0 : 1 - t)
+                    .allowsHitTesting(!new && t < 0.5)
+                if g.merged, let tab {
+                    Button("Close Tab", systemImage: "xmark") { actions?.perform(.close(tab.id)) }
+                        .labelStyle(.iconOnly).frame(width: 34).opacity(state.touch || hovered ? 1 : 0)
+                        .allowsHitTesting(state.touch || hovered)
+                }
+            }
+        }.buttonStyle(.plain).font(.system(size: 15))
     }
 }
 
-/// Mirror the address bar's chrome without mounting extra fields or shortcuts.
-public struct NeighborCapsule: View {
-    let text: String
-    let progress: Double
-    public init(text: String, progress: Double) {
-        self.text = text
-        self.progress = progress
-    }
-
-    public var body: some View {
-        GeometryReader { proxy in
-            GlassChrome(radius: proxy.size.height / 2) {
-                HStack(spacing: 0) {
-                    Image(systemName: "shield").frame(width: 32).opacity(1 - progress)
-                    Text(text).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
-                    ForEach(["square.on.square", "plus", "ellipsis"], id: \.self) {
-                        Image(systemName: $0).frame(width: 32).opacity(1 - progress)
-                    }
-                }
-                .padding(.horizontal, 12)
-                .frame(width: proxy.size.width, height: proxy.size.height)
-            }
-        }.allowsHitTesting(false).accessibilityHidden(true)
+extension View {
+    @ViewBuilder fileprivate func onExitAddress(_ cancel: @escaping () -> Void) -> some View {
+        #if os(macOS)
+            onExitCommand(perform: cancel)
+        #else
+            keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled().submitLabel(.go)
+        #endif
     }
 }

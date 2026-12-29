@@ -1,4 +1,5 @@
 import SwiftUI
+import WedgedCoreBridge
 import WedgedMotion
 
 final class BrowserWindow: NSWindow {
@@ -13,7 +14,26 @@ final class BrowserWindow: NSWindow {
 @MainActor final class Input: NSObject {
   unowned let browser: Browser
   var c: Chrome { browser.c }
-  private enum Mode { case tabs, spaces, drawer, divider, pane, page }
+  private enum Mode { case tabs, spaces, strip, drawer, divider, pane, page, corner }
+  private var hide: Task<Void, Never>?
+  private var pulled = false
+  private var geometry: PageGeometry {
+    if mode == .strip { return .init(viewportWidth: c.ui.layout.stripStep, gap: 0) }
+    return mode == .tabs ? c.tabGeometry : c.spaceGeometry
+  }
+  private func reveal(_ seconds: Double = 0) {
+    hide?.cancel()
+    hide = nil
+    if seconds == 0 {
+      withAnimation(.interactiveSpring()) { c.controls = true }
+    } else {
+      hide = Task { [weak self] in
+        do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
+        withAnimation(.interactiveSpring()) { self?.c.controls = false }
+        self?.hide = nil
+      }
+    }
+  }
   private var mode: Mode?
   private var source: PagingInput?
   private var last = CGPoint.zero
@@ -60,6 +80,7 @@ final class BrowserWindow: NSWindow {
   }
   func close() {
     browser.pool.endTracking()
+    hide?.cancel()
     watchdog?.cancel()
     watchdog = nil
     link?.invalidate()
@@ -68,10 +89,13 @@ final class BrowserWindow: NSWindow {
 
   private func zone(_ p: CGPoint) -> Mode? {
     guard !c.focused, !c.standalone else { return nil }
-    if c.sidebar && c.divider.contains(p) { return .divider }
+    if c.wide && browser.store.sidebarCollapsible && c.divider.contains(p) { return .divider }
     if !c.wide && c.pane != nil && abs(p.y - c.tools.minY) <= 10 { return .pane }
-    if c.pill(at: p) { return .tabs }
-    if let key = c.region(at: p), key.hasPrefix("row") || key == "strip" { return .spaces }
+    let g = c.ui.layout
+    if c.ui.showStrip && g.strip.contains(p) { return .strip }
+    if c.pill(at: p) { return c.ui.open > 0.5 ? .spaces : .tabs }
+    if !c.wide && g.handle.contains(p) { return .drawer }
+    if c.ui.open > 0 && c.panel.contains(p) { return .spaces }
     return nil
   }
 
@@ -79,19 +103,54 @@ final class BrowserWindow: NSWindow {
     let p = browser.stage.convert(e.locationInWindow, from: nil)
     switch e.type {
     case .mouseMoved, .mouseExited:
-      let show = e.type == .mouseMoved && (p.y < 8 || c.controls && p.y < 52)
-      if show != c.controls { withAnimation(.interactiveSpring()) { c.controls = show } }
-      let hover = c.collapsed && c.wide && (p.x < 5 || c.hover && p.x < c.sidebarWidth + 10)
-      if c.hover != hover { c.hover = hover }
+      c.ui.touch = false
+      if !c.sidebar && e.type == .mouseMoved
+        && ((p.y < 14 && p.x < 210) || (c.controls && c.buttonRect.contains(p)))
+      {
+        reveal()
+      } else if c.controls && hide == nil {
+        reveal(0.32)
+      }
+    case .directTouch:
+      c.ui.touch = true
+      if let touch = e.touches(matching: .any, in: browser.stage).first {
+        let point = touch.location(in: browser.stage)
+        if touch.phase == .began {
+          source = .touch
+          mode = point.x < 210 && point.y < 18 && !c.sidebar ? .corner : zone(point)
+          last = point
+          previous = e.timestamp
+          velocity = 0
+        } else if touch.phase == .moved && source == .touch {
+          if mode == .corner {
+            if max(point.y - last.y, point.x - last.x) > 16 {
+              reveal()
+              reveal(3)
+            }
+          } else {
+            _ = move(dx: point.x - last.x, dy: point.y - last.y, at: e.timestamp)
+            last = point
+          }
+        } else if touch.phase == .ended || touch.phase == .cancelled {
+          finish()
+        }
+      }
     case .leftMouseDown:
-      if c.draggable(p) || (p.y < 8 && !c.buttonRect.contains(p) && !c.focused && !c.sidebar) {
+      c.ui.touch = e.subtype == .touch
+      if c.controls && !c.buttonRect.contains(p) { c.controls = false }
+      if !c.ui.touch
+        && (c.draggable(p) || (p.y < 8 && !c.buttonRect.contains(p) && !c.focused && !c.sidebar))
+      {
         browser.window?.performDrag(with: e)
         return true
       }
-      if c.drawer.open && !c.panel.contains(p) {
+      if !c.focused && c.drawer.open && !c.panel.contains(p) && !c.ui.layout.strip.contains(p)
+        && !c.ui.layout.back.contains(p) && !c.ui.layout.more.contains(p)
+      {
         browser.dismissDrawer()
         return true
       }
+      pulled = false
       source = .mouseDrag
       mode = zone(p)
       start = p
@@ -102,7 +161,9 @@ final class BrowserWindow: NSWindow {
     case .leftMouseDragged:
       guard source == .mouseDrag, let mode else { return false }
       if mode == .divider {
-        c.sidebarWidth = min(420, max(220, p.x))
+        pulled = true
+        c.collapsed = p.x < 130
+        c.sidebarWidth = min(460, max(216, p.x - 8))
         browser.layout()
         return true
       }
@@ -116,14 +177,28 @@ final class BrowserWindow: NSWindow {
       return consumed
     case .leftMouseUp:
       guard source == .mouseDrag else { return false }
+      if mode == .divider && !pulled { browser.toggleSidebar() }
       let dragged = c.pager?.input != nil || c.drawer.tracking || mode == .divider || mode == .pane
       finish()
       return dragged
     case .scrollWheel:
       if !e.momentumPhase.isEmpty { return suppressMomentum }
-      if !e.hasPreciseScrollingDeltas || e.phase.isEmpty { return false }
+      c.ui.touch = false
+      if !e.hasPreciseScrollingDeltas {
+        guard zone(p) == .strip, let model = c.model,
+          let index = model.spaces.firstIndex(where: { $0.id == model.activeSpaceId })
+        else { return false }
+        let raw = abs(e.deltaX) > abs(e.deltaY) ? e.deltaX : e.deltaY
+        let next = index - (raw > 0 ? 1 : raw < 0 ? -1 : 0)
+        if model.spaces.indices.contains(next) && next != index {
+          browser.switchSpace(model.spaces[next].id)
+        }
+        return true
+      }
+      if e.phase.isEmpty { return false }
       if e.phase.contains(.began) {
         if source != nil { finish() }
+        last = p
         source = .precisionTrackpad
         mode = zone(p) ?? .page
         previous = e.timestamp
@@ -138,6 +213,7 @@ final class BrowserWindow: NSWindow {
       if mode == .page {
         return false
       }
+      if mode == .divider { return false }
       let handled = move(dx: e.scrollingDeltaX, dy: e.scrollingDeltaY, at: e.timestamp)
       suppressMomentum = handled
       return handled
@@ -148,23 +224,24 @@ final class BrowserWindow: NSWindow {
 
   private func move(dx: Double, dy: Double, at time: Double) -> Bool {
     guard let source, let model = c.model, dx != 0 || dy != 0 else { return suppressMomentum }
+    let vertical = mode == .strip && c.ui.layout.vertical
+    let along = vertical || (mode == .strip && abs(dy) > abs(dx)) ? dy : dx
     if c.pager?.input == nil && !c.drawer.tracking {
-      if abs(dy) > abs(dx) {
-        if mode == .spaces {
+      if mode == .drawer || (mode != .strip && abs(dy) > abs(dx)) {
+        guard !c.wide, mode == .drawer || c.pill(at: last), c.pager == nil else {
           mode = .page
           return false
         }
-        guard mode == .tabs, c.pager == nil else { return false }
         mode = .drawer
         browser.pool.beginTracking()
         c.drawer.begin()
       } else {
-        guard mode == .tabs || mode == .spaces else { return false }
+        guard mode == .tabs || mode == .spaces || mode == .strip else { return false }
         let scope: PagingScope = mode == .tabs ? .tabs : .spaces
         if let pager = c.pager, pager.scope != scope { return false }
         if c.pager == nil {
           let ids =
-            scope == .tabs ? model.selectedSpace?.tabs.map(\.id) ?? [] : model.spaces.map(\.id)
+            scope == .tabs ? model.swipeIDs : model.spaces.map(\.id)
           let selected = scope == .tabs ? model.activeTabId ?? "" : model.activeSpaceId
           displayedTab = nil
           c.pager = Pager(scope: scope, ids: ids, selected: selected)
@@ -176,16 +253,15 @@ final class BrowserWindow: NSWindow {
     }
     let dt = time - previous
     if dt > 0 {
-      let sample = (mode == .drawer ? dy : dx) / dt
+      let sample = (mode == .drawer ? dy * c.ui.layout.sign : along) / dt
       velocity = min(4500, max(-4500, velocity == 0 ? sample : 0.35 * velocity + 0.65 * sample))
     }
     previous = time
     if mode == .drawer {
       let travel = c.travel
-      c.drawer.drag(stageDeltaY: dy, travel: travel)
+      c.drawer.drag(stageDeltaY: dy * c.ui.layout.sign, travel: travel)
     } else {
-      let geometry = mode == .tabs ? c.tabGeometry : c.spaceGeometry
-      c.pager?.drag(source, stageDeltaX: dx, geometry: geometry)
+      c.pager?.drag(source, stageDeltaX: along, geometry: geometry, multiple: mode == .strip)
       pan()
     }
     return true
@@ -206,7 +282,6 @@ final class BrowserWindow: NSWindow {
     let now = CACurrentMediaTime()
     if now - previous > 0.1 { velocity = 0 }
     if let source, c.pager?.input == source {
-      let geometry = c.pager?.scope == .spaces ? c.spaceGeometry : c.tabGeometry
       c.pager?.end(source, stageVelocityX: velocity, geometry: geometry, at: now)
       wake()
     }
@@ -256,7 +331,9 @@ final class BrowserWindow: NSWindow {
           else { return }
           browser.c.pager = nil
           browser.pool.endTracking()
-          if let commit {
+          if commit?.id == BrowserViewModel.newTabSlot {
+            browser.handle(.newTab)
+          } else if let commit {
             browser.send(commit.scope == .tabs ? .activateTab(commit.id) : .switchSpace(commit.id))
           } else {
             browser.refresh()
@@ -274,6 +351,9 @@ final class BrowserWindow: NSWindow {
         c.scroll = .init()
       }
     }
-    display.isPaused = !moving && !c.drawer.flying && c.pager?.flying != true
+    if c.ui.toolbar.flying { c.ui.toolbar.frame(at: time) }
+    if !moving { browser.clearance() }
+    display.isPaused =
+      !c.ui.toolbar.flying && !moving && !c.drawer.flying && c.pager?.flying != true
   }
 }

@@ -117,9 +117,54 @@
       await recording.start(window: window)
       check(window.isVisible && window.styleMask.contains(.titled) == false, "frameless launch")
       check(
-        c.draggable(.init(x: 22, y: 280)) && !c.draggable(.init(x: 22, y: 60)),
+        c.draggable(.init(x: 22, y: 280)) && !c.draggable(.init(x:c.bar.midX, y:c.bar.midY)),
         "blank drag and address exclusion")
       check(c.regions.keys.contains(where: { $0.hasPrefix("row") }), "measured rows")
+      guard let buttons = browser.stage.subviews.compactMap({ $0 as? NSStackView }).first else {
+        check(false, "missing native window controls")
+        return
+      }
+      let lights = buttons.frame
+      check(buttons.arrangedSubviews.count == 3 && !buttons.isHidden, "native window controls")
+      let activeID = original.key.tab
+      browser.send(.togglePinTab(activeID))
+      await wait { c.model?.selected?.isPinned == true }
+      for wide in [false, true] {
+        window.setContentSize(.init(width:wide ? 1100 : 460, height:740))
+        if !wide {
+          browser.input.setDrawer(true)
+          await wait { c.drawer.open && !c.drawer.flying }
+        }
+        for top in [true, false] {
+          browser.send(.updateSetting(key:"address_bar.position", value:top ? "top" : "bottom"))
+          await wait { c.ui.top == top }
+          for merged in [true, false] {
+            browser.send(.updateSetting(key:"address_bar.style", value:merged ? "integrated" : "independent"))
+            await wait { c.ui.layout.merged == merged && (!merged || c.ui.activeRow != nil) }
+            try? await Task.sleep(for:.milliseconds(150))
+            check(c.ui.layout.merged == merged && c.ui.top == top && c.panel.contains(c.bar)
+                  && (!wide || !buttons.frame.intersects(c.bar)) && (!merged || c.ui.activeRow != nil),
+                  "pinned address wide=\(wide) top=\(top) merged=\(merged)")
+          }
+        }
+        if !wide {
+          browser.dismissDrawer()
+          await wait { !c.drawer.flying }
+        }
+      }
+      browser.send(.togglePinTab(activeID))
+      await wait { c.model?.selected?.isPinned == false }
+      browser.toggleSidebar()
+      check(buttons.isHidden, "hidden island")
+      c.controls = true
+      check(!buttons.isHidden && buttons.frame == lights, "revealed island")
+      browser.toggleSidebar()
+      for width in [368.0, 318, 362, 284] {
+        c.sidebarWidth = width
+        browser.layout()
+        try? await Task.sleep(for: .milliseconds(width == 318 ? 75 : 650))
+        check(buttons.frame == lights && c.panel.minX == 8, "stable sidebar and lights")
+      }
       let web = original.web
       web.loadHTMLString(
         "<title>Probe</title><body style='height:9000px;background:#daefea'><p style='margin-top:3500px'>Deep viewport</p></body>",
@@ -253,7 +298,7 @@
       let fourthSpace = c.model?.activeSpaceId
       browser.send(.switchSpace(space!))
       await wait { c.model?.activeSpaceId == space }
-      let point = CGPoint(x: strip.midX, y: strip.midY)
+      let point = CGPoint(x: c.ui.layout.list.midX, y: c.ui.layout.list.midY)
       await repeatFlicks(point)
       await wait { c.pager == nil && c.model?.activeSpaceId == fourthSpace }
       check(c.model?.activeSpaceId == fourthSpace, "three consecutive Space flicks")

@@ -4,7 +4,12 @@ import WedgedCoreBridge
 import WedgedDesignSystem
 import WedgedMotion
 
-extension BrowserController: AddressBarInteraction {
+extension BrowserController: PanelActions {
+    func newSpace() { createSpace() }
+    func select(_ tab: String) { activate(tab) }
+    func switchSpace(_ id: String) { command(.switchSpace(id)) }
+    func go(_ delta: Int) { if let p = active { p.history.move(delta, in: p.web) } }
+    var history: [String] { active.map { $0.history.backTitles(in: $0.web) } ?? [] }
     func command(_ command: BrowserCommand) { Task { await send(command) } }
 
     func send(_ command: BrowserCommand) async {
@@ -14,6 +19,8 @@ extension BrowserController: AddressBarInteraction {
             try await store.send(command)
             guard store === self.store, !isBackground else { return }
             switch command {
+            case .updateSetting(let key, _) where AddressPreference(rawValue: key) != nil:
+                try await store.getSettings()
             case .refresh, .setAdblockEnabled, .toggleSiteAllowlist, .updateSetting:
                 try await store.getSettings()
                 if !store.sidebarCollapsible { sidebar = true }
@@ -35,7 +42,7 @@ extension BrowserController: AddressBarInteraction {
             pool.reconcile(model)
             for page in pool.live.values { page.flushPublication() }
             if let id = model.activeTabId {
-                tabPager = Pager(scope: .tabs, ids: model.selectedSpace?.tabs.map(\.id) ?? [], selected: id)
+                tabPager = Pager(scope: .tabs, ids: model.swipeIDs, selected: id)
             }
             spacePager = Pager(scope: .spaces, ids: model.spaces.map(\.id), selected: model.activeSpaceId)
             bindSpaces()
@@ -49,7 +56,8 @@ extension BrowserController: AddressBarInteraction {
         let url = active?.lastURL
         let label = url?.isFileURL == true ? url?.lastPathComponent : url?.host
         chrome.text = editingAddress ? draft : (label ?? (isPrivate ? "Private" : ""))
-        chrome.follower = active?.follower ?? .init()
+        chrome.model = store.model
+        chrome.shrink = wide || editingAddress ? 0 : active?.follower.progress ?? 0
         chrome.suggestions = editingAddress ? store.suggestions : []
     }
 
@@ -72,12 +80,16 @@ extension BrowserController: AddressBarInteraction {
             query(value)
         case .submit(let value):
             handle(.dismiss)
+            if !wide && drawer.open { togglePanel() }
             let address = value
             if let project, let web = active?.web, address.hasPrefix("wedged-project://") {
                 project.load(address, in: web)
             } else if let url = URL.address(address, search: store.searchTemplate) {
-                if url.isFileURL { openDocument(url) }
-                else if allows(url) { active?.web.load(URLRequest(url: url)) }
+                if url.isFileURL {
+                    openDocument(url)
+                } else if allows(url) {
+                    active?.web.load(URLRequest(url: url))
+                }
             } else if address.lowercased().hasPrefix("file:") {
                 report(URLError(.unsupportedURL))
             }
@@ -93,8 +105,10 @@ extension BrowserController: AddressBarInteraction {
         case .newTab:
             newTab()
         case .tabs: togglePanel()
-        case .shield: shield()
-        case .menu: menu()
+        case .reload: active?.web.reload()
+        case .restore:
+            active?.follower = .init()
+            chrome.shrink = 0
         }
         refreshChrome()
         positionChrome()
@@ -153,43 +167,6 @@ extension BrowserController: AddressBarInteraction {
         }
     }
 
-    func menu() {
-        let sheet = actions(isPrivate ? "Private Browsing" : "Wedged")
-        if let page = active {
-            let web = page.web
-            if page.history.canMove(-1, in: web) { sheet.item("Back") { page.history.move(-1, in: web) } }
-            if page.history.canMove(1, in: web) { sheet.item("Forward") { page.history.move(1, in: web) } }
-            sheet.item(web.isLoading ? "Stop" : "Reload") {
-                if web.isLoading { web.stopLoading() } else { web.reload() }
-            }
-        }
-        sheet.item("Settings") { [weak self] in
-            guard let self else { return }
-            let settings = BrowserSettings(store: store) { [weak self] in self?.command($0) }
-            present(UIHostingController(rootView: settings), animated: true)
-        }
-        sheet.item("Inspect Page") { [weak self] in self?.inspect() }
-        if isPrivate || project != nil {
-            sheet.item("Close Window") { [weak self] in self?.dismiss(animated: true) }
-        } else {
-            sheet.item("Private Window") { [weak self] in
-                let browser = BrowserController(profile: .ephemeral(UUID()))
-                browser.modalPresentationStyle = .fullScreen
-                self?.present(browser, animated: true)
-            }
-            sheet.item("Extensions") { [weak self] in self?.extensionsMenu() }
-            sheet.item("Open File…") { [weak self] in self?.pick(.file) }
-            if !LocalProject.saved.isEmpty {
-                sheet.item("Local Projects") { [weak self] in self?.projectsMenu() }
-            }
-            sheet.item("Web Apps") { [weak self] in self?.appsMenu() }
-        }
-        if let id = pool.active?.tab {
-            sheet.item("Close Tab", style: .destructive) { [weak self] in self?.command(.closeTab(id)) }
-        }
-        present(sheet, animated: true)
-    }
-
     func shield() {
         let blocker = pool.blocker
         let sheet = actions(blocker.revision == nil ? "Content Blocking · No lists loaded" : "Content Blocking")
@@ -218,7 +195,7 @@ extension BrowserController: AddressBarInteraction {
 
     func anchor(_ controller: UIViewController) {
         controller.popoverPresentationController?.sourceView = view
-        controller.popoverPresentationController?.sourceRect = chrome.pose?.frame ?? chrome.anchor
+        controller.popoverPresentationController?.sourceRect = chrome.layout.bar
     }
 
     func prompt(_ title: String, hint: String, action: @escaping (String) -> Void) {
