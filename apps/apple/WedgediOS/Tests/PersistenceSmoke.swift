@@ -8,6 +8,19 @@
     @MainActor
     enum PersistenceSmoke {
         static func runIfRequested(_ browser: BrowserController) async {
+            if CommandLine.arguments.contains("--wedged-document-title") {
+                do {
+                    try await documentTitle(browser)
+                    print("PASS local file title and script update")
+                    fflush(nil)
+                    Darwin.exit(0)
+                } catch {
+                    print("FAIL local file title", error, browser.active?.web.title as Any,
+                          browser.chrome.model?.selected?.displayTitle as Any)
+                    fflush(nil)
+                    Darwin.exit(1)
+                }
+            }
             if CommandLine.arguments.contains("--wedged-dark-reader") {
                 await darkReader(browser)
                 return
@@ -81,6 +94,24 @@
                 fflush(nil)
                 Darwin.exit(1)
             }
+        }
+
+        private static func documentTitle(_ browser: BrowserController) async throws {
+            let file = URL.temporaryDirectory.appending(component: "Title \(UUID()).html")
+            try "<title>QA TITLE 321</title><p>Document</p>".write(to: file, atomically: true, encoding: .utf8)
+            defer { try? FileManager.default.removeItem(at: file) }
+            browser.route(file)
+            try await wait { browser.active?.web.title == "QA TITLE 321" && browser.active?.web.isLoading == false }
+            guard let web = browser.active?.web,
+                  let title = try await web.evaluateJavaScript("document.title") as? String,
+                  title == "QA TITLE 321" else { throw CocoaError(.coderInvalidValue) }
+            try await wait { browser.chrome.model?.selected?.displayTitle == title }
+            _ = try await web.evaluateJavaScript("document.title = 'New document title'")
+            try await wait { browser.chrome.model?.selected?.displayTitle == "New document title" }
+            try await browser.store.send(.refresh)
+            guard browser.store.model?.selected?.title == "New document title",
+                  browser.store.model?.selected?.shortAddress == file.lastPathComponent
+            else { throw CocoaError(.coderInvalidValue) }
         }
 
         // Opt-in only. Put the official Dark Reader CRX in Documents/dark.crx

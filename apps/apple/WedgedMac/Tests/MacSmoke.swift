@@ -166,17 +166,44 @@
       c.controls = true
       check(!buttons.isHidden && buttons.frame == lights, "revealed island")
       browser.toggleSidebar()
+      await wait { !c.ui.moving }
+      func lightPixels() -> [NSRect] {
+        buttons.arrangedSubviews.map { window.convertToBacking($0.convert($0.bounds, to: nil)) }
+      }
+      buttons.layoutSubtreeIfNeeded()
+      let baseline = lightPixels()
       for width in [368.0, 318, 362, 284] {
         c.sidebarWidth = width
         browser.layout()
-        try? await Task.sleep(for: .milliseconds(width == 318 ? 75 : 650))
-        check(buttons.frame == lights && c.panel.minX == 8, "stable sidebar and lights")
+        var stable = true
+        var intermediate = false
+        for _ in 0..<200 where c.ui.toolbar.flying {
+          try? await Task.sleep(for: .milliseconds(8))
+          stable = stable && lightPixels() == baseline && !buttons.isHidden
+          intermediate = intermediate || (0 < c.ui.layout.turn && c.ui.layout.turn < 1)
+        }
+        check(intermediate && stable && buttons.frame == lights && !c.ui.moving && c.panel.minX == 8,
+              "traffic light pixels throughout morph to \(width)")
+        let rail = c.ui.layout.rail
+        check(width >= 350 ? rail.width == 80 && rail.midX == buttons.frame.midX : rail.width == 0,
+              "rail geometry at \(width)")
       }
       let web = original.web
       web.loadHTMLString(
         "<title>Probe</title><body style='height:9000px;background:#daefea'><p style='margin-top:3500px'>Deep viewport</p></body>",
         baseURL: nil)
       await wait { web.title == "Probe" && !web.isLoading }
+      browser.toggleSidebar()
+      await wait { !c.ui.moving }
+      check(c.wide && !c.sidebar && c.bar.height == 44, "wide collapsed address")
+      _ = try? await web.evaluateJavaScript("scrollTo(0,3400)")
+      await wait { c.ui.layout.minimized > 0.99 }
+      check(c.bar.height <= 25 && c.ui.layout.minimized > 0.99, "wide collapsed scroll shrink")
+      _ = try? await web.evaluateJavaScript("scrollTo(0,0)")
+      await wait { c.ui.layout.minimized == 0 }
+      check(c.bar.height == 44, "wide collapsed scroll restoration")
+      browser.toggleSidebar()
+      await wait { !c.ui.moving }
       _ = try? await web.evaluateJavaScript("scrollTo(0,3400)")
       browser.handle(.focus)
       for width in [460, 860, 500, 940, 480] {
@@ -325,6 +352,28 @@
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
+        let local = root.appending(component: "title.html")
+        try "<title>QA TITLE 321</title><p>Document</p>".write(to: local, atomically: true, encoding: .utf8)
+        (NSApp.delegate as? WedgedMacApp)?.application(NSApp, open: [local])
+        func documentWindow() -> Browser? {
+          NSApp.windows.compactMap { ($0 as? BrowserWindow)?.browser }.first { $0 !== browser }
+        }
+        await wait { documentWindow() != nil }
+        guard let opened = documentWindow() else { throw CocoaError(.fileReadUnknown) }
+        await wait { opened.pool.current?.web.title == "QA TITLE 321" && opened.pool.current?.web.isLoading == false }
+        guard let document = opened.pool.current?.web,
+              let title = try await document.evaluateJavaScript("document.title") as? String
+        else { throw CocoaError(.fileReadUnknown) }
+        await wait { opened.c.model?.selected?.displayTitle == title }
+        check(title == "QA TITLE 321" && opened.c.model?.selected?.displayTitle == title &&
+              opened.c.model?.selected?.shortAddress == local.lastPathComponent, "external HTML tab title")
+        _ = try await document.evaluateJavaScript("document.title = 'New document title'")
+        await wait { opened.c.model?.selected?.displayTitle == "New document title" }
+        try await opened.store.send(.refresh)
+        check(opened.store.model?.selected?.title == "New document title" &&
+              opened.c.model?.selected?.displayTitle == "New document title", "file title KVO and Rust readback")
+        opened.window?.close()
+        window.makeKeyAndOrderFront(nil)
         try "<title>Local</title><script type=module src='probe.mjs'></script>".write(
           to: root.appending(path: "index.html"), atomically: true, encoding: .utf8)
         try "if(isSecureContext)document.title='Secure Module'".write(

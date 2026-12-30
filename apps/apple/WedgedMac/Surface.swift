@@ -274,11 +274,11 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
   private func publish() {
     deferredPublication = tracking
     guard !deferredPublication else { return }
-    guard live, let url = URL.web(web.url?.absoluteString) else {
+    guard live, let url = web.url, url.isWebPage || document?.allows(url) == true else {
       return
     }
     let value = Navigation(
-      url: url.absoluteString, title: web.title ?? url.host ?? url.absoluteString,
+      url: url.absoluteString, title: web.title ?? (url.isFileURL ? url.lastPathComponent : url.host ?? url.absoluteString),
       isLoading: web.isLoading, canGoBack: history.canMove(-1, in: web),
       canGoForward: history.canMove(1, in: web), isAudible: signals.isAudible)
     Task { [weak self, store, token] in

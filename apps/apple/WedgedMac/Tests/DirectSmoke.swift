@@ -2,17 +2,80 @@
   import WebKit
   import WedgedCoreBridge
 
+  // Drive the actual SwiftUI More menu in AppKit's tracking run loop.
+  // No cross-process accessibility or input monitoring grant is needed.
+  @MainActor private final class ToolsMenuProbe: NSObject {
+    var selected = false
+
+    func click(_ browser: Browser) {
+      guard let window = browser.window else { return }
+      let more = browser.c.ui.layout.more
+      let center = CGPoint(x: more.midX, y: more.midY)
+      let point = browser.stage.convert(center, to: nil)
+      NotificationCenter.default.addObserver(self, selector: #selector(tracking(_:)),
+          name: NSMenu.didBeginTrackingNotification, object: nil)
+      for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+        guard let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [],
+          timestamp: CACurrentMediaTime(), windowNumber: window.windowNumber, context: nil,
+          eventNumber: 1, clickCount: 1, pressure: 1) else { return }
+        NSApp.postEvent(event, atStart: false)
+      }
+    }
+
+    @objc private func tracking(_ notification: Notification) {
+      guard let menu = notification.object as? NSMenu else { return }
+      perform(#selector(selectItem(_:)), with: menu, afterDelay: 0.1, inModes: [.eventTracking, .default])
+    }
+
+    @objc private func selectItem(_ menu: NSMenu) {
+      guard let page = menu.item(withTitle: "This Page")?.submenu else {
+        menu.cancelTracking()
+        return
+      }
+      page.update()
+      let index = page.indexOfItem(withTitle: "Developer Tools")
+      menu.cancelTracking()
+      guard index >= 0, page.item(at: index)?.isEnabled == true else { return }
+      selected = true
+      page.performActionForItem(at: index)
+    }
+  }
+
   extension MacSmoke {
     // [STORE-GATE: MAC-INSPECTOR] [STORE-GATE: MAC-SANDBOX]
     static func verifyDirect(_ browser: Browser, root: URL, check: (Bool, String) -> Void)
       async throws
     {
       let web = browser.pool.current!.web
-      browser.inspect()
-      for _ in 0..<100 where !NativeInspector.visible(web) {
+      // Give the restored tab's SwiftUI toolbar time to settle before posting input.
+      try await Task.sleep(for: .milliseconds(400))
+      let menu = ToolsMenuProbe()
+      defer { NotificationCenter.default.removeObserver(menu) }
+      menu.click(browser)
+      // WebKit can detach into a separate window when the page is narrow.
+      func frontend(in view: NSView) -> WKWebView? {
+        if let other = view as? WKWebView, other.url?.scheme == "inspector-resource", other.window?.isVisible == true,
+           !other.isHiddenOrHasHiddenAncestor { return other }
+        for child in view.subviews {
+          if let other = frontend(in: child) { return other }
+        }
+        return nil
+      }
+      var populated = false
+      for _ in 0..<150 {
+        if NativeInspector.visible(web),
+           let other = NSApp.windows.compactMap({ $0.contentView.flatMap { frontend(in: $0) } }).first,
+           other.visibleRect.height > 60,
+           other.visibleRect.width > 100, !other.isLoading,
+           let content = try? await other.evaluateJavaScript("document.body.innerText.trim().length") as? Int,
+           content > 0 {
+          populated = true
+          break
+        }
         try await Task.sleep(for: .milliseconds(30))
       }
-      check(NativeInspector.visible(web), "native Inspector visible")
+      check(menu.selected, "More > This Page > Developer Tools menu action")
+      check(populated, "native Inspector visible with nonempty frontend")
       check(
         NativeInspector.show(browser.pool.current!.web, detached: true), "native Inspector detach")
       let start = URL(string: "https://probe.invalid/\(UUID())")!

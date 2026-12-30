@@ -220,6 +220,57 @@
             }
         }
 
+        func testCollapsedSidebarPassesWebInputAndRevealsFromEdge() async throws {
+            continueAfterFailure = false
+            let server = try fixture()
+            defer { server.cancel(); XCUIDevice.shared.orientation = .portrait }
+            for _ in 0..<100 where (server.port?.rawValue ?? 0) == 0 { try await Task.sleep(for: .milliseconds(20)) }
+            let port = try XCTUnwrap(server.port)
+            XCUIDevice.shared.orientation = .landscapeLeft
+            app.launchEnvironment["WEDGED_DB_PATH"] = ":memory:"
+            app.launch()
+            open("edge", port: port)
+            let root = app.coordinate(withNormalizedOffset: .zero)
+            let page = app.webViews.firstMatch
+            let sidebar = app.buttons["Personal"].firstMatch
+            func collapse() {
+                XCTAssertTrue(sidebar.waitForExistence(timeout: 5))
+                app.buttons["More"].firstMatch.tap()
+                app.buttons["Close Tab List"].firstMatch.tap()
+                XCTAssertTrue(sidebar.waitForNonExistence(timeout: 5))
+            }
+            collapse()
+            let button = page.buttons["Edge 0"]
+            XCTAssertTrue(button.waitForExistence(timeout: 5))
+            let rect = button.frame
+            XCTAssertEqual(rect.minX, page.frame.minX, accuracy: 1)
+            XCTAssertEqual(rect.width, 48, accuracy: 1)
+            XCTAssertEqual(rect.height, 44, accuracy: 1)
+            // Use physical points instead of XCUIElement.tap(), which can
+            // choose a different hittable point when chrome covers the button.
+            let taps = [CGPoint(x: 103, y: 179), CGPoint(x: 90, y: 195), CGPoint(x: 76, y: 180),
+                        CGPoint(x: rect.minX + 2, y: rect.midY), CGPoint(x: rect.maxX - 2, y: rect.midY)]
+            for (index, point) in taps.enumerated() {
+                let x = min(rect.maxX - 2, max(rect.minX + 2, point.x))
+                root.withOffset(.init(dx: x, dy: point.y)).tap()
+                XCTAssertTrue(page.buttons["Edge \(index + 1)"].waitForExistence(timeout: 3), "Tap \(x), \(point.y)")
+                XCTAssertFalse(sidebar.exists)
+            }
+            let start = root.withOffset(.init(dx: rect.midX, dy: rect.midY))
+            start.press(forDuration: 0.05, thenDragTo: start.withOffset(.init(dx: 2, dy: -140)),
+                        withVelocity: 700, thenHoldForDuration: 0)
+            XCTAssertTrue(page.staticTexts["Scrolled"].waitForExistence(timeout: 4))
+            XCTAssertFalse(sidebar.exists)
+            for x: CGFloat in [50, 67, 90] {
+                let edge = root.withOffset(.init(dx: x, dy: 180))
+                edge.press(forDuration: 0.05, thenDragTo: root.withOffset(.init(dx: 340, dy: 182)),
+                           withVelocity: 650, thenHoldForDuration: 0)
+                XCTAssertTrue(sidebar.waitForExistence(timeout: 5), "Reveal from x=\(x)")
+                XCTAssertGreaterThan(page.frame.minX, 200)
+                if x != 90 { collapse() }
+            }
+        }
+
         func testLandscapeWebInputAndDownload() async throws {
             continueAfterFailure = false
             let server = try fixture()
@@ -265,6 +316,8 @@
                         connection.send(content: Data(header.utf8) + Data([0, 1, 254, 255]),
                                         completion: .contentProcessed { _ in connection.cancel() })
                         return
+                    } else if request.hasPrefix("GET /edge ") {
+                        path = "edge"
                     } else if request.hasPrefix("GET /one ") {
                         path = "one"
                     } else if request.hasPrefix("GET /two ") {
@@ -274,11 +327,17 @@
                         return
                     }
                     let rows = (0..<100).map { "<div>Row \($0)</div>" }.joined()
+                    let edge = path == "edge" ? """
+                        <button style="position:fixed;left:0;top:160px;width:48px;height:44px;padding:0"
+                          onclick="this.textContent='Edge '+(++hits)">Edge 0</button>
+                        <span id="probe" style="position:fixed;top:20px;right:0"></span>
+                        <script>let hits=0; onscroll=()=>{if(scrollY>70)probe.textContent='Scrolled'}</script>
+                        """ : ""
                     let html = """
                         <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
                         <title>Page \(path)</title><style>body{font:30px system-ui;text-align:center}div{height:150px}</style>
                         <button style="position:fixed;bottom:0;left:25%;width:50%;height:38px">Page footer</button>
-                        <h2>Page \(path)</h2>
+                        <h2>Page \(path)</h2>\(edge)
                         <button onclick="this.textContent='Tapped'">Tap probe</button>
                         <a href="/probe.bin">Get binary</a>
                         <input onkeydown="if(event.key==='Enter')this.blur()">\(rows)

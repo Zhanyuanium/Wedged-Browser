@@ -105,8 +105,10 @@ public struct PanelLayout: Equatable, Sendable {
         let grip = 32 * (1 - d)
         handle = CGRect(x: panel.midX - 70, y: top ? panel.maxY - grip : panel.minY,
                         width: 140, height: grip)
-        // Keep the grab target off AppKit's resize border and out of WebKit's edge swipe.
-        let gripX = mix(max(safe.minX + 28, bounds.minX + (desktop ? 28 : 46)), x + width, sideOpen)
+        // AppKit needs a target clear of the resize border. On iOS only
+        // draw a hint beside the page; the directional pan has its own range.
+        let restingGrip = desktop ? safe.minX + 28 : max(bounds.minX + 4, safe.minX - 5)
+        let gripX = mix(restingGrip, x + width, sideOpen)
         let gripHeight = min(144, safe.height * 0.55)
         divider = wide ? CGRect(x: gripX - (sideOpen > 0.5 ? 9 : 22),
                                 y: safe.midY - gripHeight / 2,

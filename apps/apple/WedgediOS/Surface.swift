@@ -355,15 +355,15 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
     }
 
     func publish() {
-        guard committed, let pool, let url = web.url, url.isWebPage, let address = pool.host?.storedAddress(url),
-            web.backForwardList.currentItem?.url == url
+        guard committed, let pool, let url = web.url, web.backForwardList.currentItem?.url == url,
+            let address = document?.allows(url) == true ? url.absoluteString : pool.host?.storedAddress(url)
         else { return }
         lastURL = url
         deferredPublication = pool.tracking || pool.host?.isBackground == true
         guard !deferredPublication,
             let update = Navigation(
                 url: address,
-                title: web.title ?? url.host ?? "",
+                title: web.title ?? (url.isFileURL ? url.lastPathComponent : url.host ?? ""),
                 isLoading: web.isLoading,
                 canGoBack: history.canMove(-1, in: web), canGoForward: history.canMove(1, in: web),
                 isAudible: signals.isAudible

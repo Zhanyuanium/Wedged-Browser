@@ -69,6 +69,9 @@ import WedgedMotion
         static let desktop = false
     #endif
     public var canResize: Bool { wide && actions?.store.sidebarCollapsible == true }
+    // On iOS the collapsed grip is only a hint. Its pan lives on the common
+    // ancestor of the web view and chrome, so hit testing can stay with WebKit.
+    private var dividerInteractive: Bool { canResize && (Self.desktop || dock.docked) }
     public var showStrip: Bool {
         let g = layout
         return g.sideStrip != nil || (g.minimized < 0.5 && (open > 0 || top))
@@ -76,7 +79,7 @@ import WedgedMotion
     public func hits(_ p: CGPoint) -> Bool {
         let g = layout
         return focused || g.hit.contains(p) || (open > 0 && (lifted || g.panel.contains(p)))
-            || (canResize && g.divider.contains(p)) || g.sideStrip?.contains(p) == true
+            || (dividerInteractive && g.divider.contains(p)) || g.sideStrip?.contains(p) == true
             || (g.minimized < 0.5
                 && (g.back.contains(p) || g.more.contains(p) || (showStrip && g.strip.contains(p))))
     }
