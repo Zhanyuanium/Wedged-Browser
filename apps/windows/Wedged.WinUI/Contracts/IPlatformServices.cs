@@ -20,11 +20,6 @@ public interface IWebViewHostService : IAsyncDisposable
     event Action<double, double>? ActiveViewportScrollChanged;
 
     /// <summary>
-    /// Fired when a local single-file HTML triggers missing sub-resource errors so UI can offer 1-click folder authorization.
-    /// </summary>
-    event Action<string, string>? LocalResourcePermissionSuggested;
-
-    /// <summary>
     /// Fired when a webpage requests opening a popup / new tab.
     /// </summary>
     event Action<string, string?>? NewTabRequested;
@@ -39,6 +34,8 @@ public interface IWebViewHostService : IAsyncDisposable
     Task NavigateActiveAsync(string url);
     Task GoBackAsync();
     Task GoForwardAsync();
+    Task<NavigationHistorySnapshot?> GetLiveNavigationHistoryAsync();
+    Task<bool> NavigateToHistoryIndexAsync(int entryIndex);
     Task ReloadAsync();
     Task StopAsync();
     Task SuspendTabAsync(string tabId);
@@ -46,11 +43,20 @@ public interface IWebViewHostService : IAsyncDisposable
     Task CloseTabAsync(string tabId);
     void SetViewportCornerRadius(float radiusDip);
     Task<PwaManifestCandidate?> ProbeActivePageManifestAsync();
+    /// <summary>Explicit installs can also use the active HTTP(S) page without a manifest.</summary>
+    Task<PwaManifestCandidate?> BuildInstallCandidateForActivePageAsync();
     Task<byte[]?> CaptureTabPreviewPngAsync(string tabId);
     byte[]? GetCachedTabPreviewPng(string tabId);
     string? GetDevToolsPortFilePath();
     string? GetActiveTabUrl();
     long GetEstimatedPrivateMemoryBytes();
+    Task<int> FindInPageAsync(string query, bool forward = true, bool matchCase = false);
+    Task ClearFindInPageAsync();
+    void OpenDownloadsUi();
+    /// <summary>Layout insets reserve document space. Fixed insets track the settled toolbar positions.</summary>
+    Task SetChromeClearanceAsync(double topLayoutDip, double topFixedDip, double bottomLayoutDip, double bottomFixedDip);
+    Task SetTopChromeClearanceAsync(double topClearanceDip);
+    Task SetBottomChromeClearanceAsync(double bottomClearanceDip);
 }
 
 /// <summary>
@@ -59,6 +65,7 @@ public interface IWebViewHostService : IAsyncDisposable
 public interface IExtensionHostService
 {
     Task<InstalledExtensionInfo?> PickAndInstallExtensionAsync(Window hostWindow);
+    Task<InstalledExtensionInfo?> PickAndInstallExtensionFolderAsync(Window hostWindow);
     Task<InstalledExtensionInfo> InstallExtensionFromPathAsync(string packageOrFolderPath);
     Task SetExtensionEnabledAsync(string extensionId, bool enabled);
     Task RemoveExtensionAsync(string extensionId);
@@ -85,8 +92,6 @@ public interface IDevToolsService
 /// </summary>
 public interface ILocalProjectService
 {
-    Task<LocalProjectInfo?> PickAndOpenFolderAsync(Window hostWindow);
-    Task<LocalProjectInfo?> AuthorizeParentFolderAndOpenAsync(string htmlFilePath);
     Task<LocalProjectInfo> MountAndOpenFolderAsync(string folderPath, string entryRelativePath = "index.html");
 }
 

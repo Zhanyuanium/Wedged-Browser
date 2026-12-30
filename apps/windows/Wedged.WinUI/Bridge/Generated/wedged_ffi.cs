@@ -839,6 +839,17 @@ static class _UniFFILib {
     [DllImport("wedged_ffi", CallingConvention = CallingConvention.Cdecl)]
     public static extern
 #endif
+     sbyte uniffi_wedged_ffi_fn_method_wedgedengine_close_with_timeout_ms(ulong @ptr,ulong @timeoutMs,ref UniffiRustCallStatus _uniffi_out_err
+    );
+
+    #if NET8_0_OR_GREATER
+    [LibraryImport("wedged_ffi")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static partial
+#else
+    [DllImport("wedged_ffi", CallingConvention = CallingConvention.Cdecl)]
+    public static extern
+#endif
      RustBuffer uniffi_wedged_ffi_fn_method_wedgedengine_create_space(ulong @ptr,RustBuffer @name,RustBuffer @iconGlyph,RustBuffer @accentHex,ref UniffiRustCallStatus _uniffi_out_err
     );
 
@@ -861,7 +872,29 @@ static class _UniFFILib {
     [DllImport("wedged_ffi", CallingConvention = CallingConvention.Cdecl)]
     public static extern
 #endif
+     void uniffi_wedged_ffi_fn_method_wedgedengine_delete_tab_native_state(ulong @ptr,RustBuffer @tabId,RustBuffer @kind,ref UniffiRustCallStatus _uniffi_out_err
+    );
+
+    #if NET8_0_OR_GREATER
+    [LibraryImport("wedged_ffi")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static partial
+#else
+    [DllImport("wedged_ffi", CallingConvention = CallingConvention.Cdecl)]
+    public static extern
+#endif
      RustBuffer uniffi_wedged_ffi_fn_method_wedgedengine_evaluate_memory_policy_tick(ulong @ptr,long @nowUnixMs,ref UniffiRustCallStatus _uniffi_out_err
+    );
+
+    #if NET8_0_OR_GREATER
+    [LibraryImport("wedged_ffi")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static partial
+#else
+    [DllImport("wedged_ffi", CallingConvention = CallingConvention.Cdecl)]
+    public static extern
+#endif
+     RustBuffer uniffi_wedged_ffi_fn_method_wedgedengine_export_safari_content_blocker_batches(ulong @ptr,uint @maxRulesPerBatch,ref UniffiRustCallStatus _uniffi_out_err
     );
 
     #if NET8_0_OR_GREATER
@@ -927,6 +960,17 @@ static class _UniFFILib {
     [DllImport("wedged_ffi", CallingConvention = CallingConvention.Cdecl)]
     public static extern
 #endif
+     RustBuffer uniffi_wedged_ffi_fn_method_wedgedengine_get_tab_native_state(ulong @ptr,RustBuffer @tabId,RustBuffer @kind,ref UniffiRustCallStatus _uniffi_out_err
+    );
+
+    #if NET8_0_OR_GREATER
+    [LibraryImport("wedged_ffi")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static partial
+#else
+    [DllImport("wedged_ffi", CallingConvention = CallingConvention.Cdecl)]
+    public static extern
+#endif
      RustBuffer uniffi_wedged_ffi_fn_method_wedgedengine_get_view_model(ulong @ptr,ref UniffiRustCallStatus _uniffi_out_err
     );
 
@@ -938,7 +982,29 @@ static class _UniFFILib {
     [DllImport("wedged_ffi", CallingConvention = CallingConvention.Cdecl)]
     public static extern
 #endif
+     RustBuffer uniffi_wedged_ffi_fn_method_wedgedengine_import_custom_filter_list(ulong @ptr,RustBuffer @name,RustBuffer @rawRules,ref UniffiRustCallStatus _uniffi_out_err
+    );
+
+    #if NET8_0_OR_GREATER
+    [LibraryImport("wedged_ffi")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static partial
+#else
+    [DllImport("wedged_ffi", CallingConvention = CallingConvention.Cdecl)]
+    public static extern
+#endif
      RustBuffer uniffi_wedged_ffi_fn_method_wedgedengine_install_extension_package(ulong @ptr,RustBuffer @sourcePath,RustBuffer @extensionsRootDir,ref UniffiRustCallStatus _uniffi_out_err
+    );
+
+    #if NET8_0_OR_GREATER
+    [LibraryImport("wedged_ffi")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static partial
+#else
+    [DllImport("wedged_ffi", CallingConvention = CallingConvention.Cdecl)]
+    public static extern
+#endif
+     RustBuffer uniffi_wedged_ffi_fn_method_wedgedengine_install_extension_package_for_target(ulong @ptr,RustBuffer @sourcePath,RustBuffer @extensionsRootDir,RustBuffer @targetProfile,ref UniffiRustCallStatus _uniffi_out_err
     );
 
     #if NET8_0_OR_GREATER
@@ -982,7 +1048,29 @@ static class _UniFFILib {
     [DllImport("wedged_ffi", CallingConvention = CallingConvention.Cdecl)]
     public static extern
 #endif
+     RustBuffer uniffi_wedged_ffi_fn_method_wedgedengine_parse_pwa_manifest(ulong @ptr,RustBuffer @manifestJson,RustBuffer @pageUrl,ref UniffiRustCallStatus _uniffi_out_err
+    );
+
+    #if NET8_0_OR_GREATER
+    [LibraryImport("wedged_ffi")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static partial
+#else
+    [DllImport("wedged_ffi", CallingConvention = CallingConvention.Cdecl)]
+    public static extern
+#endif
      RustBuffer uniffi_wedged_ffi_fn_method_wedgedengine_prepare_pwa_install(ulong @ptr,RustBuffer @candidate,RustBuffer @iconsRootDir,ref UniffiRustCallStatus _uniffi_out_err
+    );
+
+    #if NET8_0_OR_GREATER
+    [LibraryImport("wedged_ffi")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static partial
+#else
+    [DllImport("wedged_ffi", CallingConvention = CallingConvention.Cdecl)]
+    public static extern
+#endif
+     RustBuffer uniffi_wedged_ffi_fn_method_wedgedengine_prepare_pwa_install_for_platform(ulong @ptr,RustBuffer @candidateJson,RustBuffer @iconsRootDir,RustBuffer @platform,ref UniffiRustCallStatus _uniffi_out_err
     );
 
     #if NET8_0_OR_GREATER
@@ -1026,6 +1114,17 @@ static class _UniFFILib {
     [DllImport("wedged_ffi", CallingConvention = CallingConvention.Cdecl)]
     public static extern
 #endif
+     RustBuffer uniffi_wedged_ffi_fn_method_wedgedengine_register_local_project_with_identity(ulong @ptr,RustBuffer @folderIdentity,RustBuffer @displayName,RustBuffer @entryRelativePath,RustBuffer @hostKind,ref UniffiRustCallStatus _uniffi_out_err
+    );
+
+    #if NET8_0_OR_GREATER
+    [LibraryImport("wedged_ffi")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static partial
+#else
+    [DllImport("wedged_ffi", CallingConvention = CallingConvention.Cdecl)]
+    public static extern
+#endif
      RustBuffer uniffi_wedged_ffi_fn_method_wedgedengine_remove_extension(ulong @ptr,RustBuffer @extensionId,ref UniffiRustCallStatus _uniffi_out_err
     );
 
@@ -1038,6 +1137,17 @@ static class _UniFFILib {
     public static extern
 #endif
      void uniffi_wedged_ffi_fn_method_wedgedengine_save_tab_history_snapshot(ulong @ptr,RustBuffer @tabId,RustBuffer @snapshot,ref UniffiRustCallStatus _uniffi_out_err
+    );
+
+    #if NET8_0_OR_GREATER
+    [LibraryImport("wedged_ffi")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static partial
+#else
+    [DllImport("wedged_ffi", CallingConvention = CallingConvention.Cdecl)]
+    public static extern
+#endif
+     void uniffi_wedged_ffi_fn_method_wedgedengine_save_tab_native_state(ulong @ptr,RustBuffer @tabId,RustBuffer @kind,RustBuffer @payload,ref UniffiRustCallStatus _uniffi_out_err
     );
 
     #if NET8_0_OR_GREATER
@@ -1774,6 +1884,17 @@ static class _UniFFILib {
     [DllImport("wedged_ffi", CallingConvention = CallingConvention.Cdecl)]
     public static extern
 #endif
+     ushort uniffi_wedged_ffi_checksum_method_wedgedengine_close_with_timeout_ms(
+    );
+
+    #if NET8_0_OR_GREATER
+    [LibraryImport("wedged_ffi")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static partial
+#else
+    [DllImport("wedged_ffi", CallingConvention = CallingConvention.Cdecl)]
+    public static extern
+#endif
      ushort uniffi_wedged_ffi_checksum_method_wedgedengine_create_space(
     );
 
@@ -1796,7 +1917,29 @@ static class _UniFFILib {
     [DllImport("wedged_ffi", CallingConvention = CallingConvention.Cdecl)]
     public static extern
 #endif
+     ushort uniffi_wedged_ffi_checksum_method_wedgedengine_delete_tab_native_state(
+    );
+
+    #if NET8_0_OR_GREATER
+    [LibraryImport("wedged_ffi")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static partial
+#else
+    [DllImport("wedged_ffi", CallingConvention = CallingConvention.Cdecl)]
+    public static extern
+#endif
      ushort uniffi_wedged_ffi_checksum_method_wedgedengine_evaluate_memory_policy_tick(
+    );
+
+    #if NET8_0_OR_GREATER
+    [LibraryImport("wedged_ffi")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static partial
+#else
+    [DllImport("wedged_ffi", CallingConvention = CallingConvention.Cdecl)]
+    public static extern
+#endif
+     ushort uniffi_wedged_ffi_checksum_method_wedgedengine_export_safari_content_blocker_batches(
     );
 
     #if NET8_0_OR_GREATER
@@ -1862,6 +2005,17 @@ static class _UniFFILib {
     [DllImport("wedged_ffi", CallingConvention = CallingConvention.Cdecl)]
     public static extern
 #endif
+     ushort uniffi_wedged_ffi_checksum_method_wedgedengine_get_tab_native_state(
+    );
+
+    #if NET8_0_OR_GREATER
+    [LibraryImport("wedged_ffi")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static partial
+#else
+    [DllImport("wedged_ffi", CallingConvention = CallingConvention.Cdecl)]
+    public static extern
+#endif
      ushort uniffi_wedged_ffi_checksum_method_wedgedengine_get_view_model(
     );
 
@@ -1873,7 +2027,29 @@ static class _UniFFILib {
     [DllImport("wedged_ffi", CallingConvention = CallingConvention.Cdecl)]
     public static extern
 #endif
+     ushort uniffi_wedged_ffi_checksum_method_wedgedengine_import_custom_filter_list(
+    );
+
+    #if NET8_0_OR_GREATER
+    [LibraryImport("wedged_ffi")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static partial
+#else
+    [DllImport("wedged_ffi", CallingConvention = CallingConvention.Cdecl)]
+    public static extern
+#endif
      ushort uniffi_wedged_ffi_checksum_method_wedgedengine_install_extension_package(
+    );
+
+    #if NET8_0_OR_GREATER
+    [LibraryImport("wedged_ffi")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static partial
+#else
+    [DllImport("wedged_ffi", CallingConvention = CallingConvention.Cdecl)]
+    public static extern
+#endif
+     ushort uniffi_wedged_ffi_checksum_method_wedgedengine_install_extension_package_for_target(
     );
 
     #if NET8_0_OR_GREATER
@@ -1917,7 +2093,29 @@ static class _UniFFILib {
     [DllImport("wedged_ffi", CallingConvention = CallingConvention.Cdecl)]
     public static extern
 #endif
+     ushort uniffi_wedged_ffi_checksum_method_wedgedengine_parse_pwa_manifest(
+    );
+
+    #if NET8_0_OR_GREATER
+    [LibraryImport("wedged_ffi")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static partial
+#else
+    [DllImport("wedged_ffi", CallingConvention = CallingConvention.Cdecl)]
+    public static extern
+#endif
      ushort uniffi_wedged_ffi_checksum_method_wedgedengine_prepare_pwa_install(
+    );
+
+    #if NET8_0_OR_GREATER
+    [LibraryImport("wedged_ffi")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static partial
+#else
+    [DllImport("wedged_ffi", CallingConvention = CallingConvention.Cdecl)]
+    public static extern
+#endif
+     ushort uniffi_wedged_ffi_checksum_method_wedgedengine_prepare_pwa_install_for_platform(
     );
 
     #if NET8_0_OR_GREATER
@@ -1961,6 +2159,17 @@ static class _UniFFILib {
     [DllImport("wedged_ffi", CallingConvention = CallingConvention.Cdecl)]
     public static extern
 #endif
+     ushort uniffi_wedged_ffi_checksum_method_wedgedengine_register_local_project_with_identity(
+    );
+
+    #if NET8_0_OR_GREATER
+    [LibraryImport("wedged_ffi")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static partial
+#else
+    [DllImport("wedged_ffi", CallingConvention = CallingConvention.Cdecl)]
+    public static extern
+#endif
      ushort uniffi_wedged_ffi_checksum_method_wedgedengine_remove_extension(
     );
 
@@ -1973,6 +2182,17 @@ static class _UniFFILib {
     public static extern
 #endif
      ushort uniffi_wedged_ffi_checksum_method_wedgedengine_save_tab_history_snapshot(
+    );
+
+    #if NET8_0_OR_GREATER
+    [LibraryImport("wedged_ffi")]
+    [UnmanagedCallConv(CallConvs = new[] { typeof(CallConvCdecl) })]
+    public static partial
+#else
+    [DllImport("wedged_ffi", CallingConvention = CallingConvention.Cdecl)]
+    public static extern
+#endif
+     ushort uniffi_wedged_ffi_checksum_method_wedgedengine_save_tab_native_state(
     );
 
     #if NET8_0_OR_GREATER
@@ -2128,6 +2348,12 @@ static class _UniFFILib {
             }
         }
         {
+            var checksum = _UniFFILib.uniffi_wedged_ffi_checksum_method_wedgedengine_close_with_timeout_ms();
+            if (checksum != 40127) {
+                throw new UniffiContractChecksumException($"Wedged.WinUI.Bridge.Native: uniffi bindings expected function `uniffi_wedged_ffi_checksum_method_wedgedengine_close_with_timeout_ms` checksum `40127`, library returned `{checksum}`");
+            }
+        }
+        {
             var checksum = _UniFFILib.uniffi_wedged_ffi_checksum_method_wedgedengine_create_space();
             if (checksum != 55494) {
                 throw new UniffiContractChecksumException($"Wedged.WinUI.Bridge.Native: uniffi bindings expected function `uniffi_wedged_ffi_checksum_method_wedgedengine_create_space` checksum `55494`, library returned `{checksum}`");
@@ -2140,9 +2366,21 @@ static class _UniFFILib {
             }
         }
         {
+            var checksum = _UniFFILib.uniffi_wedged_ffi_checksum_method_wedgedengine_delete_tab_native_state();
+            if (checksum != 29805) {
+                throw new UniffiContractChecksumException($"Wedged.WinUI.Bridge.Native: uniffi bindings expected function `uniffi_wedged_ffi_checksum_method_wedgedengine_delete_tab_native_state` checksum `29805`, library returned `{checksum}`");
+            }
+        }
+        {
             var checksum = _UniFFILib.uniffi_wedged_ffi_checksum_method_wedgedengine_evaluate_memory_policy_tick();
             if (checksum != 13405) {
                 throw new UniffiContractChecksumException($"Wedged.WinUI.Bridge.Native: uniffi bindings expected function `uniffi_wedged_ffi_checksum_method_wedgedengine_evaluate_memory_policy_tick` checksum `13405`, library returned `{checksum}`");
+            }
+        }
+        {
+            var checksum = _UniFFILib.uniffi_wedged_ffi_checksum_method_wedgedengine_export_safari_content_blocker_batches();
+            if (checksum != 10225) {
+                throw new UniffiContractChecksumException($"Wedged.WinUI.Bridge.Native: uniffi bindings expected function `uniffi_wedged_ffi_checksum_method_wedgedengine_export_safari_content_blocker_batches` checksum `10225`, library returned `{checksum}`");
             }
         }
         {
@@ -2176,15 +2414,33 @@ static class _UniFFILib {
             }
         }
         {
+            var checksum = _UniFFILib.uniffi_wedged_ffi_checksum_method_wedgedengine_get_tab_native_state();
+            if (checksum != 5665) {
+                throw new UniffiContractChecksumException($"Wedged.WinUI.Bridge.Native: uniffi bindings expected function `uniffi_wedged_ffi_checksum_method_wedgedengine_get_tab_native_state` checksum `5665`, library returned `{checksum}`");
+            }
+        }
+        {
             var checksum = _UniFFILib.uniffi_wedged_ffi_checksum_method_wedgedengine_get_view_model();
             if (checksum != 61676) {
                 throw new UniffiContractChecksumException($"Wedged.WinUI.Bridge.Native: uniffi bindings expected function `uniffi_wedged_ffi_checksum_method_wedgedengine_get_view_model` checksum `61676`, library returned `{checksum}`");
             }
         }
         {
+            var checksum = _UniFFILib.uniffi_wedged_ffi_checksum_method_wedgedengine_import_custom_filter_list();
+            if (checksum != 61217) {
+                throw new UniffiContractChecksumException($"Wedged.WinUI.Bridge.Native: uniffi bindings expected function `uniffi_wedged_ffi_checksum_method_wedgedengine_import_custom_filter_list` checksum `61217`, library returned `{checksum}`");
+            }
+        }
+        {
             var checksum = _UniFFILib.uniffi_wedged_ffi_checksum_method_wedgedengine_install_extension_package();
             if (checksum != 3656) {
                 throw new UniffiContractChecksumException($"Wedged.WinUI.Bridge.Native: uniffi bindings expected function `uniffi_wedged_ffi_checksum_method_wedgedengine_install_extension_package` checksum `3656`, library returned `{checksum}`");
+            }
+        }
+        {
+            var checksum = _UniFFILib.uniffi_wedged_ffi_checksum_method_wedgedengine_install_extension_package_for_target();
+            if (checksum != 4249) {
+                throw new UniffiContractChecksumException($"Wedged.WinUI.Bridge.Native: uniffi bindings expected function `uniffi_wedged_ffi_checksum_method_wedgedengine_install_extension_package_for_target` checksum `4249`, library returned `{checksum}`");
             }
         }
         {
@@ -2206,9 +2462,21 @@ static class _UniFFILib {
             }
         }
         {
+            var checksum = _UniFFILib.uniffi_wedged_ffi_checksum_method_wedgedengine_parse_pwa_manifest();
+            if (checksum != 48346) {
+                throw new UniffiContractChecksumException($"Wedged.WinUI.Bridge.Native: uniffi bindings expected function `uniffi_wedged_ffi_checksum_method_wedgedengine_parse_pwa_manifest` checksum `48346`, library returned `{checksum}`");
+            }
+        }
+        {
             var checksum = _UniFFILib.uniffi_wedged_ffi_checksum_method_wedgedengine_prepare_pwa_install();
             if (checksum != 61785) {
                 throw new UniffiContractChecksumException($"Wedged.WinUI.Bridge.Native: uniffi bindings expected function `uniffi_wedged_ffi_checksum_method_wedgedengine_prepare_pwa_install` checksum `61785`, library returned `{checksum}`");
+            }
+        }
+        {
+            var checksum = _UniFFILib.uniffi_wedged_ffi_checksum_method_wedgedengine_prepare_pwa_install_for_platform();
+            if (checksum != 26424) {
+                throw new UniffiContractChecksumException($"Wedged.WinUI.Bridge.Native: uniffi bindings expected function `uniffi_wedged_ffi_checksum_method_wedgedengine_prepare_pwa_install_for_platform` checksum `26424`, library returned `{checksum}`");
             }
         }
         {
@@ -2230,6 +2498,12 @@ static class _UniFFILib {
             }
         }
         {
+            var checksum = _UniFFILib.uniffi_wedged_ffi_checksum_method_wedgedengine_register_local_project_with_identity();
+            if (checksum != 26780) {
+                throw new UniffiContractChecksumException($"Wedged.WinUI.Bridge.Native: uniffi bindings expected function `uniffi_wedged_ffi_checksum_method_wedgedengine_register_local_project_with_identity` checksum `26780`, library returned `{checksum}`");
+            }
+        }
+        {
             var checksum = _UniFFILib.uniffi_wedged_ffi_checksum_method_wedgedengine_remove_extension();
             if (checksum != 25251) {
                 throw new UniffiContractChecksumException($"Wedged.WinUI.Bridge.Native: uniffi bindings expected function `uniffi_wedged_ffi_checksum_method_wedgedengine_remove_extension` checksum `25251`, library returned `{checksum}`");
@@ -2239,6 +2513,12 @@ static class _UniFFILib {
             var checksum = _UniFFILib.uniffi_wedged_ffi_checksum_method_wedgedengine_save_tab_history_snapshot();
             if (checksum != 5328) {
                 throw new UniffiContractChecksumException($"Wedged.WinUI.Bridge.Native: uniffi bindings expected function `uniffi_wedged_ffi_checksum_method_wedgedengine_save_tab_history_snapshot` checksum `5328`, library returned `{checksum}`");
+            }
+        }
+        {
+            var checksum = _UniFFILib.uniffi_wedged_ffi_checksum_method_wedgedengine_save_tab_native_state();
+            if (checksum != 12855) {
+                throw new UniffiContractChecksumException($"Wedged.WinUI.Bridge.Native: uniffi bindings expected function `uniffi_wedged_ffi_checksum_method_wedgedengine_save_tab_native_state` checksum `12855`, library returned `{checksum}`");
             }
         }
         {
@@ -2308,6 +2588,30 @@ static class _UniFFILib {
 
 #pragma warning disable 8625
 
+class FfiConverterUInt32: FfiConverter<uint, uint> {
+    public static FfiConverterUInt32 INSTANCE = new FfiConverterUInt32();
+
+    public override uint Lift(uint value) {
+        return value;
+    }
+
+    public override uint Read(BigEndianStream stream) {
+        return stream.ReadUInt();
+    }
+
+    public override uint Lower(uint value) {
+        return value;
+    }
+
+    public override int AllocationSize(uint value) {
+        return 4;
+    }
+
+    public override void Write(uint value, BigEndianStream stream) {
+        stream.WriteUInt(value);
+    }
+}
+
 class FfiConverterInt32: FfiConverter<int, int> {
     public static FfiConverterInt32 INSTANCE = new FfiConverterInt32();
 
@@ -2329,6 +2633,30 @@ class FfiConverterInt32: FfiConverter<int, int> {
 
     public override void Write(int value, BigEndianStream stream) {
         stream.WriteInt(value);
+    }
+}
+
+class FfiConverterUInt64: FfiConverter<ulong, ulong> {
+    public static FfiConverterUInt64 INSTANCE = new FfiConverterUInt64();
+
+    public override ulong Lift(ulong value) {
+        return value;
+    }
+
+    public override ulong Read(BigEndianStream stream) {
+        return stream.ReadULong();
+    }
+
+    public override ulong Lower(ulong value) {
+        return value;
+    }
+
+    public override int AllocationSize(ulong value) {
+        return 8;
+    }
+
+    public override void Write(ulong value, BigEndianStream stream) {
+        stream.WriteULong(value);
     }
 }
 
@@ -2458,12 +2786,21 @@ internal interface IWedgedEngine {
     byte[] CheckAdblockUrl(string @requestUrl, string @sourceUrl, string @resourceType);
     /// <exception cref="WedgedFfiException"></exception>
     byte[] CloseTab(string @tabId);
+    /// <summary>
+    /// Stops accepting calls immediately. False means an in-flight operation
+    /// may still own the database. A later close may wait again.
+    /// </summary>
+    bool CloseWithTimeoutMs(ulong @timeoutMs);
     /// <exception cref="WedgedFfiException"></exception>
     byte[] CreateSpace(string @name, string @iconGlyph, string @accentHex);
     /// <exception cref="WedgedFfiException"></exception>
     byte[] DeleteSpace(string @spaceId);
     /// <exception cref="WedgedFfiException"></exception>
+    void DeleteTabNativeState(string @tabId, string @kind);
+    /// <exception cref="WedgedFfiException"></exception>
     byte[] EvaluateMemoryPolicyTick(long @nowUnixMs);
+    /// <exception cref="WedgedFfiException"></exception>
+    byte[] ExportSafariContentBlockerBatches(uint @maxRulesPerBatch);
     /// <exception cref="WedgedFfiException"></exception>
     byte[] GetCosmeticFilters(string @pageUrl);
     /// <exception cref="WedgedFfiException"></exception>
@@ -2475,9 +2812,15 @@ internal interface IWedgedEngine {
     /// <exception cref="WedgedFfiException"></exception>
     byte[] GetTabHistorySnapshot(string @tabId);
     /// <exception cref="WedgedFfiException"></exception>
+    byte[]? GetTabNativeState(string @tabId, string @kind);
+    /// <exception cref="WedgedFfiException"></exception>
     byte[] GetViewModel();
     /// <exception cref="WedgedFfiException"></exception>
+    byte[] ImportCustomFilterList(string @name, string @rawRules);
+    /// <exception cref="WedgedFfiException"></exception>
     byte[] InstallExtensionPackage(string @sourcePath, string @extensionsRootDir);
+    /// <exception cref="WedgedFfiException"></exception>
+    byte[] InstallExtensionPackageForTarget(string @sourcePath, string @extensionsRootDir, string @targetProfile);
     /// <exception cref="WedgedFfiException"></exception>
     byte[] ListPwaApps();
     /// <exception cref="WedgedFfiException"></exception>
@@ -2485,7 +2828,11 @@ internal interface IWedgedEngine {
     /// <exception cref="WedgedFfiException"></exception>
     byte[] OpenTab(string @url, string? @spaceId, string? @parentTabId, bool @activate, bool @pinned);
     /// <exception cref="WedgedFfiException"></exception>
+    byte[] ParsePwaManifest(string @manifestJson, string @pageUrl);
+    /// <exception cref="WedgedFfiException"></exception>
     byte[] PreparePwaInstall(byte[] @candidate, string @iconsRootDir);
+    /// <exception cref="WedgedFfiException"></exception>
+    byte[] PreparePwaInstallForPlatform(byte[] @candidateJson, string @iconsRootDir, string @platform);
     /// <exception cref="WedgedFfiException"></exception>
     byte[] QueryOmniBar(string @query, int @limit);
     /// <exception cref="WedgedFfiException"></exception>
@@ -2493,9 +2840,13 @@ internal interface IWedgedEngine {
     /// <exception cref="WedgedFfiException"></exception>
     byte[] RegisterLocalProject(string @folderPath, string @entryRelativePath);
     /// <exception cref="WedgedFfiException"></exception>
+    byte[] RegisterLocalProjectWithIdentity(string @folderIdentity, string @displayName, string @entryRelativePath, string @hostKind);
+    /// <exception cref="WedgedFfiException"></exception>
     byte[] RemoveExtension(string @extensionId);
     /// <exception cref="WedgedFfiException"></exception>
     void SaveTabHistorySnapshot(string @tabId, byte[] @snapshot);
+    /// <exception cref="WedgedFfiException"></exception>
+    void SaveTabNativeState(string @tabId, string @kind, byte[] @payload);
     /// <exception cref="WedgedFfiException"></exception>
     byte[] SetAdblockEnabled(bool @enabled);
     /// <exception cref="WedgedFfiException"></exception>
@@ -2627,6 +2978,17 @@ internal class WedgedEngine : IWedgedEngine, IDisposable {
 )));
     }
 
+    /// <summary>
+    /// Stops accepting calls immediately. False means an in-flight operation
+    /// may still own the database. A later close may wait again.
+    /// </summary>
+    public bool CloseWithTimeoutMs(ulong @timeoutMs) {
+        return CallWithPointer(thisPtr => FfiConverterBoolean.INSTANCE.Lift(
+    _UniffiHelpers.RustCall( (ref UniffiRustCallStatus _status) =>
+    _UniFFILib.uniffi_wedged_ffi_fn_method_wedgedengine_close_with_timeout_ms(thisPtr, FfiConverterUInt64.INSTANCE.Lower(@timeoutMs), ref _status)
+)));
+    }
+
     /// <exception cref="WedgedFfiException"></exception>
     public byte[] CreateSpace(string @name, string @iconGlyph, string @accentHex) {
         return CallWithPointer(thisPtr => FfiConverterByteArray.INSTANCE.Lift(
@@ -2644,10 +3006,26 @@ internal class WedgedEngine : IWedgedEngine, IDisposable {
     }
 
     /// <exception cref="WedgedFfiException"></exception>
+    public void DeleteTabNativeState(string @tabId, string @kind) {
+        CallWithPointer(thisPtr =>
+    _UniffiHelpers.RustCallWithError(FfiConverterTypeWedgedFfiError.INSTANCE, (ref UniffiRustCallStatus _status) =>
+    _UniFFILib.uniffi_wedged_ffi_fn_method_wedgedengine_delete_tab_native_state(thisPtr, FfiConverterString.INSTANCE.Lower(@tabId), FfiConverterString.INSTANCE.Lower(@kind), ref _status)
+));
+    }
+
+    /// <exception cref="WedgedFfiException"></exception>
     public byte[] EvaluateMemoryPolicyTick(long @nowUnixMs) {
         return CallWithPointer(thisPtr => FfiConverterByteArray.INSTANCE.Lift(
     _UniffiHelpers.RustCallWithError(FfiConverterTypeWedgedFfiError.INSTANCE, (ref UniffiRustCallStatus _status) =>
     _UniFFILib.uniffi_wedged_ffi_fn_method_wedgedengine_evaluate_memory_policy_tick(thisPtr, FfiConverterInt64.INSTANCE.Lower(@nowUnixMs), ref _status)
+)));
+    }
+
+    /// <exception cref="WedgedFfiException"></exception>
+    public byte[] ExportSafariContentBlockerBatches(uint @maxRulesPerBatch) {
+        return CallWithPointer(thisPtr => FfiConverterByteArray.INSTANCE.Lift(
+    _UniffiHelpers.RustCallWithError(FfiConverterTypeWedgedFfiError.INSTANCE, (ref UniffiRustCallStatus _status) =>
+    _UniFFILib.uniffi_wedged_ffi_fn_method_wedgedengine_export_safari_content_blocker_batches(thisPtr, FfiConverterUInt32.INSTANCE.Lower(@maxRulesPerBatch), ref _status)
 )));
     }
 
@@ -2692,6 +3070,14 @@ internal class WedgedEngine : IWedgedEngine, IDisposable {
     }
 
     /// <exception cref="WedgedFfiException"></exception>
+    public byte[]? GetTabNativeState(string @tabId, string @kind) {
+        return CallWithPointer(thisPtr => FfiConverterOptionalByteArray.INSTANCE.Lift(
+    _UniffiHelpers.RustCallWithError(FfiConverterTypeWedgedFfiError.INSTANCE, (ref UniffiRustCallStatus _status) =>
+    _UniFFILib.uniffi_wedged_ffi_fn_method_wedgedengine_get_tab_native_state(thisPtr, FfiConverterString.INSTANCE.Lower(@tabId), FfiConverterString.INSTANCE.Lower(@kind), ref _status)
+)));
+    }
+
+    /// <exception cref="WedgedFfiException"></exception>
     public byte[] GetViewModel() {
         return CallWithPointer(thisPtr => FfiConverterByteArray.INSTANCE.Lift(
     _UniffiHelpers.RustCallWithError(FfiConverterTypeWedgedFfiError.INSTANCE, (ref UniffiRustCallStatus _status) =>
@@ -2700,10 +3086,26 @@ internal class WedgedEngine : IWedgedEngine, IDisposable {
     }
 
     /// <exception cref="WedgedFfiException"></exception>
+    public byte[] ImportCustomFilterList(string @name, string @rawRules) {
+        return CallWithPointer(thisPtr => FfiConverterByteArray.INSTANCE.Lift(
+    _UniffiHelpers.RustCallWithError(FfiConverterTypeWedgedFfiError.INSTANCE, (ref UniffiRustCallStatus _status) =>
+    _UniFFILib.uniffi_wedged_ffi_fn_method_wedgedengine_import_custom_filter_list(thisPtr, FfiConverterString.INSTANCE.Lower(@name), FfiConverterString.INSTANCE.Lower(@rawRules), ref _status)
+)));
+    }
+
+    /// <exception cref="WedgedFfiException"></exception>
     public byte[] InstallExtensionPackage(string @sourcePath, string @extensionsRootDir) {
         return CallWithPointer(thisPtr => FfiConverterByteArray.INSTANCE.Lift(
     _UniffiHelpers.RustCallWithError(FfiConverterTypeWedgedFfiError.INSTANCE, (ref UniffiRustCallStatus _status) =>
     _UniFFILib.uniffi_wedged_ffi_fn_method_wedgedengine_install_extension_package(thisPtr, FfiConverterString.INSTANCE.Lower(@sourcePath), FfiConverterString.INSTANCE.Lower(@extensionsRootDir), ref _status)
+)));
+    }
+
+    /// <exception cref="WedgedFfiException"></exception>
+    public byte[] InstallExtensionPackageForTarget(string @sourcePath, string @extensionsRootDir, string @targetProfile) {
+        return CallWithPointer(thisPtr => FfiConverterByteArray.INSTANCE.Lift(
+    _UniffiHelpers.RustCallWithError(FfiConverterTypeWedgedFfiError.INSTANCE, (ref UniffiRustCallStatus _status) =>
+    _UniFFILib.uniffi_wedged_ffi_fn_method_wedgedengine_install_extension_package_for_target(thisPtr, FfiConverterString.INSTANCE.Lower(@sourcePath), FfiConverterString.INSTANCE.Lower(@extensionsRootDir), FfiConverterString.INSTANCE.Lower(@targetProfile), ref _status)
 )));
     }
 
@@ -2732,10 +3134,26 @@ internal class WedgedEngine : IWedgedEngine, IDisposable {
     }
 
     /// <exception cref="WedgedFfiException"></exception>
+    public byte[] ParsePwaManifest(string @manifestJson, string @pageUrl) {
+        return CallWithPointer(thisPtr => FfiConverterByteArray.INSTANCE.Lift(
+    _UniffiHelpers.RustCallWithError(FfiConverterTypeWedgedFfiError.INSTANCE, (ref UniffiRustCallStatus _status) =>
+    _UniFFILib.uniffi_wedged_ffi_fn_method_wedgedengine_parse_pwa_manifest(thisPtr, FfiConverterString.INSTANCE.Lower(@manifestJson), FfiConverterString.INSTANCE.Lower(@pageUrl), ref _status)
+)));
+    }
+
+    /// <exception cref="WedgedFfiException"></exception>
     public byte[] PreparePwaInstall(byte[] @candidate, string @iconsRootDir) {
         return CallWithPointer(thisPtr => FfiConverterByteArray.INSTANCE.Lift(
     _UniffiHelpers.RustCallWithError(FfiConverterTypeWedgedFfiError.INSTANCE, (ref UniffiRustCallStatus _status) =>
     _UniFFILib.uniffi_wedged_ffi_fn_method_wedgedengine_prepare_pwa_install(thisPtr, FfiConverterByteArray.INSTANCE.Lower(@candidate), FfiConverterString.INSTANCE.Lower(@iconsRootDir), ref _status)
+)));
+    }
+
+    /// <exception cref="WedgedFfiException"></exception>
+    public byte[] PreparePwaInstallForPlatform(byte[] @candidateJson, string @iconsRootDir, string @platform) {
+        return CallWithPointer(thisPtr => FfiConverterByteArray.INSTANCE.Lift(
+    _UniffiHelpers.RustCallWithError(FfiConverterTypeWedgedFfiError.INSTANCE, (ref UniffiRustCallStatus _status) =>
+    _UniFFILib.uniffi_wedged_ffi_fn_method_wedgedengine_prepare_pwa_install_for_platform(thisPtr, FfiConverterByteArray.INSTANCE.Lower(@candidateJson), FfiConverterString.INSTANCE.Lower(@iconsRootDir), FfiConverterString.INSTANCE.Lower(@platform), ref _status)
 )));
     }
 
@@ -2764,6 +3182,14 @@ internal class WedgedEngine : IWedgedEngine, IDisposable {
     }
 
     /// <exception cref="WedgedFfiException"></exception>
+    public byte[] RegisterLocalProjectWithIdentity(string @folderIdentity, string @displayName, string @entryRelativePath, string @hostKind) {
+        return CallWithPointer(thisPtr => FfiConverterByteArray.INSTANCE.Lift(
+    _UniffiHelpers.RustCallWithError(FfiConverterTypeWedgedFfiError.INSTANCE, (ref UniffiRustCallStatus _status) =>
+    _UniFFILib.uniffi_wedged_ffi_fn_method_wedgedengine_register_local_project_with_identity(thisPtr, FfiConverterString.INSTANCE.Lower(@folderIdentity), FfiConverterString.INSTANCE.Lower(@displayName), FfiConverterString.INSTANCE.Lower(@entryRelativePath), FfiConverterString.INSTANCE.Lower(@hostKind), ref _status)
+)));
+    }
+
+    /// <exception cref="WedgedFfiException"></exception>
     public byte[] RemoveExtension(string @extensionId) {
         return CallWithPointer(thisPtr => FfiConverterByteArray.INSTANCE.Lift(
     _UniffiHelpers.RustCallWithError(FfiConverterTypeWedgedFfiError.INSTANCE, (ref UniffiRustCallStatus _status) =>
@@ -2776,6 +3202,14 @@ internal class WedgedEngine : IWedgedEngine, IDisposable {
         CallWithPointer(thisPtr =>
     _UniffiHelpers.RustCallWithError(FfiConverterTypeWedgedFfiError.INSTANCE, (ref UniffiRustCallStatus _status) =>
     _UniFFILib.uniffi_wedged_ffi_fn_method_wedgedengine_save_tab_history_snapshot(thisPtr, FfiConverterString.INSTANCE.Lower(@tabId), FfiConverterByteArray.INSTANCE.Lower(@snapshot), ref _status)
+));
+    }
+
+    /// <exception cref="WedgedFfiException"></exception>
+    public void SaveTabNativeState(string @tabId, string @kind, byte[] @payload) {
+        CallWithPointer(thisPtr =>
+    _UniffiHelpers.RustCallWithError(FfiConverterTypeWedgedFfiError.INSTANCE, (ref UniffiRustCallStatus _status) =>
+    _UniFFILib.uniffi_wedged_ffi_fn_method_wedgedengine_save_tab_native_state(thisPtr, FfiConverterString.INSTANCE.Lower(@tabId), FfiConverterString.INSTANCE.Lower(@kind), FfiConverterByteArray.INSTANCE.Lower(@payload), ref _status)
 ));
     }
 
@@ -3006,6 +3440,34 @@ class FfiConverterOptionalString: FfiConverterRustBuffer<string?> {
         } else {
             stream.WriteByte(1);
             FfiConverterString.INSTANCE.Write((string)value, stream);
+        }
+    }
+}
+
+class FfiConverterOptionalByteArray: FfiConverterRustBuffer<byte[]?> {
+    public static FfiConverterOptionalByteArray INSTANCE = new FfiConverterOptionalByteArray();
+
+    public override byte[]? Read(BigEndianStream stream) {
+        if (stream.ReadByte() == 0) {
+            return null;
+        }
+        return FfiConverterByteArray.INSTANCE.Read(stream);
+    }
+
+    public override int AllocationSize(byte[]? value) {
+        if (value == null) {
+            return 1;
+        } else {
+            return 1 + FfiConverterByteArray.INSTANCE.AllocationSize((byte[])value);
+        }
+    }
+
+    public override void Write(byte[]? value, BigEndianStream stream) {
+        if (value == null) {
+            stream.WriteByte(0);
+        } else {
+            stream.WriteByte(1);
+            FfiConverterByteArray.INSTANCE.Write((byte[])value, stream);
         }
     }
 }

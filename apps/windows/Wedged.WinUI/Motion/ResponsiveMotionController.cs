@@ -1,70 +1,168 @@
-using System.Diagnostics;
 using System.Numerics;
 using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Wedged.WinUI.Contracts;
 using Wedged.WinUI.Controls;
 using Windows.Foundation;
 
 namespace Wedged.WinUI.Motion;
 
+/// <summary>
+/// Unified 120Hz One-Panel spring choreography &amp; gesture engine for 07 — Interaction &amp; Visual Design Standard.
+/// Drives a single panel across wide and narrow widths, continuous horizontal/vertical toolbar transformation
+/// (350/325 hysteresis, zero cross-fade), in-slot squashing tab swipe, synchronized Space switcher &amp; list paging,
+/// in-place address bar editing, and webpage scroll minimization.
+/// </summary>
 public sealed class ResponsiveMotionController : IDisposable
 {
-    private const float CapsuleRestCornerRadiusDip = 26f;
-    private const float ActiveTabRowCornerRadiusDip = 10f;
+    private const float DefaultSidebarWidthDip = 276f;
+    private const float MinSidebarWidthDip = 200f;
+    private const float MaxSidebarWidthDip = 460f;
+    private const float CollapseThresholdDip = 130f;
     private const float ScrollShrinkFullDistanceDip = 96f;
     private const float ScrollExpandFullDistanceDip = 72f;
 
-    private FrameworkElement? _stageRootElement;
-    private FrameworkElement? _capsuleElement;
-    private Visual? _capsuleVisual;
-    private HardwareRoundedClipHandle? _capsuleClip;
-    private UIElement? _capsuleChromeContent;
-    private UIElement? _capsuleMorphTabContent;
-    private UnifiedAddressBar? _bar;
+    private readonly PointerEventHandler _addressWheelHandler;
+    private readonly PointerEventHandler _listWheelHandler;
+    private FrameworkElement? _stageRoot;
+    private Border? _panelBorder;
+    private Visual? _panelVisual;
+    private FrameworkElement? _verticalColumnTint;
+    private Visual? _verticalColumnVisual;
+    private FrameworkElement? _panelGrabHandle;
+    private FrameworkElement? _pageDimScrim;
+    private Visual? _pageDimVisual;
+    private FrameworkElement? _sidebarEdgeGrip;
+
+    private Button? _backButton;
+    private Visual? _backVisual;
+    private Button? _forwardButton;
+    private Visual? _forwardVisual;
+    private Button? _moreButton;
+    private Visual? _moreVisual;
+    private SpaceSwitcherStrip? _horizontalStrip;
+    private Visual? _horizontalStripVisual;
+    private SpaceSwitcherStrip? _verticalStrip;
+    private Visual? _verticalStripVisual;
+
+    private WorkspaceTabTreeView? _workspaceView;
+    private UnifiedAddressBar? _addressBar;
     private ParallaxViewportStage? _parallaxStage;
+    private Action<OnePanelGeometryFrame>? _frameApplied;
+    private Action<double, double, double, double>? _settledClearanceCallback;
 
-    private FrameworkElement? _drawerElement;
-    private Visual? _drawerVisual;
-    private UIElement? _drawerHandleElement;
-    private UIElement? _scrimElement;
-    private Visual? _scrimVisual;
-    private Func<Rect?>? _activeTabTargetRectProvider;
-    private Action<double>? _activeTabRowOpacitySetter;
+    // 120Hz continuous state variables & springs
+    private bool _isWide = true;
+    private bool _widePanelCollapsed;
+    private bool _sidebarCollapsible = true;
+    private bool _canGoBack;
+    private bool _stageMeasured;
+    private bool _liftedPanelOpen;
+    private float _panelPoseVal;
+    private Spring _panelPoseSpring;
+    private float _islandReveal;
+    private bool _verticalToolbarTarget;
+    private bool _canGoForwardTarget;
+    private bool _editingTarget;
 
-    private readonly List<SpacePagingChannel> _spaceChannels = new();
-    private TouchpadInput? _pad;
-    private long _lastNotch;
-    private DragInput? _drag;
-    private DragAxis _axis;
-    private float _origin;
-    private int _flightDestination;
-    private float _trackWidth;
-    private float _scrubProgress;
-    private float _drawerProgress;
-    private float _drawerTravelDistanceDip = 420f;
-    private Rect _cachedTargetActiveTabRect;
-    private bool _hasCachedTargetRect;
-    private Spring _flight;
-    private bool _isRenderingHooked;
+    private AddressBarStyle _style = AddressBarStyle.Independent;
+    private AddressBarPosition _position = AddressBarPosition.Bottom;
+    private ChromeInputMode _inputMode = ChromeInputMode.Pointer;
+
+    private float _panelOpenVal = 1f;
+    private Spring _panelOpenSpring;
+
+    private float _sidebarWidthVal = DefaultSidebarWidthDip;
+    private Spring _sidebarWidthSpring;
+
+    private float _verticalToolbarVal;
+    private Spring _verticalToolbarSpring;
+
+    private float _forwardVal;
+    private Spring _forwardSpring;
+
+    private float _editingVal;
+    private Spring _editingSpring;
+
+    private float _minimizedVal;
+    private float _minimizedTarget;
+    private Spring _minimizedSpring;
+    private int _scrollDirection;
+    private double _reverseScrollAccum;
+
+    private float _rowHandoverDyVal;
+    private Spring _rowHandoverDySpring;
+
+    private float _tabProgressVal;
+    private int _tabFlightTargetIndex = -1;
+    private Spring _tabSpring;
+    private bool _tabScrubActive;
+
+    private float _spaceProgressVal;
+    private int _spaceFlightTargetIndex = -1;
+    private Spring _spaceSpring;
+    private bool _spaceScrubActive;
+
+    private float _keyboardHeightDip;
+    private (double, double, double, double)? _lastSettledClearance;
+
+    // Input channels
+    private DragInput? _addressDrag;
+    private TouchpadInput? _addressPad;
+    private DragInput? _handleDrag;
+    private DragInput? _listDrag;
+    private TouchpadInput? _listPad;
+    private DragInput? _edgeGripDrag;
+
+    private enum ActiveGestureKind
+    {
+        None,
+        AddressTabSwipe,
+        AddressSpaceSwipe,
+        AddressListScroll,
+        PanelVerticalPull,
+        ListSpaceSwipe,
+        StripSpaceScrub,
+        SidebarEdgeResize,
+    }
+
+    private ActiveGestureKind _gesture = ActiveGestureKind.None;
+    private float _gestureStartValue;
+    private int _gestureBaseIndex;
+    private WheelAccumulator _addressWheel;
+    private WheelAccumulator _listWheel;
+    private int _tabFlightVersion;
+    private bool _edgeGripMoved;
+
+    private bool _renderingHooked;
     private bool _disposed;
 
-    private float _scrollShrinkProgress;
-    private float _scrollTranslateY;
-    private float _scrollScale = 1f;
-    private int _scrollDirection;
-    private double _reverseTravel;
-    private float _scrollTarget;
-    private Spring _scrollFollower;
+    public ResponsiveMotionController()
+    {
+        _addressWheelHandler = OnAddressWheel;
+        _listWheelHandler = OnListWheel;
+    }
 
-    public event Action? TabScrubStarted;
-    public event Func<int, bool>? TabScrubSettled;
-    public event Action<int>? SpaceSwipeCommitted;
-    public bool IsDrawerOpen { get; private set; }
-    public float DrawerProgress => _drawerProgress;
-    public float ScrollShrinkProgress => _scrollShrinkProgress;
+    public event Action<int>? TabScrubPreparingNeighbor;
+    public event Func<int, bool>? TabSwipeCommittedToIndex;
+    public event Action? NewTabSwipeCommitted;
+    public event Action<int>? SpaceIndexCommitted;
+    public event Action? MotionSettled;
+
+    public bool IsWideMode => _isWide;
+    public bool CanTogglePanel => !_isWide || _sidebarCollapsible;
+    public bool IsSidebarDockedOpen => _isWide && !_widePanelCollapsed && !_liftedPanelOpen;
+    public bool IsLiftedPose => _panelPoseVal > 0.5f && !IsSidebarDockedOpen;
+    public bool IsLiftedPanelOpen => _liftedPanelOpen;
+    public bool IsPanelOpen => IsSidebarDockedOpen || _liftedPanelOpen;
+    public bool IsVerticalToolbar => LastFrame.VerticalStripOpacity > 0.5f;
+    public float PanelOpenProgress => _panelOpenVal;
+    public float SidebarWidthDip => _sidebarWidthVal;
+    public OnePanelGeometryFrame LastFrame { get; set; }
 
     /// <summary>
     /// Applies a DWM hardware-accelerated rounded rectangle clip bound directly to the visual's live Size.
@@ -87,663 +185,1286 @@ public sealed class ResponsiveMotionController : IDisposable
         return new HardwareRoundedClipHandle(geometry, clip, visual);
     }
 
-    public void AttachNarrowCapsuleAndDrawer(
-        FrameworkElement stageRootElement,
-        UnifiedAddressBar bar,
+    public void AttachShell(
+        FrameworkElement stageRoot,
+        Border panelBorder,
+        FrameworkElement verticalColumnTint,
+        FrameworkElement panelGrabHandle,
+        FrameworkElement pageDimScrim,
+        FrameworkElement sidebarEdgeGrip,
+        Button backButton,
+        Button forwardButton,
+        Button moreButton,
+        SpaceSwitcherStrip horizontalStrip,
+        SpaceSwitcherStrip verticalStrip,
+        WorkspaceTabTreeView workspaceView,
+        UnifiedAddressBar addressBar,
         ParallaxViewportStage parallaxStage,
-        FrameworkElement drawerElement,
-        UIElement drawerHandleElement,
-        UIElement scrimElement,
-        Func<Rect?> activeTabTargetRectProvider,
-        Action<double> activeTabRowOpacitySetter)
+        Action<OnePanelGeometryFrame> frameApplied,
+        Action<double, double, double, double> settledClearanceCallback)
     {
-        _stageRootElement = stageRootElement;
-        _bar = bar;
-        var capsuleElement = bar.Surface;
-        _capsuleElement = capsuleElement;
-        _capsuleClip = bar.ClipHandle;
-        _capsuleChromeContent = bar.Chrome;
-        _capsuleMorphTabContent = bar.Hero;
+        _stageRoot = stageRoot;
+        _panelBorder = panelBorder;
+        _verticalColumnTint = verticalColumnTint;
+        _panelGrabHandle = panelGrabHandle;
+        _pageDimScrim = pageDimScrim;
+        _sidebarEdgeGrip = sidebarEdgeGrip;
+        _backButton = backButton;
+        _forwardButton = forwardButton;
+        _moreButton = moreButton;
+        _horizontalStrip = horizontalStrip;
+        _verticalStrip = verticalStrip;
+        _workspaceView = workspaceView;
+        _addressBar = addressBar;
         _parallaxStage = parallaxStage;
-        _drawerElement = drawerElement;
-        _drawerHandleElement = drawerHandleElement;
-        _scrimElement = scrimElement;
-        _activeTabTargetRectProvider = activeTabTargetRectProvider;
-        _activeTabRowOpacitySetter = activeTabRowOpacitySetter;
+        _frameApplied = frameApplied;
+        _settledClearanceCallback = settledClearanceCallback;
 
-        ElementCompositionPreview.SetIsTranslationEnabled(capsuleElement, true);
-        ElementCompositionPreview.SetIsTranslationEnabled(drawerElement, true);
+        foreach (UIElement el in new UIElement[]
+        {
+            panelBorder, verticalColumnTint, pageDimScrim,
+            backButton, forwardButton, moreButton,
+            horizontalStrip, verticalStrip
+        })
+        {
+            ElementCompositionPreview.SetIsTranslationEnabled(el, true);
+        }
 
-        _capsuleVisual = ElementCompositionPreview.GetElementVisual(capsuleElement);
-        _drawerVisual = ElementCompositionPreview.GetElementVisual(drawerElement);
-        _scrimVisual = ElementCompositionPreview.GetElementVisual(scrimElement);
+        _panelVisual = ElementCompositionPreview.GetElementVisual(panelBorder);
+        _verticalColumnVisual = ElementCompositionPreview.GetElementVisual(verticalColumnTint);
+        _pageDimVisual = ElementCompositionPreview.GetElementVisual(pageDimScrim);
+        _backVisual = ElementCompositionPreview.GetElementVisual(backButton);
+        _forwardVisual = ElementCompositionPreview.GetElementVisual(forwardButton);
+        _moreVisual = ElementCompositionPreview.GetElementVisual(moreButton);
+        _horizontalStripVisual = ElementCompositionPreview.GetElementVisual(horizontalStrip);
+        _verticalStripVisual = ElementCompositionPreview.GetElementVisual(verticalStrip);
 
-        _drag = new DragInput(stageRootElement, [bar.InputRegion, drawerHandleElement],
-            (region, dx, dy) => !bar.CanManipulateCapsule || _pad?.Interacting == true ? DragAxis.None :
-                region == drawerHandleElement || _axis == DragAxis.Vertical || dy > dx
-                    ? DragAxis.Vertical : DragAxis.Horizontal,
-            Begin, Move, Settle, () => _axis == DragAxis.Horizontal && _flight.Active, trackOnRoot: true);
-        _pad = new TouchpadInput(bar.InputRegion, true, () => bar.CanManipulateCapsule && !_drag.IsDragging && !IsDrawerOpen,
-            () => _axis, Begin, Move, Settle);
-        capsuleElement.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnWheel), true);
-        drawerHandleElement.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnWheel), true);
-        _drawerVisual.Opacity = 0;
-        FinishDrawer(false);
+        WireGestureChannels();
     }
 
-    public void UpdateDrawerBounds(double stageHeight)
+    private void WireGestureChannels()
     {
-        _drawerTravelDistanceDip = (float)Math.Clamp(stageHeight * 0.62, 240, 560);
-        _hasCachedTargetRect = false;
-        if (_axis == DragAxis.Vertical) ApplyHeroMorphVisualState(_drawerProgress);
+        if (_stageRoot is null || _addressBar is null || _workspaceView is null ||
+            _panelGrabHandle is null || _sidebarEdgeGrip is null ||
+            _horizontalStrip is null || _verticalStrip is null)
+        {
+            return;
+        }
+
+        // 1. Address Bar gestures (07 §5: horizontal = switch tab when closed, switch Space when open; vertical while undocked = open/close panel)
+        _addressDrag = new DragInput(
+            _stageRoot,
+            [_addressBar.InputRegion],
+            (_, dx, dy) =>
+            {
+                if (_addressBar.IsOpen || _addressPad?.Interacting == true) return DragAxis.None;
+                if (IsLiftedPose && dy > dx * 1.15f) return DragAxis.Vertical;
+                return dx > dy ? DragAxis.Horizontal : DragAxis.None;
+            },
+            OnAddressDragBegin,
+            OnAddressDragMove,
+            OnAddressDragSettle,
+            () => !_addressBar.IsOpen && (_tabSpring.Active || _spaceSpring.Active),
+            trackOnRoot: true);
+
+        _addressPad = new TouchpadInput(
+            _addressBar.InputRegion,
+            vertical: true,
+            canBegin: () => !_addressBar.IsOpen && _addressDrag?.IsDragging != true,
+            interrupt: () => DragAxis.None,
+            begin: OnAddressDragBegin,
+            move: OnAddressDragMove,
+            release: OnAddressDragSettle);
+
+        _addressBar.InputRegion.AddHandler(UIElement.PointerWheelChangedEvent, _addressWheelHandler, true);
+
+        // 2. Lifted panel free-edge grab handle (vertical drag to close)
+        _handleDrag = new DragInput(
+            _stageRoot,
+            [_panelGrabHandle],
+            (_, dx, dy) => IsLiftedPose && dy >= dx * 0.7f ? DragAxis.Vertical : DragAxis.None,
+            _ => BeginPanelVerticalPull(),
+            MovePanelVerticalPull,
+            SettlePanelVerticalPull,
+            () => false,
+            trackOnRoot: true);
+
+        // 3. Panel tab list horizontal swipe -> Space paging (1 Space per swipe, shared progress with SpaceSwitcherStrip!)
+        _listDrag = new DragInput(
+            _stageRoot,
+            [_workspaceView.TabListSwipeRegion],
+            (_, dx, dy) =>
+            {
+                if (_listPad?.Interacting == true) return DragAxis.None;
+                if (IsLiftedPose && _panelOpenVal > 0.9f && dy > dx && _workspaceView.CanPullList)
+                    return DragAxis.Vertical;
+                return dx > 8f && dx > dy * 1.35f ? DragAxis.Horizontal : DragAxis.None;
+            },
+            axis =>
+            {
+                if (axis == DragAxis.Vertical) BeginPanelVerticalPull();
+                else BeginListSpaceSwipe();
+            },
+            distance =>
+            {
+                if (_gesture == ActiveGestureKind.PanelVerticalPull) MovePanelVerticalPull(distance);
+                else MoveListSpaceSwipe(distance);
+            },
+            velocity =>
+            {
+                if (_gesture == ActiveGestureKind.PanelVerticalPull) SettlePanelVerticalPull(velocity);
+                else SettleListSpaceSwipe(velocity);
+            },
+            () => _spaceSpring.Active && _gesture != ActiveGestureKind.StripSpaceScrub,
+            trackOnRoot: false);
+
+        _listPad = new TouchpadInput(
+            _workspaceView.TabListSwipeRegion,
+            vertical: false,
+            canBegin: () => _listDrag?.IsDragging != true,
+            interrupt: () => _spaceSpring.Active ? DragAxis.Horizontal : DragAxis.None,
+            begin: _ => BeginListSpaceSwipe(),
+            move: MoveListSpaceSwipe,
+            release: SettleListSpaceSwipe);
+
+        _workspaceView.TabListSwipeRegion.AddHandler(UIElement.PointerWheelChangedEvent, _listWheelHandler, true);
+
+        // 4. Both Horizontal & Vertical SpaceSwitcherStrips share the exact same continuous Space progress z
+        foreach (var strip in new[] { _horizontalStrip, _verticalStrip })
+        {
+            strip.StripScrubMoved += OnStripScrubMoved;
+            strip.StripScrubReleased += OnStripScrubReleased;
+            strip.SpaceClicked += OnStripSpaceClicked;
+            strip.SpaceWheelStepped += StepSpaceByDelta;
+        }
+
+        // 5. Wide sidebar right-edge resize & collapse/expand grip (continuous 200..460dip + 350/325 vertical toolbar hysteresis)
+        _edgeGripDrag = new DragInput(
+            _stageRoot,
+            [_sidebarEdgeGrip],
+            (_, dx, dy) => _isWide && dx >= dy * 0.6f ? DragAxis.Horizontal : DragAxis.None,
+            _ => BeginEdgeResize(),
+            MoveEdgeResize,
+            SettleEdgeResize,
+            () => false,
+            trackOnRoot: true);
     }
 
-    public void AttachSpacePagingView(WorkspaceTabTreeView workspaceView) =>
-        _spaceChannels.Add(new SpacePagingChannel(this, workspaceView));
-
-    public void ResetForBreakpoint()
+    // =========================================================================
+    // Public State Setters & Choreographed Transitions
+    // =========================================================================
+    public void UpdateStageSize(double width, double height)
     {
-        foreach (var channel in _spaceChannels) channel.ResetForBreakpoint();
-        ResetCapsule();
+        if (width <= 1 || height <= 1) return;
+        var nextWide = width >= OnePanelGeometry.WideBreakpoint;
+        if (!_stageMeasured)
+        {
+            _stageMeasured = true;
+            _isWide = nextWide;
+            _panelOpenVal = nextWide ? 1 : 0;
+            _panelPoseVal = nextWide ? 0 : 1;
+        }
+        else if (nextWide != _isWide)
+        {
+            _isWide = nextWide;
+            CancelActiveTabScrub();
+            if (!CanTogglePanel)
+            {
+                if (_gesture == ActiveGestureKind.PanelVerticalPull) _gesture = ActiveGestureKind.None;
+                Dock();
+            }
+            else if (_liftedPanelOpen || _gesture == ActiveGestureKind.PanelVerticalPull)
+            {
+                // A real sheet survives the breakpoint, including a held pull.
+                if (_isWide) _widePanelCollapsed = true;
+            }
+            else if (_isWide && !_widePanelCollapsed)
+            {
+                Dock();
+            }
+            else if (_panelPoseVal < 1)
+            {
+                // Finish the sidebar's horizontal exit before rearming the
+                // hidden sheet. A resize never opens a sheet or its scrim.
+                AnimatePanelOpen(0);
+                UpdateVerticalToolbarTarget();
+            }
+        }
+        EvaluateAndApplyFrame();
     }
 
-    public void PrepareForEditing()
+    public void SetIslandReveal(float reveal)
     {
-        if (IsDrawerOpen || _axis != DragAxis.None || _pad?.Interacting == true) ResetCapsule();
+        _islandReveal = reveal;
+        EvaluateAndApplyFrame();
+    }
+
+    public void SetPreferences(AddressBarStyle style, AddressBarPosition position)
+    {
+        if (_style == style && _position == position) return;
+        _style = style;
+        _position = position;
+        _workspaceView?.SetAddressBarPreferences(style, position);
+        _rowHandoverDyVal = 0f;
+        _rowHandoverDySpring = default;
+        EvaluateAndApplyFrame();
+    }
+
+    public void SetInputMode(ChromeInputMode mode)
+    {
+        if (_inputMode == mode) return;
+        _inputMode = mode;
+        _workspaceView?.SetInputMode(mode);
+        EvaluateAndApplyFrame();
+    }
+
+    public void SetCanGoBack(bool canGoBack) => _canGoBack = canGoBack;
+
+    public void SetSidebarCollapsible(bool collapsible)
+    {
+        if (_sidebarCollapsible == collapsible) return;
+        _sidebarCollapsible = collapsible;
+        if (!collapsible)
+        {
+            _widePanelCollapsed = false;
+            if (_isWide && _stageMeasured && (_liftedPanelOpen || _panelOpenVal < 1 || _panelOpenSpring.Active))
+            {
+                if (_gesture == ActiveGestureKind.PanelVerticalPull) _gesture = ActiveGestureKind.None;
+                Dock();
+            }
+        }
+        EvaluateAndApplyFrame();
+    }
+
+    public void SetCanGoForward(bool canGoForward)
+    {
+        if (_canGoForwardTarget == canGoForward) return;
+        _canGoForwardTarget = canGoForward;
+        var target = canGoForward ? 1f : 0f;
+        var speed = _forwardSpring.Active ? _forwardSpring.Speed : 0f;
+        _forwardSpring = new Spring(_forwardVal, target, speed);
+        EnsureLoop();
+    }
+
+    public void SetKeyboardHeight(double heightDip)
+    {
+        var next = (float)Math.Max(0, heightDip);
+        if (Math.Abs(_keyboardHeightDip - next) < 0.5f) return;
+        _keyboardHeightDip = next;
+        EvaluateAndApplyFrame();
+    }
+
+    public void SetEditing(bool editing)
+    {
+        if (_editingTarget == editing && (_editingSpring.Active || Math.Abs(_editingVal - (editing ? 1f : 0f)) < 0.001f))
+        {
+            EvaluateAndApplyFrame();
+            return;
+        }
+
+        if (editing)
+        {
+            CancelActiveTabScrub();
+            ResetScrollShrinkWithSpring();
+        }
+
+        _editingTarget = editing;
+        var target = editing ? 1f : 0f;
+        var speed = _editingSpring.Active ? _editingSpring.Speed : 0f;
+        _editingSpring = new Spring(_editingVal, target, speed);
+        EnsureLoop();
+        EvaluateAndApplyFrame();
+    }
+
+    private void Dock()
+    {
+        _widePanelCollapsed = false;
+        _liftedPanelOpen = false;
+        if (_panelOpenVal <= 0.001f)
+        {
+            _panelPoseSpring = default;
+            _panelPoseVal = 0;
+        }
+        else if (_panelPoseVal > 0)
+        {
+            // Geometry drives the fold from the landing spring itself.
+            _panelPoseSpring = new Spring(_panelPoseVal, 0, _panelPoseSpring.Speed);
+            _verticalToolbarTarget = OnePanelGeometry.ResolveVerticalToolbarTarget(_sidebarWidthVal, _verticalToolbarTarget);
+            _verticalToolbarSpring = default;
+            _verticalToolbarVal = _verticalToolbarTarget ? 1 : 0;
+        }
+        AnimatePanelOpen(1);
+        UpdateVerticalToolbarTarget();
+    }
+
+    private void Lift()
+    {
+        _panelPoseSpring = default;
+        _panelPoseVal = 1;
+        _verticalToolbarSpring = default;
+        _verticalToolbarTarget = false;
+        _verticalToolbarVal = 0;
+        if (_isWide) _widePanelCollapsed = true;
+    }
+
+    public void SetPanelOpen(bool open)
+    {
+        if (!open && !CanTogglePanel) return;
+        CancelActiveTabScrub();
+        if (_editingTarget) _addressBar?.Close();
+        if (open) ResetScrollShrinkWithSpring();
+        if (open && _isWide)
+        {
+            Dock();
+            return;
+        }
+        if (open) Lift();
+        if (!open && IsSidebarDockedOpen) _widePanelCollapsed = true;
+        _liftedPanelOpen = open;
+        AnimatePanelOpen(open ? 1 : 0);
+        UpdateVerticalToolbarTarget();
+    }
+
+    public void TogglePanel() => SetPanelOpen(!IsPanelOpen);
+
+    public void ToggleOrDockSidebar() => SetPanelOpen(!IsSidebarDockedOpen);
+
+    /// <summary>
+    /// Captures the active merged row's previous Y before a tab switch so the single address bar
+    /// glides smoothly from the old active row to the new active row instead of jumping.
+    /// </summary>
+    public Rect? CaptureCurrentAddressBounds() =>
+        _style == AddressBarStyle.Integrated && _panelOpenVal > 0.5f ? LastFrame.OpenBounds : null;
+
+    public void NotifyActiveTabSwitched(Rect? previousMergedBounds, int activeSwipeIndex)
+    {
+        if (!_tabScrubActive)
+        {
+            _tabSpring = default;
+            _tabProgressVal = activeSwipeIndex;
+        }
+
         ResetScrollShrinkWithSpring();
-    }
 
-    private void ResetCapsule()
-    {
-        _drag?.Finish();
-        _pad?.Cancel();
-        _flightDestination = 0;
-        _flight = _scrollFollower = default;
-        _axis = DragAxis.None;
-        _scrollScale = 1;
-        _scrollDirection = 0;
-        _reverseTravel = _scrollTarget = _scrollTranslateY = _scrollShrinkProgress = _drawerProgress = 0;
-        _scrubProgress = 0;
-        _parallaxStage?.CancelImmediate();
-        _bar?.EndPaging();
-        ApplyHeroMorphVisualState(0);
-        FinishDrawer(false);
-    }
-
-    private void Begin(DragAxis axis)
-    {
-        _flight = default;
-        _bar?.HoldGestureRegion(true);
-        if (axis == DragAxis.Horizontal)
+        // A second switch may land at the same viewport edge while the previous spring is still moving.
+        _rowHandoverDyVal = 0;
+        _rowHandoverDySpring = default;
+        if (!PagingMergedRows && previousMergedBounds is { Height: > 0 } prev &&
+            _style == AddressBarStyle.Integrated &&
+            _panelOpenVal > 0.5f &&
+            TryResolveActiveMergedRowInStage(includeDy: false) is { Height: > 0 } next)
         {
-            if (_axis != DragAxis.Horizontal)
+            var deltaY = (float)(prev.Y - next.Y);
+            if (MathF.Abs(deltaY) > 1f)
             {
-                _flightDestination = 0;
-                _trackWidth = _bar!.PagingStride;
-                TabScrubStarted?.Invoke();
-                ResetScrollShrinkWithSpring();
+                _rowHandoverDyVal = deltaY;
+                _rowHandoverDySpring = new Spring(deltaY, 0f, 0f);
+                EnsureLoop();
             }
-            _origin = _scrubProgress;
+        }
+
+        EvaluateAndApplyFrame();
+    }
+
+    public void SyncActiveSpaceIndex(int activeSpaceIndex, bool animate)
+    {
+        var count = Math.Max(1, _workspaceView?.SpaceCount ?? 1);
+        var clamped = Math.Clamp(activeSpaceIndex, 0, count - 1);
+        if (_spaceScrubActive || (_spaceSpring.Active && _spaceFlightTargetIndex == clamped)) return;
+
+        if (!animate || MathF.Abs(_spaceProgressVal - clamped) < 0.002f)
+        {
+            _spaceSpring = default;
+            _spaceFlightTargetIndex = -1;
+            ApplySpaceProgress(clamped);
         }
         else
         {
-            _flightDestination = 0;
-            if (_axis == DragAxis.Horizontal)
-            {
-                _scrubProgress = 0;
-                _bar?.EndPaging();
-            }
-            _parallaxStage?.CancelImmediate();
-            _scrollFollower = default;
-            RefreshTargetActiveTabRect();
-            _origin = _drawerProgress;
-        }
-        _axis = axis;
-    }
-
-    private void Move(float distance)
-    {
-        if (_axis == DragAxis.Vertical)
-        {
-            _drawerProgress = Math.Clamp(_origin + distance / _drawerTravelDistanceDip, -0.06f, 1.05f);
-            ApplyHeroMorphVisualState(_drawerProgress);
-            return;
-        }
-
-        var destination = _flightDestination;
-        if (ContinuesFlight(destination, distance, _origin))
-        {
-            _flightDestination = 0;
-            if (TabScrubSettled?.Invoke(-destination) == true)
-            {
-                _origin -= destination;
-                TabScrubStarted?.Invoke();
-            }
-        }
-
-        var p = _origin + distance / _trackWidth;
-        var available = p < 0 ? _parallaxStage!.HasNextTab : _parallaxStage!.HasPrevTab;
-        p = available ? Math.Clamp(p, -1, 1) : p / (1 + Math.Abs(p) * 5);
-        ApplyScrubFrameVisuals(p);
-    }
-
-    private void Settle(float speed)
-    {
-        if (_axis == DragAxis.Vertical)
-        {
-            var velocity = speed / _drawerTravelDistanceDip;
-            var projected = _drawerProgress + velocity * 0.14f;
-            StartDrawerSpring(projected > (IsDrawerOpen ? 0.45f : 0.55f), velocity);
-            return;
-        }
-
-        var vx = speed / _trackWidth;
-        SettleScrub(Snap(_scrubProgress, vx, _flightDestination), vx);
-    }
-
-    private void SettleScrub(int destination, float vx)
-    {
-        if ((destination > 0 && !_parallaxStage!.HasPrevTab) ||
-            (destination < 0 && !_parallaxStage!.HasNextTab)) destination = 0;
-
-        _flightDestination = destination;
-        _flight = new Spring(_scrubProgress, destination, vx);
-        EnsureRenderingLoopActive();
-    }
-
-    // Direction takes precedence over distance: even near the endpoint an
-    // opposite first movement can still drag the original page back to zero.
-    private static bool ContinuesFlight(int destination, float distance, float origin) =>
-        destination * distance > 0 && (Math.Abs(distance) > 2 || destination * origin >= 0.55f);
-
-    private static int Snap(float progress, float velocity, int pending)
-    {
-        var projected = progress + velocity * 0.14f;
-        // A fast pull back to the original center cancels the pending switch.
-        // To select the opposite neighbor, actually drag past that center.
-        if (pending * projected < 0 && pending * progress > -0.36f) return 0;
-        return Math.Abs(projected) < 0.36f ? 0 : Math.Sign(projected);
-    }
-
-    public void SetDrawerOpen(bool open, float initialVelocityProgressPerSec = 0)
-    {
-        if (_drag?.IsDragging == true || _pad?.Interacting == true || _bar?.CanManipulateCapsule != true) return;
-        Begin(DragAxis.Vertical);
-        StartDrawerSpring(open, initialVelocityProgressPerSec);
-    }
-
-    private void StartDrawerSpring(bool open, float velocity)
-    {
-        _flight = new Spring(_drawerProgress, open ? 1 : 0, velocity);
-        EnsureRenderingLoopActive();
-    }
-
-    // Neither the moving visuals nor their ancestors change hit testing during input or flight.
-    private void FinishDrawer(bool open)
-    {
-        IsDrawerOpen = open;
-        _bar?.HoldGestureRegion(false);
-        if (_capsuleElement != null) _capsuleElement.IsHitTestVisible = !open;
-        if (_drawerElement != null) _drawerElement.IsHitTestVisible = open;
-        if (_scrimElement != null) _scrimElement.IsHitTestVisible = open;
-        if (open)
-        {
-            _scrollScale = 1;
-            _scrollDirection = 0;
-            _reverseTravel = _scrollTarget = _scrollTranslateY = _scrollShrinkProgress = 0;
+            _spaceFlightTargetIndex = clamped;
+            var speed = _spaceSpring.Active ? _spaceSpring.Speed : 0f;
+            _spaceSpring = new Spring(_spaceProgressVal, clamped, speed);
+            EnsureLoop();
         }
     }
 
-    private static bool AcceptNotch(int delta, ref long last)
-    {
-        // Precision input can also surface a large fractional wheel packet.
-        if (Math.Abs(delta) < 120 || delta % 120 != 0 ||
-            (last != 0 && Stopwatch.GetElapsedTime(last).TotalMilliseconds < 360)) return false;
-        last = Stopwatch.GetTimestamp();
-        return true;
-    }
-
-    private void OnWheel(object sender, PointerRoutedEventArgs e)
-    {
-        if (_bar?.CanManipulateCapsule != true || _pad?.Interacting == true || _drag?.IsDragging == true || _flight.Active) return;
-        var props = e.GetCurrentPoint(_stageRootElement).Properties;
-        if (!AcceptNotch(props.MouseWheelDelta, ref _lastNotch)) return;
-        if (props.IsHorizontalMouseWheel)
-        {
-            if (IsDrawerOpen) return;
-            Begin(DragAxis.Horizontal);
-            SettleScrub(-Math.Sign(props.MouseWheelDelta), 0);
-        }
-        else
-        {
-            SetDrawerOpen(props.MouseWheelDelta > 0);
-        }
-        e.Handled = true;
-    }
-
-    // A zero delta denotes a short document. Only real, clamped page travel
-    // enters this accumulator. Opposing motion must first clear 12 DIP of slop.
+    // =========================================================================
+    // Webpage Scroll Minimization (07 §2.3: 12dip deadzone + critically damped follower)
+    // =========================================================================
     public void OnViewportScrolled(double deltaY, double scrollTopY)
     {
-        if (_bar?.CanManipulateCapsule != true || IsDrawerOpen || _axis != DragAxis.None || _pad?.Interacting == true) return;
-        if (scrollTopY <= 0 || deltaY == 0)
+        if (_panelOpenVal > 0.05f || _editingVal > 0.05f || _gesture != ActiveGestureKind.None)
+        {
+            return;
+        }
+
+        if (scrollTopY <= 1.0 || deltaY == 0)
         {
             ResetScrollShrinkWithSpring();
             return;
         }
 
-        var direction = Math.Sign(deltaY);
-        if (_scrollDirection != 0 && direction != _scrollDirection)
+        var dir = Math.Sign(deltaY);
+        if (_scrollDirection != 0 && dir != _scrollDirection)
         {
-            _reverseTravel += Math.Abs(deltaY);
-            if (_reverseTravel < 12) return;
-            deltaY = direction * (_reverseTravel - 12);
+            _reverseScrollAccum += Math.Abs(deltaY);
+            if (_reverseScrollAccum < 12.0) return;
+            deltaY = dir * (_reverseScrollAccum - 12.0);
         }
-        _reverseTravel = 0;
-        _scrollDirection = direction;
-        var distance = direction > 0 ? ScrollShrinkFullDistanceDip : ScrollExpandFullDistanceDip;
-        FollowScroll(Math.Clamp(_scrollTarget + (float)(deltaY / distance), 0, 1));
+
+        _reverseScrollAccum = 0;
+        _scrollDirection = dir;
+        var dist = dir > 0 ? ScrollShrinkFullDistanceDip : ScrollExpandFullDistanceDip;
+        SetMinimizedTarget(Math.Clamp(_minimizedTarget + (float)(deltaY / dist), 0f, 1f));
     }
 
-    public void ResetScrollShrinkWithSpring()
+    private void ResetScrollShrinkWithSpring()
     {
         _scrollDirection = 0;
-        _reverseTravel = 0;
-        FollowScroll(0);
-    }
-
-    private void FollowScroll(float target)
-    {
-        if (target == _scrollTarget && (_scrollFollower.Active || target == _scrollShrinkProgress)) return;
-        if (_scrollFollower.Active)
-            _scrollShrinkProgress = _scrollFollower.Step(0.001f);
-        _scrollTarget = target;
-        // Preserve velocity across samples, limiting it to the monotone critical response.
-        var limit = Spring.Omega * (target - _scrollShrinkProgress);
-        var speed = Math.Clamp(_scrollFollower.Speed, Math.Min(0, limit), Math.Max(0, limit));
-        _scrollFollower = new Spring(_scrollShrinkProgress, target, speed);
-        EnsureRenderingLoopActive();
-    }
-
-    private void ApplyCapsuleScrollTransformImmediate(float progress)
-    {
-        if (_capsuleVisual is null || _drawerProgress > 0.01f || _axis == DragAxis.Vertical)
-        {
-            return;
-        }
-
-        var size = _capsuleVisual.Size;
-        if (size.X > 0 && size.Y > 0)
-        {
-            _capsuleVisual.CenterPoint = new Vector3(size.X * 0.5f, size.Y * 0.5f, 0f);
-        }
-
-        _scrollTranslateY = progress * 8f;
-        _scrollScale = 1f - (progress * 0.14f);
-        var opacity = 1f - (progress * 0.20f);
-
-        _capsuleVisual.Properties.InsertVector3("Translation", new Vector3(0, _scrollTranslateY, 0f));
-        _capsuleVisual.Scale = new Vector3(_scrollScale, _scrollScale, 1f);
-        _capsuleVisual.Opacity = opacity;
-    }
-
-    private void RefreshTargetActiveTabRect()
-    {
-        if (_activeTabTargetRectProvider is not null)
-        {
-            var measured = _activeTabTargetRectProvider();
-            if (measured is { Width: > 20, Height: > 20 } rect)
-            {
-                _cachedTargetActiveTabRect = rect;
-                _hasCachedTargetRect = true;
-                return;
-            }
-        }
-
-        // Clean fallback geometry matching the first tab row inside NarrowTabDrawer
-        var stageW = _stageRootElement is not null && _stageRootElement.ActualWidth > 1
-            ? _stageRootElement.ActualWidth
-            : 400.0;
-        var drawerW = Math.Min(stageW, 560.0);
-        var drawerLeft = (stageW - drawerW) * 0.5;
-        var stageH = _stageRootElement is not null && _stageRootElement.ActualHeight > 1
-            ? _stageRootElement.ActualHeight
-            : 720.0;
-        var drawerTop = Math.Max(48.0, stageH - (_drawerElement?.ActualHeight > 1 ? _drawerElement.ActualHeight : stageH * 0.80));
-        _cachedTargetActiveTabRect = new Rect(drawerLeft + 14.0, drawerTop + 82.0, Math.Max(drawerW - 30.0, 180.0), 38.0);
-        _hasCachedTargetRect = true;
-    }
-
-    private Rect GetCapsuleRestRectInStage()
-    {
-        var stageW = _stageRootElement is not null && _stageRootElement.ActualWidth > 1
-            ? _stageRootElement.ActualWidth
-            : 400.0;
-        var stageH = _stageRootElement is not null && _stageRootElement.ActualHeight > 1
-            ? _stageRootElement.ActualHeight
-            : 720.0;
-        var capW = _capsuleElement is not null && _capsuleElement.ActualWidth > 1
-            ? _capsuleElement.ActualWidth
-            : Math.Clamp(stageW - 48.0, 200.0, 520.0);
-        var capH = _capsuleElement is not null && _capsuleElement.ActualHeight > 1
-            ? _capsuleElement.ActualHeight
-            : 52.0;
-
-        var left = (stageW - capW) * 0.5;
-        var top = stageH - 14.0 - capH;
-        return new Rect(left, top, capW, capH);
+        _reverseScrollAccum = 0;
+        SetMinimizedTarget(0f);
     }
 
     /// <summary>
-    /// Applies the exact 120Hz continuous Hero Morph frame for drawerProgress in [-0.06, 1.05].
-    /// Simultaneously morphs FloatingCapsule into the active tab row slot while unfolding the
-    /// surrounding IsomorphicTabDrawer and scrim around it.
+    /// 07 §5: Tapping the minimized address bar restores it first; returns true if it consumed the tap to restore.
     /// </summary>
-    private void ApplyHeroMorphVisualState(float rawProgress)
+    public bool TryRestoreFromMinimizedOnTap()
     {
-        if (_capsuleVisual is null || _drawerVisual is null)
+        if (_minimizedVal > 0.45f && _panelOpenVal < 0.25f)
+        {
+            ResetScrollShrinkWithSpring();
+            return true;
+        }
+        return false;
+    }
+
+    private void SetMinimizedTarget(float target)
+    {
+        if (MathF.Abs(target - _minimizedTarget) < 0.0005f && (_minimizedSpring.Active || MathF.Abs(target - _minimizedVal) < 0.0005f))
         {
             return;
         }
 
-        var t = Math.Clamp(rawProgress, 0f, 1f);
-        var over = rawProgress - t;
-
-        if (!_hasCachedTargetRect)
+        if (_minimizedSpring.Active)
         {
-            RefreshTargetActiveTabRect();
+            _minimizedVal = _minimizedSpring.Step(0.0005f);
         }
 
-        var restRect = GetCapsuleRestRectInStage();
-        var targetRect = _cachedTargetActiveTabRect;
+        _minimizedTarget = target;
+        var limit = Spring.Omega * (target - _minimizedVal);
+        var speed = Math.Clamp(_minimizedSpring.Speed, Math.Min(0f, limit), Math.Max(0f, limit));
+        _minimizedSpring = new Spring(_minimizedVal, target, speed);
+        EnsureLoop();
+    }
 
-        var restW = (float)Math.Max(restRect.Width, 120.0);
-        var restH = (float)Math.Max(restRect.Height, 44.0);
-        var restCx = (float)(restRect.X + (restRect.Width * 0.5));
-        var restCy = (float)(restRect.Y + (restRect.Height * 0.5));
-
-        var targetW = (float)targetRect.Width;
-        var targetH = (float)targetRect.Height;
-        var targetCx = (float)(targetRect.X + (targetRect.Width * 0.5));
-        var targetCy = (float)(targetRect.Y + (targetRect.Height * 0.5));
-
-        // 1. Continuous Hero Morph of the Floating Capsule itself -> Active Tab Row slot
-        var scaleX = Lerp(1f, targetW / restW, t);
-        var scaleY = Lerp(1f, targetH / restH, t);
-        var tx = (targetCx - restCx) * t;
-        var ty = ((targetCy - restCy) * (t + (over * 0.30f))) + (_scrollTranslateY * (1f - t));
-
-        _capsuleVisual.CenterPoint = new Vector3(restW * 0.5f, restH * 0.5f, 0f);
-        _capsuleVisual.Properties.InsertVector3("Translation", new Vector3(tx, ty, 0f));
-        _capsuleVisual.Scale = new Vector3(
-            scaleX * Lerp(_scrollScale, 1f, t),
-            scaleY * Lerp(_scrollScale, 1f, t),
-            1f);
-
-        // Hardware DWM rounded corner morph: 26dip pill -> 10dip active tab row
-        var cornerRadius = Lerp(CapsuleRestCornerRadiusDip, ActiveTabRowCornerRadiusDip, t);
-        _capsuleClip?.UpdateCornerRadius(cornerRadius);
-        if (_capsuleElement is Microsoft.UI.Xaml.Controls.Border border)
-            border.CornerRadius = new CornerRadius(cornerRadius);
-
-        // Smooth internal content crossfade: capsule controls fade out -> active tab row styling fades in
-        if (_capsuleChromeContent is not null)
+    // =========================================================================
+    // Address Bar Gestures (Tab Swipe when Closed / Space Swipe when Open / Vertical Panel Pull)
+    // =========================================================================
+    private void OnAddressDragBegin(DragAxis axis)
+    {
+        if (axis == DragAxis.Vertical)
         {
-            _capsuleChromeContent.Opacity = Math.Clamp(1.0 - (t * 2.35), 0.0, 1.0);
-        }
-        if (_capsuleMorphTabContent is not null)
-        {
-            _capsuleMorphTabContent.Opacity = Math.Clamp((t - 0.14) * 2.1, 0.0, 1.0);
+            if (IsLiftedPose) BeginPanelVerticalPull();
+            else if (_style == AddressBarStyle.Integrated && _panelOpenVal > 0.85f)
+            {
+                _gesture = ActiveGestureKind.AddressListScroll;
+                _gestureStartValue = 0;
+            }
+            else _addressPad?.Cancel();
+            return;
         }
 
-        // Seamless final crossfade handoff (t: 0.96 -> 1.0) between morphing capsule & live active tab row
-        float capsuleOpacity;
-        double activeRowOpacity;
-        if (t <= 0.001f)
+        if (_panelOpenVal > 0.5f)
         {
-            capsuleOpacity = 1f - (_scrollShrinkProgress * 0.20f);
-            activeRowOpacity = 1.0;
-        }
-        else if (t < 0.96f)
-        {
-            capsuleOpacity = 1f - _scrollShrinkProgress * 0.20f * (1 - t);
-            activeRowOpacity = 0.0;
+            BeginAddressSpaceSwipe();
         }
         else
         {
-            var handoff = (t - 0.96f) / 0.04f;
-            capsuleOpacity = 1f - handoff;
-            activeRowOpacity = handoff;
-        }
-
-        _capsuleVisual.Opacity = Math.Clamp(capsuleOpacity, 0f, 1f);
-        _activeTabRowOpacitySetter?.Invoke(activeRowOpacity);
-
-        // 2. Surrounding Isomorphic Tab Overview Layer unfolds around the rising capsule
-        var drawerW = _drawerElement is not null && _drawerElement.ActualWidth > 1
-            ? (float)_drawerElement.ActualWidth
-            : restW;
-        var drawerH = _drawerElement is not null && _drawerElement.ActualHeight > 1
-            ? (float)_drawerElement.ActualHeight
-            : 520f;
-
-        var drawerScale = Lerp(0.94f, 1.0f, t);
-        var drawerOffsetY = Lerp(48f, 0f, t) - (over * 24f);
-        var drawerOpacity = Math.Clamp((t - 0.08f) / 0.82f, 0f, 1f);
-
-        _drawerVisual.CenterPoint = new Vector3(drawerW * 0.5f, drawerH * 0.35f, 0f);
-        _drawerVisual.Properties.InsertVector3("Translation", new Vector3(0f, drawerOffsetY, 0f));
-        _drawerVisual.Scale = new Vector3(drawerScale, drawerScale, 1f);
-        _drawerVisual.Opacity = drawerOpacity;
-
-        if (_scrimVisual is not null)
-        {
-            _scrimVisual.Opacity = t;
+            BeginAddressTabSwipe();
         }
     }
 
-    private void ApplyScrubFrameVisuals(float progress)
+    private void OnAddressDragMove(float distance)
     {
-        _scrubProgress = progress;
-        _parallaxStage?.ApplyParallaxProgress(progress);
-        _bar?.PageTo(progress);
+        switch (_gesture)
+        {
+            case ActiveGestureKind.AddressListScroll:
+                // InteractionTracker reports cumulative offset since contact.
+                _workspaceView?.ScrollActiveListBy(distance - _gestureStartValue);
+                _gestureStartValue = distance;
+                break;
+            case ActiveGestureKind.PanelVerticalPull:
+                MovePanelVerticalPull(distance);
+                break;
+            case ActiveGestureKind.AddressSpaceSwipe:
+                MoveListSpaceSwipe(distance);
+                break;
+            case ActiveGestureKind.AddressTabSwipe:
+                MoveAddressTabSwipe(distance);
+                break;
+        }
     }
 
-    private void EnsureRenderingLoopActive()
+    private void OnAddressDragSettle(float velocity)
     {
-        if (!_isRenderingHooked && !_disposed)
+        switch (_gesture)
         {
-            _isRenderingHooked = true;
+            case ActiveGestureKind.AddressListScroll:
+                _gesture = ActiveGestureKind.None;
+                break;
+            case ActiveGestureKind.PanelVerticalPull:
+                SettlePanelVerticalPull(velocity);
+                break;
+            case ActiveGestureKind.AddressSpaceSwipe:
+                SettleListSpaceSwipe(velocity);
+                break;
+            case ActiveGestureKind.AddressTabSwipe:
+                SettleAddressTabSwipe(velocity);
+                break;
+        }
+    }
+
+    private void BeginAddressTabSwipe()
+    {
+        if (_addressBar is null) return;
+        _tabFlightVersion++;
+        if (!_tabScrubActive)
+        {
+            _tabProgressVal = _addressBar.ActiveIndex;
+        }
+
+        _tabSpring = default;
+        _gesture = ActiveGestureKind.AddressTabSwipe;
+        _tabScrubActive = true;
+        _gestureStartValue = _tabProgressVal;
+        _gestureBaseIndex = _addressBar.ActiveIndex;
+        ResetScrollShrinkWithSpring();
+        TabScrubPreparingNeighbor?.Invoke(_gestureBaseIndex);
+    }
+
+    private void MoveAddressTabSwipe(float distancePx)
+    {
+        if (_addressBar is null) return;
+        var slotUnit = Math.Max(120f, (float)LastFrame.AddressBounds.Width + 8f);
+        var maxIdx = Math.Max(0, _addressBar.SwipeCount - 1);
+
+        // A committed pin disappears from the sequence. Rebase on the
+        // destination's identity before applying this contact's displacement.
+        var target = _tabFlightTargetIndex;
+        if (target >= 0 && target < maxIdx &&
+            (target - _addressBar.ActiveIndex) * -distancePx > 4f &&
+            _addressBar.SwipeTabAt(target) is { } destination)
+        {
+            _tabFlightTargetIndex = -1;
+            if (TabSwipeCommittedToIndex?.Invoke(target) == true)
+            {
+                var index = _addressBar.FindSwipeIndex(destination.Id);
+                _gestureBaseIndex = index >= 0 ? index : _addressBar.ActiveIndex;
+                _gestureStartValue += _gestureBaseIndex - target;
+                maxIdx = Math.Max(0, _addressBar.SwipeCount - 1);
+                TabScrubPreparingNeighbor?.Invoke(_gestureBaseIndex);
+            }
+        }
+
+        // Dragging left (distancePx < 0) advances index towards next tab / New Tab
+        var raw = _gestureStartValue - (distancePx / slotUnit);
+        if (raw < 0f)
+        {
+            raw /= 1f + MathF.Abs(raw) * 3f;
+        }
+        else if (raw > maxIdx)
+        {
+            raw = maxIdx; // Hard stop at the + New Tab slot (07 §2.3)
+        }
+
+        _tabProgressVal = raw;
+        _parallaxStage?.ApplyParallaxProgress(_addressBar.ActiveIndex - _tabProgressVal);
+        EvaluateAndApplyFrame();
+    }
+
+    private void SettleAddressTabSwipe(float velocityPxPerSec)
+    {
+        _gesture = ActiveGestureKind.None;
+        if (_addressBar is null) return;
+
+        var slotUnit = Math.Max(120f, (float)LastFrame.AddressBounds.Width + 8f);
+        var indexVelocity = -velocityPxPerSec / slotUnit;
+        var projected = _tabProgressVal + indexVelocity * 0.16f;
+        var maxIdx = Math.Max(0, _addressBar.SwipeCount - 1);
+        var target = (int)MathF.Round(projected);
+        target = Math.Clamp(target, Math.Max(0, _gestureBaseIndex - 1), Math.Min(maxIdx, _gestureBaseIndex + 1));
+
+        _tabFlightTargetIndex = target;
+        _tabSpring = new Spring(_tabProgressVal, target, indexVelocity);
+        EnsureLoop();
+    }
+
+    private void CancelActiveTabScrub()
+    {
+        if (!_tabScrubActive && !_tabSpring.Active) return;
+        _tabFlightVersion++;
+        _tabScrubActive = false;
+        _tabSpring = default;
+        _tabFlightTargetIndex = -1;
+        _tabProgressVal = _addressBar?.ActiveIndex ?? 0;
+        _parallaxStage?.CancelImmediate();
+    }
+
+    // =========================================================================
+    // Lifted Panel Vertical Pull (Open / Close 1:1)
+    // =========================================================================
+    private void BeginPanelVerticalPull()
+    {
+        CancelActiveTabScrub();
+        Lift();
+        _panelOpenSpring = default;
+        _gesture = ActiveGestureKind.PanelVerticalPull;
+        _gestureStartValue = _panelOpenVal;
+        ResetScrollShrinkWithSpring();
+        EvaluateAndApplyFrame();
+    }
+
+    private void MovePanelVerticalPull(float upwardDistancePx)
+    {
+        if (_gesture != ActiveGestureKind.PanelVerticalPull) return;
+        var travel = Math.Max(1, (float)LastFrame.PanelBounds.Height);
+        // DragInput passes -dy (positive = dragging up). For Bottom position, dragging up opens (positive);
+        // for Top position, dragging down opens (negative upwardDistancePx -> invert sign!).
+        var signed = _position == AddressBarPosition.Top ? -upwardDistancePx : upwardDistancePx;
+        _panelOpenVal = Math.Clamp(_gestureStartValue + signed / travel, 0, 1);
+        EvaluateAndApplyFrame();
+    }
+
+    private void SettlePanelVerticalPull(float upwardVelocityPxPerSec)
+    {
+        if (_gesture != ActiveGestureKind.PanelVerticalPull) return;
+        _gesture = ActiveGestureKind.None;
+        var travel = Math.Max(1, (float)LastFrame.PanelBounds.Height);
+        var signedVel = (_position == AddressBarPosition.Top ? -upwardVelocityPxPerSec : upwardVelocityPxPerSec) / travel;
+        var projected = _panelOpenVal + signedVel * 0.15f;
+        var open = projected > (_liftedPanelOpen ? 0.45f : 0.52f);
+        _liftedPanelOpen = open;
+        _panelOpenSpring = new Spring(_panelOpenVal, open ? 1f : 0f, signedVel);
+        EnsureLoop();
+    }
+
+    // =========================================================================
+    // Space Paging (Shared 1:1 Continuous Progress between Strip & List)
+    // =========================================================================
+    private void BeginAddressSpaceSwipe()
+    {
+        BeginListSpaceSwipe();
+        _gesture = ActiveGestureKind.AddressSpaceSwipe;
+    }
+
+    private void BeginListSpaceSwipe()
+    {
+        var count = Math.Max(1, _workspaceView?.SpaceCount ?? 1);
+        _spaceFlightTargetIndex = -1;
+        _spaceSpring = default;
+        _gesture = ActiveGestureKind.ListSpaceSwipe;
+        _spaceScrubActive = true;
+        _gestureStartValue = _spaceProgressVal;
+        _gestureBaseIndex = Math.Clamp((int)MathF.Round(_spaceProgressVal), 0, count - 1);
+    }
+
+    private void MoveListSpaceSwipe(float distancePx)
+    {
+        var stride = Math.Max(160f, _workspaceView?.PagingStrideDip ?? 260f);
+        var count = Math.Max(1, _workspaceView?.SpaceCount ?? 1);
+        var maxIdx = count - 1;
+
+        var raw = _gestureStartValue - (distancePx / stride);
+        if (raw < 0f) raw *= 0.28f;
+        else if (raw > maxIdx) raw = maxIdx + (raw - maxIdx) * 0.28f;
+
+        ApplySpaceProgress(raw);
+    }
+
+    private void SettleListSpaceSwipe(float velocityPxPerSec)
+    {
+        _gesture = ActiveGestureKind.None;
+        var stride = Math.Max(160f, _workspaceView?.PagingStrideDip ?? 260f);
+        var count = Math.Max(1, _workspaceView?.SpaceCount ?? 1);
+        var vel = -velocityPxPerSec / stride;
+        var projected = _spaceProgressVal + vel * 0.16f;
+        var target = (int)MathF.Round(projected);
+        // 07 §4: A swipe on the list moves one Space at a time
+        target = Math.Clamp(target, Math.Max(0, _gestureBaseIndex - 1), Math.Min(count - 1, _gestureBaseIndex + 1));
+
+        _spaceScrubActive = false;
+        StartSpaceFlight(target, vel);
+    }
+
+    private void OnStripScrubMoved(float continuousZ)
+    {
+        _spaceSpring = default;
+        _gesture = ActiveGestureKind.StripSpaceScrub;
+        _spaceScrubActive = true;
+        ApplySpaceProgress(continuousZ);
+    }
+
+    private void OnStripScrubReleased(float projectedZ, float speedInSpacesPerSec)
+    {
+        _gesture = ActiveGestureKind.None;
+        _spaceScrubActive = false;
+        var count = Math.Max(1, _workspaceView?.SpaceCount ?? 1);
+        // 07 §4: A drag on the strip may cross several Spaces
+        var target = Math.Clamp((int)MathF.Round(projectedZ), 0, count - 1);
+        StartSpaceFlight(target, speedInSpacesPerSec);
+    }
+
+    private void OnStripSpaceClicked(int index)
+    {
+        var count = Math.Max(1, _workspaceView?.SpaceCount ?? 1);
+        var target = Math.Clamp(index, 0, count - 1);
+        var same = target == (_workspaceView?.ActiveSpaceIndex ?? 0);
+        StartSpaceFlight(target, _spaceSpring.Speed);
+        if (IsLiftedPose && (same || !_liftedPanelOpen))
+        {
+            _liftedPanelOpen = !_liftedPanelOpen;
+            ResetScrollShrinkWithSpring();
+            AnimatePanelOpen(_liftedPanelOpen ? 1 : 0);
+        }
+    }
+
+    private void StepSpaceByDelta(int step)
+    {
+        var count = Math.Max(1, _workspaceView?.SpaceCount ?? 1);
+        if (count <= 1 || step == 0) return;
+        var baseIdx = _spaceSpring.Active && _spaceFlightTargetIndex >= 0
+            ? _spaceFlightTargetIndex
+            : (_workspaceView?.ActiveSpaceIndex ?? 0);
+        var target = Math.Clamp(baseIdx + step, 0, count - 1);
+        if (target == baseIdx) return;
+
+        StartSpaceFlight(target, _spaceSpring.Speed);
+    }
+
+    // Commit from the input event. Rendering only advances the resulting flight.
+    private void StartSpaceFlight(int target, float velocity)
+    {
+        _spaceFlightTargetIndex = target;
+        _spaceSpring = new Spring(_spaceProgressVal, target, velocity);
+        EnsureLoop();
+        if (target != _workspaceView?.ActiveSpaceIndex) SpaceIndexCommitted?.Invoke(target);
+    }
+
+    private void ApplySpaceProgress(float z)
+    {
+        // The strip's trailing + is a command, not an extra page.
+        var last = Math.Max(0, (_workspaceView?.SpaceCount ?? 1) - 1);
+        _spaceProgressVal = z = Math.Clamp(z, -0.35f, last + 0.35f);
+        _workspaceView?.SetContinuousSpaceProgress(z);
+        _horizontalStrip?.SetContinuousProgress(z);
+        _verticalStrip?.SetContinuousProgress(z);
+        if (_spaceScrubActive) EvaluateAndApplyFrame();
+    }
+
+    // =========================================================================
+    // Wide Sidebar Edge Resize & Collapse Grip (350 / 325 Hysteresis)
+    // =========================================================================
+    private void BeginEdgeResize()
+    {
+        _gesture = ActiveGestureKind.SidebarEdgeResize;
+        _edgeGripMoved = false;
+        _sidebarWidthSpring = default;
+        _gestureStartValue = IsSidebarDockedOpen ? _sidebarWidthVal : 0f;
+    }
+
+    private void MoveEdgeResize(float dx)
+    {
+        _edgeGripMoved = true;
+        var rawWidth = _gestureStartValue + dx;
+        var shouldOpen = !_sidebarCollapsible || rawWidth > CollapseThresholdDip;
+        if (_liftedPanelOpen && !shouldOpen) return;
+        _sidebarWidthVal = Math.Clamp(rawWidth, MinSidebarWidthDip, MaxSidebarWidthDip);
+        if (shouldOpen != IsSidebarDockedOpen) SetPanelOpen(shouldOpen);
+        UpdateVerticalToolbarTarget(_sidebarWidthVal);
+        EvaluateAndApplyFrame();
+    }
+
+    private void SettleEdgeResize(float velocity)
+    {
+        _gesture = ActiveGestureKind.None;
+        if (!_edgeGripMoved || _liftedPanelOpen) return;
+
+        if (_widePanelCollapsed)
+        {
+            _sidebarWidthSpring = new Spring(_sidebarWidthVal, DefaultSidebarWidthDip, 0f);
+            UpdateVerticalToolbarTarget(DefaultSidebarWidthDip);
+        }
+        else
+        {
+            var clamped = Math.Clamp(_sidebarWidthVal, MinSidebarWidthDip, MaxSidebarWidthDip);
+            _sidebarWidthSpring = new Spring(_sidebarWidthVal, clamped, 0f);
+            UpdateVerticalToolbarTarget(clamped);
+        }
+        EnsureLoop();
+    }
+
+    private void UpdateVerticalToolbarTarget(float? widthOverride = null)
+    {
+        var width = widthOverride ?? _sidebarWidthVal;
+        var nextVertical = IsSidebarDockedOpen &&
+                           OnePanelGeometry.ResolveVerticalToolbarTarget(width, _verticalToolbarTarget);
+        if (nextVertical == _verticalToolbarTarget &&
+            (_verticalToolbarSpring.Active || MathF.Abs(_verticalToolbarVal - (nextVertical ? 1f : 0f)) < 0.001f))
+        {
+            return;
+        }
+
+        _verticalToolbarTarget = nextVertical;
+        var target = nextVertical ? 1f : 0f;
+        var speed = _verticalToolbarSpring.Active ? _verticalToolbarSpring.Speed : 0f;
+        _verticalToolbarSpring = new Spring(_verticalToolbarVal, target, speed);
+        EnsureLoop();
+    }
+
+    private void AnimatePanelOpen(float target)
+    {
+        var speed = _panelOpenSpring.Speed;
+        _panelOpenSpring = new Spring(_panelOpenVal, target, speed);
+        EnsureLoop();
+    }
+
+    // =========================================================================
+    // Notched Mouse Wheel Handlers (Address Bar & Panel List)
+    // =========================================================================
+    private void OnAddressWheel(object sender, PointerRoutedEventArgs e)
+    {
+        if (_stageRoot is null || _addressBar is null || _addressBar.IsOpen ||
+            _addressPad?.Interacting == true || _addressDrag?.IsDragging == true)
+        {
+            return;
+        }
+
+        var props = e.GetCurrentPoint(_stageRoot).Properties;
+        if (!props.IsHorizontalMouseWheel)
+        {
+            if (_style == AddressBarStyle.Integrated && _panelOpenVal > 0.85f)
+            {
+                _workspaceView?.ScrollActiveListBy(-props.MouseWheelDelta * 0.45);
+                e.Handled = true;
+            }
+            return;
+        }
+        e.Handled = true;
+        var step = _addressWheel.Consume(props.MouseWheelDelta);
+        if (step == 0) return;
+        if (_panelOpenVal > 0.5f)
+        {
+            StepSpaceByDelta(step);
+        }
+        else
+        {
+            var maxIdx = Math.Max(0, _addressBar.SwipeCount - 1);
+            var baseIdx = _tabScrubActive && _tabFlightTargetIndex >= 0 ? _tabFlightTargetIndex : _addressBar.ActiveIndex;
+            var target = Math.Clamp(baseIdx + step, 0, maxIdx);
+            if (target != baseIdx)
+            {
+                if (!_tabScrubActive) _tabProgressVal = _addressBar.ActiveIndex;
+                _tabFlightVersion++;
+                _tabScrubActive = true;
+                TabScrubPreparingNeighbor?.Invoke(_addressBar.ActiveIndex);
+                _tabFlightTargetIndex = target;
+                _tabSpring = new Spring(_tabProgressVal, target, _tabSpring.Speed);
+                EnsureLoop();
+            }
+        }
+    }
+
+    private void OnListWheel(object sender, PointerRoutedEventArgs e)
+    {
+        if (_stageRoot is null || _listPad?.Interacting == true || _listDrag?.IsDragging == true)
+        {
+            return;
+        }
+
+        var props = e.GetCurrentPoint(_stageRoot).Properties;
+        if (!props.IsHorizontalMouseWheel) return;
+        StepSpaceByDelta(_listWheel.Consume(props.MouseWheelDelta));
+        e.Handled = true;
+    }
+
+    // =========================================================================
+    // 120Hz Compositor Frame Evaluation & Placement
+    // =========================================================================
+    private void EnsureLoop()
+    {
+        if (!_renderingHooked && !_disposed)
+        {
+            _renderingHooked = true;
             CompositionTarget.Rendering += OnCompositionRendering;
         }
     }
 
     private void OnCompositionRendering(object? sender, object e)
     {
-        if (_flight.Active)
+        var active = false;
+
+        if (_panelOpenSpring.Active)
         {
-            if (_axis == DragAxis.Horizontal)
+            _panelOpenVal = _panelOpenSpring.Step(0.0008f);
+            active |= _panelOpenSpring.Active;
+        }
+
+        if (_panelPoseSpring.Active)
+        {
+            _panelPoseVal = Math.Clamp(_panelPoseSpring.Step(0.0008f), 0, 1);
+            active |= _panelPoseSpring.Active;
+        }
+        if (_panelOpenVal == 0 && !_panelOpenSpring.Active && _panelPoseVal != 1)
+        {
+            _panelPoseVal = 1;
+            _panelPoseSpring = default;
+        }
+
+        if (_sidebarWidthSpring.Active)
+        {
+            _sidebarWidthVal = _sidebarWidthSpring.Step(0.05f);
+            active |= _sidebarWidthSpring.Active;
+        }
+
+        if (_verticalToolbarSpring.Active)
+        {
+            _verticalToolbarVal = _verticalToolbarSpring.Step(0.0008f);
+            active |= _verticalToolbarSpring.Active;
+        }
+
+        if (_forwardSpring.Active)
+        {
+            _forwardVal = _forwardSpring.Step(0.0008f);
+            active |= _forwardSpring.Active;
+        }
+
+        if (_editingSpring.Active)
+        {
+            _editingVal = _editingSpring.Step(0.0008f);
+            active |= _editingSpring.Active;
+        }
+
+        if (_minimizedSpring.Active)
+        {
+            _minimizedVal = _minimizedSpring.Step(0.0008f);
+            active |= _minimizedSpring.Active;
+        }
+
+        if (_rowHandoverDySpring.Active)
+        {
+            _rowHandoverDyVal = _rowHandoverDySpring.Step(0.05f);
+            active |= _rowHandoverDySpring.Active;
+        }
+
+        if (_tabSpring.Active)
+        {
+            _tabProgressVal = _tabSpring.Step(0.001f);
+            if (_addressBar is not null)
             {
-                ApplyScrubFrameVisuals(Math.Clamp(_flight.Step(0.001f), -1, 1));
-                if (!_flight.Active)
-                {
-                    var delta = -_flightDestination;
-                    _flightDestination = 0;
-                    _axis = DragAxis.None;
-                    _scrubProgress = 0;
-                    // ActivateTab publishes the new center metadata synchronously.
-                    if (delta != 0) TabScrubSettled?.Invoke(delta);
-                    _parallaxStage?.CancelImmediate();
-                    _bar?.EndPaging();
-                    _bar?.HoldGestureRegion(false);
-                }
+                _parallaxStage?.ApplyParallaxProgress(_addressBar.ActiveIndex - _tabProgressVal);
+            }
+
+            if (!_tabSpring.Active)
+            {
+                // Hold the final preview until the UI queue can start the handoff.
+                // Core notifications are synchronous and may start new springs.
+                var version = _tabFlightVersion;
+                _stageRoot?.DispatcherQueue.TryEnqueue(() => CompleteTabFlight(version));
             }
             else
             {
-                _drawerProgress = Math.Clamp(_flight.Step(0.001f), -0.06f, 1.05f);
-                ApplyHeroMorphVisualState(_drawerProgress);
-                if (!_flight.Active)
-                {
-                    _axis = DragAxis.None;
-                    FinishDrawer(_drawerProgress == 1);
-                }
+                active = true;
             }
         }
-        if (_scrollFollower.Active)
+
+        if (_spaceSpring.Active)
         {
-            _scrollShrinkProgress = _scrollFollower.Step(0.001f);
-            ApplyCapsuleScrollTransformImmediate(_scrollShrinkProgress);
+            ApplySpaceProgress(_spaceSpring.Step(0.001f));
+            if (!_spaceSpring.Active)
+            {
+                _spaceFlightTargetIndex = -1;
+            }
+            else
+            {
+                active = true;
+            }
         }
-        var paging = false;
-        foreach (var channel in _spaceChannels) paging |= channel.Step();
-        if (!paging && !_flight.Active && !_scrollFollower.Active)
+
+        EvaluateAndApplyFrame();
+
+        if (!active && _gesture == ActiveGestureKind.None)
         {
-            _isRenderingHooked = false;
+            _renderingHooked = false;
             CompositionTarget.Rendering -= OnCompositionRendering;
+            NotifySettled();
         }
     }
 
-    private static float Lerp(float a, float b, float t) => a + (b - a) * t;
-
-    private sealed class SpacePagingChannel : IDisposable
+    private void CompleteTabFlight(int version)
     {
-        private readonly ResponsiveMotionController _owner;
-        private readonly WorkspaceTabTreeView _view;
-        private readonly DragInput _drag;
-        private readonly TouchpadInput _listPad;
-        private readonly TouchpadInput _stripPad;
-        private readonly TouchpadInput _catchPad;
-        private int _flightDestination;
-        private long _lastNotch;
-        private bool TouchpadActive => _listPad.Interacting || _stripPad.Interacting || _catchPad.Interacting;
-        private Spring _flight;
-        private float _origin;
-
-        public SpacePagingChannel(ResponsiveMotionController owner, WorkspaceTabTreeView view)
+        if (_disposed || version != _tabFlightVersion || _addressBar is null) return;
+        var target = _tabFlightTargetIndex;
+        _tabFlightTargetIndex = -1;
+        _tabScrubActive = false;
+        if (target >= 0 && target != _addressBar.ActiveIndex)
         {
-            _owner = owner;
-            _view = view;
-            _drag = new DragInput(view, [view.TabListSwipeRegion, view.SpacesStripSwipeRegion, view.CatchRegion],
-                (_, dx, dy) => !TouchpadActive && dx > 8 && dx > dy * 1.4f ? DragAxis.Horizontal : DragAxis.None,
-                Begin, Move, Settle, () => _flight.Active);
-            TouchpadInput CreatePad(UIElement region) => new(region, false,
-                () => !_drag.IsDragging && !TouchpadActive, () => DragAxis.Horizontal, Begin, Move, Settle);
-            _listPad = CreatePad(view.TabListSwipeRegion);
-            _stripPad = CreatePad(view.SpacesStripSwipeRegion);
-            _catchPad = CreatePad(view.CatchRegion);
-            view.TabListSwipeRegion.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnWheel), true);
-            view.SpacesStripSwipeRegion.AddHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnWheel), true);
-            view.PagingReset += Reset;
+            if (target == _addressBar.SwipeCount - 1) NewTabSwipeCommitted?.Invoke();
+            else TabSwipeCommittedToIndex?.Invoke(target);
+        }
+        _parallaxStage?.CancelImmediate();
+        EvaluateAndApplyFrame();
+    }
+
+    private bool PagingMergedRows =>
+        _style == AddressBarStyle.Integrated && _panelOpenVal > 0.95f && _editingVal < 0.05f &&
+        _workspaceView is not null && MathF.Abs(_spaceProgressVal - _workspaceView.ActiveSpaceIndex) > 0.005f;
+
+    private Rect? TryResolveActiveMergedRowInStage(bool includeDy = true)
+    {
+        if (_style != AddressBarStyle.Integrated || _workspaceView is null || _panelBorder is null)
+        {
+            return null;
         }
 
-        public void ResetForBreakpoint() => _view.ResetPagingTrackOffset();
-
-        private void Reset()
+        if (!_workspaceView.TryGetActiveRowDockedBounds(_workspaceView, out var local))
         {
-            _drag.Finish();
-            if (_listPad.Interacting) _listPad.Cancel();
-            if (_stripPad.Interacting) _stripPad.Cancel();
-            if (_catchPad.Interacting) _catchPad.Cancel();
-            _flightDestination = 0;
-            _flight = default;
-            _origin = 0;
+            return null;
         }
 
-        private void Begin(DragAxis axis)
+        var panel = LastFrame.PanelBounds;
+        var dy = includeDy ? _rowHandoverDyVal : 0f;
+        var padding = LastFrame.PanelPadding;
+        return new Rect(panel.X + padding.Left + local.X, panel.Y + padding.Top + local.Y + dy,
+            Math.Max(1, panel.Width - padding.Left - padding.Right - local.X), local.Height);
+    }
+
+    private MergedRowScroll? GetScrollBinding()
+    {
+        if (_style != AddressBarStyle.Integrated || _panelOpenVal <= 0.98f || _editingVal >= 0.01f ||
+            _editingTarget || _gesture == ActiveGestureKind.PanelVerticalPull || !IsPanelOpen ||
+            _panelPoseSpring.Active || _rowHandoverDySpring.Active || _spaceScrubActive ||
+            _spaceSpring.Active || PagingMergedRows) return null;
+
+        return _workspaceView?.GetMergedRowScroll(LastFrame.PanelBounds.Y + LastFrame.PanelPadding.Top);
+    }
+
+    internal void OnListScroll()
+    {
+        if (_style != AddressBarStyle.Integrated || _panelOpenVal <= 0) return;
+        // Keep native caption holes and handover geometry current. The bound
+        // visual follows the manipulation independently of this UI sample.
+        if (_addressBar is not null && _panelOpenVal == 1 && _editingVal == 0 &&
+            !_rowHandoverDySpring.Active && !PagingMergedRows &&
+            TryResolveActiveMergedRowInStage() is { } row &&
+            row.Width == LastFrame.AddressBounds.Width && row.Height == LastFrame.AddressBounds.Height)
         {
-            _flight = default;
-            _origin = _view.PagingOffset;
-            _view.BeginPaging();
+            LastFrame = LastFrame with { OpenBounds = row, AddressBounds = row };
+            _addressBar.MoveMergedRow(row, GetScrollBinding());
+            return;
+        }
+        EvaluateAndApplyFrame();
+    }
+
+    public void EvaluateAndApplyFrame()
+    {
+        if (_stageRoot is null || _panelBorder is null || _addressBar is null ||
+            _stageRoot.ActualWidth <= 1 || _stageRoot.ActualHeight <= 1)
+        {
+            return;
         }
 
-        private void Move(float distance)
+        var w = (float)_stageRoot.ActualWidth;
+        var h = (float)_stageRoot.ActualHeight;
+
+        var input = new OnePanelGeometryInput(
+            StageWidth: w,
+            StageHeight: h,
+            IsWide: _isWide,
+            Style: _style,
+            Position: _position,
+            PanelOpen: _panelOpenVal,
+            SidebarWidth: _sidebarWidthVal,
+            VerticalToolbar: _verticalToolbarVal,
+            CanGoForward: _forwardVal,
+            Editing: _editingVal,
+            ScrollMinimized: _minimizedVal,
+            KeyboardHeight: _keyboardHeightDip,
+            SuggestionsHeight: _addressBar.DesiredSuggestionsHeight,
+            MinimizedTextWidth: _addressBar.MeasureCurrentAddressTextWidth(),
+            PanelPose: _panelPoseVal,
+            IslandReveal: _islandReveal);
+
+        var frame = OnePanelGeometry.Solve(in input);
+        LastFrame = frame;
+
+        // 1. Panel & Vertical Toolbar Column Partition
+        Canvas.SetLeft(_panelBorder, frame.PanelBounds.X);
+        Canvas.SetTop(_panelBorder, frame.PanelBounds.Y);
+        SetSize(_panelBorder, frame.PanelBounds.Width, frame.PanelBounds.Height);
+        if (_workspaceView is not null && _workspaceView.Margin != frame.PanelPadding)
+            _workspaceView.Margin = frame.PanelPadding;
+        _workspaceView?.AnchorList(frame.ListMotion);
+        if (TryResolveActiveMergedRowInStage() is { } mergedRow)
         {
-            var destination = _flightDestination;
-            var stride = _view.PagingStrideDip;
-            if (ContinuesFlight(destination, distance, _origin / stride))
-            {
-                _flightDestination = 0;
-                // BindViewModel is synchronous. Preserve capture and offset
-                // through this specific rebind only, including the strip.
-                _view.ContinuingSwipe = true;
-                try
-                {
-                    _owner.SpaceSwipeCommitted?.Invoke(-destination);
-                    _origin -= destination * stride;
-                }
-                finally
-                {
-                    _view.ContinuingSwipe = false;
-                }
-            }
-            var limit = _view.CanPageSpaces ? _view.PagingStrideDip : 32;
-            _view.SetPagingTrackOffset(Math.Clamp(_origin + distance, -limit, limit));
+            input = input with { ActiveMergedRowInStage = mergedRow };
+            LastFrame = frame = OnePanelGeometry.Solve(in input);
+        }
+        _panelVisual?.Properties.InsertVector3("Translation",
+            new Vector3(frame.PanelTranslateX, frame.PanelTranslateY, 24 * frame.PanelPose));
+        _panelBorder.IsHitTestVisible = _panelOpenVal > 0.35f || _gesture == ActiveGestureKind.PanelVerticalPull;
+        _panelBorder.Visibility = _panelOpenVal > 0 || _gesture == ActiveGestureKind.PanelVerticalPull
+            ? Visibility.Visible : Visibility.Collapsed;
+
+        if (_verticalColumnTint is not null && _verticalColumnVisual is not null)
+        {
+            _verticalColumnTint.Width = OnePanelGeometry.Column * frame.VerticalColumnOpacity;
+            _verticalColumnVisual.Opacity = frame.VerticalColumnOpacity;
+            _verticalColumnTint.Visibility = frame.VerticalColumnOpacity > 0.005f ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        private void OnWheel(object sender, PointerRoutedEventArgs e)
+        if (_panelGrabHandle is not null)
         {
-            var props = e.GetCurrentPoint(_view).Properties;
-            if (_drag.IsDragging || TouchpadActive || _flight.Active || !props.IsHorizontalMouseWheel ||
-                !AcceptNotch(props.MouseWheelDelta, ref _lastNotch)) return;
-            Begin(DragAxis.Horizontal);
-            _flightDestination = _view.CanPageSpaces ? -Math.Sign(props.MouseWheelDelta) : 0;
-            _flight = new Spring(_origin, _flightDestination * _view.PagingStrideDip, 0);
-            _owner.EnsureRenderingLoopActive();
-            e.Handled = true;
+            _panelGrabHandle.Visibility = frame.PanelPose > 0.01f ? Visibility.Visible : Visibility.Collapsed;
+            _panelGrabHandle.Opacity = frame.PanelPose;
+            _panelGrabHandle.IsHitTestVisible = IsLiftedPose;
+            _panelGrabHandle.VerticalAlignment = _position == AddressBarPosition.Top
+                ? VerticalAlignment.Bottom
+                : VerticalAlignment.Top;
         }
 
-        private void Settle(float velocity)
+        if (_pageDimScrim is not null && _pageDimVisual is not null)
         {
-            var stride = _view.PagingStrideDip;
-            var target = _view.CanPageSpaces ? Snap(_view.PagingOffset / stride, velocity / stride, _flightDestination) : 0;
-            _flightDestination = target;
-            _flight = new Spring(_view.PagingOffset, target * stride, velocity);
-            _owner.EnsureRenderingLoopActive();
+            _pageDimVisual.Opacity = frame.PageDimOpacity;
+            var dimActive = IsLiftedPose && _panelOpenVal > 0.25f;
+            _pageDimScrim.IsHitTestVisible = dimActive;
+            _pageDimScrim.Visibility = frame.PageDimOpacity > 0.005f ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        public bool Step()
+        // 2. Sidebar Edge Grip (Wide Mode)
+        if (_sidebarEdgeGrip is not null)
         {
-            if (!_flight.Active) return false;
-            var x = _flight.Step(0.35f);
-            _view.SetPagingTrackOffset(Math.Clamp(x, -_view.PagingStrideDip, _view.PagingStrideDip));
-            if (_flight.Active) return true;
-
-            // SwitchSpace publishes synchronously. The new panes and the zero offset
-            // must be presented together, even when the host declines the commit.
-            try
-            {
-                if (x != 0) _owner.SpaceSwipeCommitted?.Invoke(-Math.Sign(x));
-            }
-            finally
-            {
-                if (_view.IsPaging) _view.ResetPagingTrackOffset();
-            }
-            return false;
+            Canvas.SetLeft(_sidebarEdgeGrip, frame.EdgeGripBounds.X);
+            Canvas.SetTop(_sidebarEdgeGrip, frame.EdgeGripBounds.Y);
+            _sidebarEdgeGrip.Width = frame.EdgeGripBounds.Width;
+            _sidebarEdgeGrip.Height = frame.EdgeGripBounds.Height;
+            _sidebarEdgeGrip.Visibility = _isWide && _sidebarCollapsible && _editingVal < 0.5f
+                ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        public void Dispose()
+        // 3. Continuous Transforming Toolbar Controls (Back, Forward, Horizontal/Vertical Space Strip, More)
+        PlaceFloatingElement(_backButton, _backVisual, frame.BackBounds,
+            frame.ToolbarOpacity * (_canGoBack ? 1f : 0.55f), frame.ToolbarScale);
+        PlaceFloatingElement(_forwardButton, _forwardVisual, frame.ForwardBounds, frame.ForwardOpacity, frame.ForwardScale);
+        PlaceFloatingElement(_moreButton, _moreVisual, frame.MoreBounds, frame.ToolbarOpacity, frame.ToolbarScale);
+
+        if (_horizontalStrip is not null && _horizontalStripVisual is not null)
         {
-            _view.PagingReset -= Reset;
-            _drag.Dispose();
-            _listPad.Dispose();
-            _stripPad.Dispose();
-            _catchPad.Dispose();
-            _view.TabListSwipeRegion.RemoveHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnWheel));
-            _view.SpacesStripSwipeRegion.RemoveHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnWheel));
+            _horizontalStrip.IsEmbeddedFlat = frame.IsEmbeddedFlat;
+            _horizontalStrip.SetFold(frame.StripFold);
+            PlaceFloatingElement(_horizontalStrip, _horizontalStripVisual, frame.HorizontalStripBounds, frame.HorizontalStripOpacity, 1f);
         }
+
+        if (_verticalStrip is not null && _verticalStripVisual is not null)
+        {
+            _verticalStrip.SetVerticalLens((float)frame.VerticalStripBounds.Height, frame.VerticalLensMid);
+            PlaceFloatingElement(_verticalStrip, _verticalStripVisual, frame.VerticalStripBounds, frame.VerticalStripOpacity, 1f);
+        }
+
+        // 4. Single Rounded-Rectangle Address Bar
+        var swap = PagingMergedRows;
+        _workspaceView?.ShowMergedRows(swap, frame.IsEmbeddedFlat);
+        var addressFrame = new AddressBarLayoutFrame(
+            SlotBounds: frame.AddressBounds,
+            CornerRadius: frame.AddressCornerRadius,
+            EditBlend: frame.SuggestionsOpacity,
+            MergedRowBlend: frame.MergedRowBlend,
+            MinimizedBlend: frame.MinimizedBlend,
+            IsEmbeddedFlat: frame.IsEmbeddedFlat,
+            SuggestionsBounds: frame.SuggestionsBounds,
+            SuggestionsAbove: frame.SuggestionsAbove,
+            IsVisible: !swap,
+            RestWidth: frame.RestWidth);
+
+        var swipeProgress = _tabScrubActive ? _tabProgressVal : _addressBar.ActiveIndex;
+        var embedded = Math.Clamp(_panelOpenVal, 0, 1) * (1 - frame.PanelPose) * (1 - frame.SuggestionsOpacity);
+        var overList = _style == AddressBarStyle.Integrated && _panelOpenVal > 0;
+        _addressBar.ApplyLayoutFrame(in addressFrame, swipeProgress, _inputMode, GetScrollBinding(), embedded, overList);
+
+        _frameApplied?.Invoke(frame);
+
+        if (!_renderingHooked && _gesture == ActiveGestureKind.None)
+        {
+            NotifySettled();
+        }
+    }
+
+    private static void SetSize(FrameworkElement element, double width, double height)
+    {
+        var w = Math.Max(0, width);
+        var h = Math.Max(0, height);
+        if (double.IsNaN(element.Width) || Math.Abs(element.Width - w) > 0.1) element.Width = w;
+        if (double.IsNaN(element.Height) || Math.Abs(element.Height - h) > 0.1) element.Height = h;
+    }
+
+    private static void PlaceFloatingElement(
+        FrameworkElement? element,
+        Visual? visual,
+        Rect bounds,
+        float opacity,
+        float scale)
+    {
+        if (element is null || visual is null) return;
+        SetSize(element, bounds.Width, bounds.Height);
+        visual.CenterPoint = new Vector3((float)bounds.Width * 0.5f, (float)bounds.Height * 0.5f, 0f);
+        visual.Properties.InsertVector3("Translation", new Vector3((float)bounds.X, (float)bounds.Y, 0f));
+        visual.Scale = new Vector3(scale, scale, 1f);
+        visual.Opacity = Math.Clamp(opacity, 0f, 1f);
+        var visible = opacity > 0.01f && bounds.Width > 0.5 && bounds.Height > 0.5;
+        element.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+        element.IsHitTestVisible = opacity > 0.5f;
+    }
+
+    private void NotifySettled()
+    {
+        MotionSettled?.Invoke();
+        var topLayout = LastFrame.SettledTopLayoutClearanceDip;
+        var topFixed = LastFrame.SettledTopFixedClearanceDip;
+        var bottomLayout = LastFrame.SettledBottomLayoutClearanceDip;
+        var bottomFixed = LastFrame.SettledBottomFixedClearanceDip;
+        var clearance = (topLayout, topFixed, bottomLayout, bottomFixed);
+        if (_lastSettledClearance == clearance) return;
+        _lastSettledClearance = clearance;
+        _settledClearanceCallback?.Invoke(topLayout, topFixed, bottomLayout, bottomFixed);
     }
 
     public void Dispose()
     {
         if (_disposed) return;
         _disposed = true;
-        _drag?.Dispose();
-        _pad?.Dispose();
-        _capsuleElement?.RemoveHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnWheel));
-        _drawerHandleElement?.RemoveHandler(UIElement.PointerWheelChangedEvent, new PointerEventHandler(OnWheel));
-        foreach (var channel in _spaceChannels) channel.Dispose();
-        _spaceChannels.Clear();
-        if (_isRenderingHooked) CompositionTarget.Rendering -= OnCompositionRendering;
+
+        if (_renderingHooked)
+        {
+            _renderingHooked = false;
+            CompositionTarget.Rendering -= OnCompositionRendering;
+        }
+
+        _addressDrag?.Dispose();
+        _addressPad?.Dispose();
+        _handleDrag?.Dispose();
+        _listDrag?.Dispose();
+        _listPad?.Dispose();
+        _edgeGripDrag?.Dispose();
+
+        _addressBar?.InputRegion.RemoveHandler(UIElement.PointerWheelChangedEvent, _addressWheelHandler);
+        _workspaceView?.TabListSwipeRegion.RemoveHandler(UIElement.PointerWheelChangedEvent, _listWheelHandler);
+
+        foreach (var strip in new[] { _horizontalStrip, _verticalStrip })
+        {
+            if (strip is null) continue;
+            strip.StripScrubMoved -= OnStripScrubMoved;
+            strip.StripScrubReleased -= OnStripScrubReleased;
+            strip.SpaceClicked -= OnStripSpaceClicked;
+            strip.SpaceWheelStepped -= StepSpaceByDelta;
+        }
     }
 }
 

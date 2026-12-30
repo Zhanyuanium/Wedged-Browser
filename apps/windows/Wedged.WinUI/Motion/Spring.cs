@@ -8,14 +8,15 @@ internal struct Spring(float start, float target, float velocity, float omega = 
 {
     internal const float Omega = 26;
     private readonly long _startTime = Stopwatch.GetTimestamp();
-    public float Speed { get; private set; }
+    private readonly float _initialVelocity = velocity;
+    public float Speed { get; private set; } = velocity;
     public bool Active { get; private set; } = true;
 
     public float Step(float epsilon)
     {
         if (!Active) return target;
         var t = (float)Stopwatch.GetElapsedTime(_startTime).TotalSeconds;
-        var b = velocity + omega * (start - target);
+        var b = _initialVelocity + omega * (start - target);
         var decay = MathF.Exp(-omega * t);
         var displacement = (start - target + b * t) * decay;
         var speed = b * decay - omega * displacement;

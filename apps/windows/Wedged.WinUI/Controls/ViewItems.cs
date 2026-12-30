@@ -1,12 +1,72 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
-using Microsoft.UI;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Wedged.WinUI.Contracts;
 using Windows.UI;
+using Colors = Microsoft.UI.Colors;
 
 namespace Wedged.WinUI.Controls;
+
+public enum ChromeInputMode
+{
+    Pointer = 0,
+    Touch = 1,
+}
+
+/// <summary>
+/// Clean UI localization helper (Chinese on zh-* OS UI culture, English otherwise).
+/// AutomationIds remain invariant English identifiers across all locales.
+/// </summary>
+public static class WedgedStrings
+{
+    public static bool IsChinese =>
+        string.Equals(CultureInfo.CurrentUICulture.TwoLetterISOLanguageName, "zh", StringComparison.OrdinalIgnoreCase);
+
+    public static string Pick(string zh, string en) => IsChinese ? zh : en;
+
+    public static string NewTab => Pick("新建标签页", "New Tab");
+    public static string NewSpace => Pick("新空间", "New Space");
+    public static string CreateSpace => Pick("创建空间", "Create Space");
+    public static string Create => Pick("创建", "Create");
+    public static string SearchOrEnterAddress => Pick("输入网址或搜索", "Search or enter address");
+    public static string Back => Pick("返回", "Back");
+    public static string Forward => Pick("前进", "Forward");
+    public static string Reload => Pick("刷新", "Reload");
+    public static string ClearOrCancel => Pick("清除或取消", "Clear or cancel");
+    public static string More => Pick("更多", "More");
+    public static string CloseTab => Pick("关闭标签页", "Close Tab");
+    public static string NoMoreHistory => Pick("没有更多历史", "No more history");
+
+    // 07 §6 Page Menu (Address Bar)
+    public static string Share => Pick("分享", "Share");
+    public static string CopyLink => Pick("复制链接", "Copy Link");
+    public static string PinTab => Pick("固定标签页", "Pin Tab");
+    public static string UnpinTab => Pick("取消固定标签页", "Unpin Tab");
+    public static string FindInPage => Pick("在页面中查找", "Find in Page");
+    public static string ContentBlocking => Pick("内容拦截", "Content Blocking");
+    public static string Extensions => Pick("扩展", "Extensions");
+    public static string InstallAsWebApp => Pick("安装为 Web App", "Install as Web App");
+    public static string DeveloperTools => Pick("开发者工具", "Developer Tools");
+
+    // 07 §6 More Menu
+    public static string ThisPage => Pick("此页面", "This Page");
+    public static string PrivateWindow => Pick("无痕窗口", "Private Window");
+    public static string History => Pick("历史记录", "History");
+    public static string Downloads => Pick("下载内容", "Downloads");
+    public static string NewWindow => Pick("新建窗口", "New Window");
+    public static string OpenTabList => Pick("展开标签页", "Open Tab List");
+    public static string CloseTabList => Pick("收起标签页", "Close Tab List");
+    public static string OpenOrCloseTabList => Pick("展开 / 收起标签页", "Open / Close Tab List");
+    public static string Settings => Pick("设置", "Settings");
+
+    // Settings Readable Labels
+    public static string StyleSeparate => Pick("独立（默认）", "Separate (default)");
+    public static string StyleMerged => Pick("融入标签页", "Merged into tab");
+    public static string PositionBottom => Pick("底部（默认）", "Bottom (default)");
+    public static string PositionTop => Pick("顶部", "Top");
+}
 
 /// <summary>
 /// Zero-reflection, Native AOT friendly display helpers and view items for {x:Bind}.
@@ -49,41 +109,47 @@ public static class WedgedUiHelpers
     public static Color WithAlpha(Color color, byte alpha) =>
         Color.FromArgb(alpha, color.R, color.G, color.B);
 
-    public static string ExtractDisplayHost(string? url)
+    public static string ExtractDisplayHost(string? url) => ExtractDisplayAddress(url);
+
+    public static string ExtractDisplayAddress(string? url)
     {
-        if (string.IsNullOrWhiteSpace(url))
+        if (IsBlankOrNewTabUrl(url))
         {
-            return "New Tab";
+            return WedgedStrings.SearchOrEnterAddress;
         }
 
-        if (Uri.TryCreate(url, UriKind.Absolute, out var uri))
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri))
         {
-            if (uri.IsFile)
-            {
-                return LocalFileUri.GetDisplayTitle(url);
-            }
-
-            if (uri.Host.EndsWith(".local.wedged.invalid", StringComparison.OrdinalIgnoreCase))
-            {
-                var path = uri.AbsolutePath.Trim('/');
-                return string.IsNullOrEmpty(path) ? "Local Project" : $"Local · {path}";
-            }
-
-            if (!string.IsNullOrEmpty(uri.Host))
-            {
-                return uri.Host.StartsWith("www.", StringComparison.OrdinalIgnoreCase)
-                    ? uri.Host[4..]
-                    : uri.Host;
-            }
+            return WedgedStrings.SearchOrEnterAddress;
         }
 
-        return url;
+        if (uri.IsFile)
+        {
+            return LocalFileUri.GetDisplayTitle(url);
+        }
+
+        var host = uri.Host;
+        if (host.EndsWith(".local.wedged.invalid", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Local";
+        }
+
+        if (host.Length == 0) return $"{uri.Scheme}:";
+        if (host.Length > 4 && host.StartsWith("www.", StringComparison.OrdinalIgnoreCase))
+            host = host[4..];
+        return uri.IsDefaultPort ? host : $"{host}:{uri.Port}";
+    }
+
+    public static string DisplayPageTitle(string? title, string? url)
+    {
+        if (IsBlankOrNewTabUrl(url)) return WedgedStrings.NewTab;
+        return string.IsNullOrWhiteSpace(title) || title == url ? ExtractDisplayAddress(url) : title;
     }
 
     public static string ExtractMonogram(string? title, string? url)
     {
         var source = ExtractDisplayHost(url);
-        if (string.IsNullOrWhiteSpace(source) || source == "New Tab")
+        if (source == WedgedStrings.SearchOrEnterAddress)
         {
             source = string.IsNullOrWhiteSpace(title) ? "W" : title.Trim();
         }
@@ -99,14 +165,54 @@ public static class WedgedUiHelpers
         return "W";
     }
 
-    public static bool IsSecureUrl(string? url)
+    public static string ExtractSpaceInitial(string? name)
     {
-        if (string.IsNullOrWhiteSpace(url))
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return "S";
+        }
+
+        var trimmed = name.Trim();
+        var info = new StringInfo(trimmed);
+        return info.LengthInTextElements > 0 ? info.SubstringByTextElements(0, 1).ToUpperInvariant() : "S";
+    }
+
+    /// <summary>
+    /// Returns true for plaintext HTTP remote sites (07 §2.2: insecure sites turn the address red
+    /// AND replace the site icon with a warning mark). Blank/new-tab/local/HTTPS URLs are not flagged.
+    /// </summary>
+    public static bool IsInsecureWebUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url) || !Uri.TryCreate(url, UriKind.Absolute, out var uri))
         {
             return false;
         }
 
-        return url.StartsWith("https://", StringComparison.OrdinalIgnoreCase);
+        if (!string.Equals(uri.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        if (uri.IsLoopback || uri.Host.EndsWith(".local.wedged.invalid", StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    public static bool IsBlankOrNewTabUrl([NotNullWhen(false)] string? url) =>
+        string.IsNullOrWhiteSpace(url) ||
+        string.Equals(url, "about:blank", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(url, "about:newtab", StringComparison.OrdinalIgnoreCase);
+
+    public static Brush TryGetThemeBrush(string key, Color fallback)
+    {
+        if (Application.Current?.Resources.TryGetValue(key, out var val) == true && val is Brush brush)
+        {
+            return brush;
+        }
+        return new SolidColorBrush(fallback);
     }
 
     public static string FormatBytes(long bytes)
@@ -147,37 +253,34 @@ public static class WedgedUiHelpers
 
     public static string GetSuggestionKindLabel(OmniBarSuggestionKind kind) => kind switch
     {
-        OmniBarSuggestionKind.NavigateUrl => "URL",
-        OmniBarSuggestionKind.WebSearch => "Search",
-        OmniBarSuggestionKind.OpenTab => "Switch Tab",
-        OmniBarSuggestionKind.History => "History",
-        OmniBarSuggestionKind.Bookmark => "Bookmark",
-        OmniBarSuggestionKind.Command => "Command",
-        OmniBarSuggestionKind.LocalProject => "Local",
-        _ => "Open",
+        OmniBarSuggestionKind.NavigateUrl => WedgedStrings.Pick("打开网址", "Continue"),
+        OmniBarSuggestionKind.WebSearch => WedgedStrings.Pick("搜索", "Search"),
+        OmniBarSuggestionKind.OpenTab => WedgedStrings.Pick("已打开的标签页", "Open tab"),
+        OmniBarSuggestionKind.History => WedgedStrings.Pick("历史", "History"),
+        OmniBarSuggestionKind.Bookmark => WedgedStrings.Pick("书签", "Bookmark"),
+        OmniBarSuggestionKind.Command => WedgedStrings.Pick("命令", "Command"),
+        OmniBarSuggestionKind.LocalProject => WedgedStrings.Pick("本地文件", "Local"),
+        _ => WedgedStrings.Pick("打开", "Open"),
     };
 }
 
 public sealed class TabDisplayItem
 {
-    public TabDisplayItem(TabNodeSnapshot snapshot, Color spaceAccent)
+    public TabDisplayItem(
+        TabNodeSnapshot snapshot,
+        Color spaceAccent,
+        bool merged = false)
     {
-        Snapshot = snapshot;
         Id = snapshot.Id;
-        Title = string.IsNullOrWhiteSpace(snapshot.Title)
-            ? WedgedUiHelpers.ExtractDisplayHost(snapshot.Url)
-            : snapshot.Title;
-        Host = WedgedUiHelpers.ExtractDisplayHost(snapshot.Url);
+        Title = WedgedUiHelpers.DisplayPageTitle(snapshot.Title, snapshot.Url);
+        IsInsecure = WedgedUiHelpers.IsInsecureWebUrl(snapshot.Url);
         Monogram = WedgedUiHelpers.ExtractMonogram(snapshot.Title, snapshot.Url);
-        IsActive = snapshot.IsActive;
-        IsPinned = snapshot.IsPinned;
         IsLoading = snapshot.IsLoading;
-        IsAudible = snapshot.IsAudible;
-        IsMuted = snapshot.IsMuted;
-        MemoryTier = snapshot.MemoryTier;
-        IndentMargin = new Thickness(Math.Clamp(snapshot.Depth, 0, 5) * 14, 0, 0, 0);
+        RowHeight = merged ? 52.0 : 38.0;
+        IndentMargin = new Thickness(Math.Clamp(snapshot.Depth, 0, 5) * 16, 0, 0, 0);
 
-        if (!string.IsNullOrWhiteSpace(snapshot.FaviconUrl) &&
+        if (!IsInsecure &&
+            !string.IsNullOrWhiteSpace(snapshot.FaviconUrl) &&
             Uri.TryCreate(snapshot.FaviconUrl, UriKind.Absolute, out var favUri) &&
             (favUri.Scheme == Uri.UriSchemeHttp || favUri.Scheme == Uri.UriSchemeHttps || favUri.Scheme == "ms-appx"))
         {
@@ -185,15 +288,19 @@ public sealed class TabDisplayItem
             HasFavicon = true;
         }
 
-        AccentStrokeBrush = snapshot.IsActive
-            ? new SolidColorBrush(WedgedUiHelpers.WithAlpha(spaceAccent, 210))
+        RowBackground = snapshot.IsActive
+            ? WedgedUiHelpers.TryGetThemeBrush("WedgedRowSelectedBrush", Color.FromArgb(22, 255, 255, 255))
             : new SolidColorBrush(Colors.Transparent);
 
-        ActiveGlowBrush = snapshot.IsActive
-            ? new SolidColorBrush(WedgedUiHelpers.WithAlpha(spaceAccent, 42))
-            : new SolidColorBrush(Colors.Transparent);
+        PinnedTileBackground = snapshot.IsActive
+            ? WedgedUiHelpers.TryGetThemeBrush("WedgedPinnedTileSelectedBrush", WedgedUiHelpers.WithAlpha(spaceAccent, 52))
+            : WedgedUiHelpers.TryGetThemeBrush("WedgedPinnedTileFillBrush", Color.FromArgb(18, 128, 136, 150));
 
-        AccentDotBrush = new SolidColorBrush(spaceAccent);
+        MonogramBadgeBackground = IsInsecure
+            ? new SolidColorBrush(Color.FromArgb(44, 229, 72, 77))
+            : new SolidColorBrush(WedgedUiHelpers.WithAlpha(spaceAccent, 44));
+
+        ReloadGlyph = snapshot.IsLoading ? "\uE711" : "\uE72C";
 
         MemoryDotVisibility = snapshot.MemoryTier == TabMemoryTier.Active
             ? Visibility.Collapsed
@@ -206,93 +313,45 @@ public sealed class TabDisplayItem
             _ => new SolidColorBrush(Colors.Transparent),
         };
 
-        MemoryTierTooltip = snapshot.MemoryTier switch
-        {
-            TabMemoryTier.Suspended => "Suspended (Low RAM)",
-            TabMemoryTier.Disposed => "Disposed (Snapshot Restorable)",
-            _ => "Active",
-        };
-
         TitleOpacity = snapshot.MemoryTier switch
         {
-            TabMemoryTier.Suspended => 0.72,
-            TabMemoryTier.Disposed => 0.54,
+            TabMemoryTier.Suspended => 0.75,
+            TabMemoryTier.Disposed => 0.56,
             _ => 1.0,
         };
 
         AudioVisibility = (snapshot.IsAudible || snapshot.IsMuted) ? Visibility.Visible : Visibility.Collapsed;
         AudioGlyph = snapshot.IsMuted ? "\uE74F" : "\uE767";
         LoadingVisibility = snapshot.IsLoading ? Visibility.Visible : Visibility.Collapsed;
-        MonogramVisibility = (!snapshot.IsLoading && !HasFavicon) ? Visibility.Visible : Visibility.Collapsed;
-        FaviconVisibility = (!snapshot.IsLoading && HasFavicon) ? Visibility.Visible : Visibility.Collapsed;
+        InsecureIconVisibility = (!snapshot.IsLoading && IsInsecure) ? Visibility.Visible : Visibility.Collapsed;
+        FaviconVisibility = (!snapshot.IsLoading && !IsInsecure && HasFavicon) ? Visibility.Visible : Visibility.Collapsed;
+        MonogramVisibility = (!snapshot.IsLoading && !IsInsecure && !HasFavicon) ? Visibility.Visible : Visibility.Collapsed;
         ActiveIndicatorVisibility = snapshot.IsActive ? Visibility.Visible : Visibility.Collapsed;
-        PinnedTileBackground = snapshot.IsActive
-            ? new SolidColorBrush(WedgedUiHelpers.WithAlpha(spaceAccent, 48))
-            : new SolidColorBrush(Color.FromArgb(20, 128, 136, 150));
     }
 
-    public TabNodeSnapshot Snapshot { get; }
     public string Id { get; }
     public string Title { get; }
-    public string Host { get; }
+    public bool IsInsecure { get; }
     public string Monogram { get; }
-    public bool IsActive { get; }
-    public bool IsPinned { get; }
     public bool IsLoading { get; }
-    public bool IsAudible { get; }
-    public bool IsMuted { get; }
-    public TabMemoryTier MemoryTier { get; }
+    public double RowHeight { get; }
     public Thickness IndentMargin { get; }
     public ImageSource? FaviconSource { get; }
     public bool HasFavicon { get; }
-    public Brush AccentStrokeBrush { get; }
-    public Brush ActiveGlowBrush { get; }
-    public Brush AccentDotBrush { get; }
+    public Brush RowBackground { get; }
     public Brush PinnedTileBackground { get; }
+    public Brush MonogramBadgeBackground { get; }
+    public string ReloadGlyph { get; }
     public Visibility MemoryDotVisibility { get; }
     public Brush MemoryDotBrush { get; }
-    public string MemoryTierTooltip { get; }
     public double TitleOpacity { get; }
     public Visibility AudioVisibility { get; }
     public string AudioGlyph { get; }
     public Visibility LoadingVisibility { get; }
+    public Visibility InsecureIconVisibility { get; }
     public Visibility MonogramVisibility { get; }
     public Visibility FaviconVisibility { get; }
     public Visibility ActiveIndicatorVisibility { get; }
-}
-
-public sealed class SpaceDisplayItem
-{
-    public SpaceDisplayItem(SpaceSnapshot snapshot, bool isActive)
-    {
-        Snapshot = snapshot;
-        Id = snapshot.Id;
-        Name = snapshot.Name;
-        IconGlyph = string.IsNullOrWhiteSpace(snapshot.IconGlyph) ? "\uE774" : snapshot.IconGlyph;
-        IsActive = isActive;
-        AccentColor = WedgedUiHelpers.ParseHexColor(snapshot.AccentHex, Color.FromArgb(255, 76, 194, 255));
-        AccentBrush = new SolidColorBrush(AccentColor);
-        PillBackground = isActive
-            ? new SolidColorBrush(WedgedUiHelpers.WithAlpha(AccentColor, 56))
-            : new SolidColorBrush(Colors.Transparent);
-        PillBorderBrush = isActive
-            ? new SolidColorBrush(WedgedUiHelpers.WithAlpha(AccentColor, 170))
-            : new SolidColorBrush(Colors.Transparent);
-        TabCount = snapshot.PinnedTabs.Count + snapshot.TreeTabs.Count;
-        IconOpacity = isActive ? 1.0 : 0.62;
-    }
-
-    public SpaceSnapshot Snapshot { get; }
-    public string Id { get; }
-    public string Name { get; }
-    public string IconGlyph { get; }
-    public bool IsActive { get; }
-    public Color AccentColor { get; }
-    public Brush AccentBrush { get; }
-    public Brush PillBackground { get; }
-    public Brush PillBorderBrush { get; }
-    public int TabCount { get; }
-    public double IconOpacity { get; }
 }
 
 public sealed class OmniBarDisplayItem
@@ -311,30 +370,27 @@ public sealed class OmniBarDisplayItem
     public string Subtitle { get; }
     public string Glyph { get; }
     public string KindBadge { get; }
+    public Visibility OpenTabVisibility => Suggestion.Kind == OmniBarSuggestionKind.OpenTab
+        ? Visibility.Visible : Visibility.Collapsed;
+    public string OpenTabLabel => WedgedStrings.Pick("已打开", "Open");
 }
 
 public sealed class ExtensionDisplayItem
 {
     public ExtensionDisplayItem(InstalledExtensionInfo info)
     {
-        Info = info;
         ExtensionId = info.ExtensionId;
         Name = string.IsNullOrWhiteSpace(info.Name) ? info.ExtensionId : info.Name;
         Version = $"v{info.Version}";
         Description = string.IsNullOrWhiteSpace(info.Description) ? "MV3 Extension" : info.Description;
         Enabled = info.Enabled;
-        HasPopup = !string.IsNullOrWhiteSpace(info.DefaultPopupPath);
-        PopupVisibility = HasPopup ? Visibility.Visible : Visibility.Collapsed;
         Monogram = WedgedUiHelpers.ExtractMonogram(Name, null);
     }
 
-    public InstalledExtensionInfo Info { get; }
     public string ExtensionId { get; }
     public string Name { get; }
     public string Version { get; }
     public string Description { get; }
     public bool Enabled { get; }
-    public bool HasPopup { get; }
-    public Visibility PopupVisibility { get; }
     public string Monogram { get; }
 }

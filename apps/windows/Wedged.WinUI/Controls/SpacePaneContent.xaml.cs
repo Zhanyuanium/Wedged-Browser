@@ -1,299 +1,552 @@
+using Microsoft.UI.Composition;
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Wedged.WinUI.Contracts;
+using Wedged.WinUI.Motion;
 using Windows.Foundation;
 using Windows.UI;
 
 namespace Wedged.WinUI.Controls;
 
-/// <summary>
-/// Renders a single Space's complete header, pinned grid, hierarchical vertical tab tree, and + New Tab button.
-/// Instantiated 3x inside <see cref="WorkspaceTabTreeView"/> (Prev / Current / Next) for true continuous Space paging.
-/// </summary>
+internal readonly record struct MergedRowScroll(
+    CompositionPropertySet Scroller, double RowContentY, double Gravity, double ViewportTopInStage,
+    double ViewportHeight, double RowHeight, double ScrollableHeight);
+
 public sealed partial class SpacePaneContent : UserControl
 {
-    private int _activePinnedIndex = -1;
-    private int _activeTreeIndex = -1;
-    private UIElement? _lastMorphHiddenRow;
+    private readonly SpacePaneLayout _pins = new(pinned: true);
+    private readonly SpacePaneLayout _rows = new(pinned: false);
+    private readonly Dictionary<Grid, Button> _closeButtons = [];
+    private readonly EdgeDissolveMask _listEdges;
+    private readonly EdgeDissolveMask _pinEdges;
+    private SpaceSnapshot? _space;
+    private AddressBarStyle _style;
+    private AddressBarPosition _position;
+    private ChromeInputMode _mode;
+    private Grid? _hoveredRow;
+    private int _activeIndex = -1;
+    private string? _lastActiveId;
+    private CapsuleFace? _mergedFace;
+    private AddressBarLayoutFrame? _placedFrame;
+    private bool _alignOnLoad = true;
+    private bool _revealAfterLayout;
+    private ListMotion _motion;
+    private double? _anchorOffset;
+    private Rect _lastMergedBounds;
+    private CompositionPropertySet? _scroller;
+    private double _pressY;
+    private uint? _listPointer;
+    internal bool CanPullList { get; private set; }
 
     public event Action<string>? TabActivated;
     public event Action<string>? TabClosed;
     public event Action? NewTabRequested;
     public event Action<FrameworkElement, string, Point>? TabRightTappedRequested;
+    public event Action? LayoutGeometryChanged;
+    public event Action? ScrollPositionChanged;
 
-    /// <summary>
-    /// Tight content panel wrapping ONLY actual tab items &amp; New Tab button (never empty space below).
-    /// </summary>
     public FrameworkElement TabListSwipeAreaElement => TabListSwipeArea;
-
     public FrameworkElement ScrollClipElement => TabsScrollViewer;
+    internal FrameworkElement PinRegion => PinnedSection;
 
     public SpacePaneContent()
     {
         InitializeComponent();
-        var pins = new SpacePaneLayout(pinned: true);
-        var rows = new SpacePaneLayout(pinned: false);
-        PinnedTabsRepeater.Layout = pins;
-        TreeTabsRepeater.Layout = rows;
+        NewTabLabel.Text = WedgedStrings.NewTab;
+        AutomationProperties.SetName(NewTabActionButton, WedgedStrings.NewTab);
+        PinnedTabsRepeater.Layout = _pins;
+        TreeTabsRepeater.Layout = _rows;
+        TreeTabsRepeater.ElementPrepared += OnRowPrepared;
+        TreeTabsRepeater.ElementClearing += OnRowClearing;
+        _listEdges = new EdgeDissolveMask(ListEdges, Orientation.Vertical, TabsScrollViewer);
+        _pinEdges = new EdgeDissolveMask(PinEdges, Orientation.Vertical, PinsScrollViewer);
+
+        PaneRoot.SizeChanged += (_, e) => PinnedSection.MaxHeight = Math.Max(0, e.NewSize.Height * 0.45);
+        PinsScrollViewer.SizeChanged += (_, e) =>
+        {
+            _pins.SetViewportSize(e.NewSize.Width, e.NewSize.Height);
+            RefreshPinEdges();
+            LayoutGeometryChanged?.Invoke();
+        };
+        PinsScrollViewer.ViewChanged += (_, _) => RefreshPinEdges();
+        PinnedTabsRepeater.SizeChanged += (_, _) => RefreshPinEdges();
         TabsScrollViewer.SizeChanged += (_, e) =>
         {
-            pins.SetViewportHeight(e.NewSize.Height);
-            rows.SetViewportHeight(e.NewSize.Height);
+            ListExtent.MinHeight = e.NewSize.Height;
+            _rows.SetViewportSize(e.NewSize.Width, e.NewSize.Height);
+            RefreshListEdges();
+            LayoutGeometryChanged?.Invoke();
+        };
+        ListExtent.SizeChanged += (_, _) => RefreshListEdges();
+        TabsScrollViewer.ViewChanged += (_, e) =>
+        {
+            if (e.IsIntermediate && _anchorOffset.HasValue)
+                _anchorOffset = TabsScrollViewer.VerticalOffset;
+            RefreshListEdges();
+            ScrollPositionChanged?.Invoke();
+        };
+        TabListSwipeArea.SizeChanged += (_, _) => LayoutGeometryChanged?.Invoke();
+        ActualThemeChanged += (_, _) => RebuildItems();
+        TabsScrollViewer.Loaded += (_, _) =>
+        {
+            _scroller = ElementCompositionPreview.GetScrollViewerManipulationPropertySet(TabsScrollViewer);
+            RefreshListEdges();
+            LayoutGeometryChanged?.Invoke();
+        };
+        TabsScrollViewer.Unloaded += (_, _) => _scroller = null;
+        PaneRoot.AddHandler(PointerPressedEvent, new PointerEventHandler(OnListPressed), true);
+        PaneRoot.AddHandler(PointerMovedEvent, new PointerEventHandler(OnListMoved), true);
+        LayoutUpdated += (_, _) =>
+        {
+            if (!IsLoaded || Visibility != Visibility.Visible) return;
+            if (_revealAfterLayout && TabsScrollViewer.ViewportHeight > 0)
+            {
+                _revealAfterLayout = false;
+                RevealActiveRow();
+            }
+            RefreshPinEdges();
+            RefreshListEdges();
+            if (_style == AddressBarStyle.Integrated && IsHitTestVisible &&
+                TryGetActiveRowDockedBounds(this, out var bounds) && bounds != _lastMergedBounds)
+            {
+                _lastMergedBounds = bounds;
+                ScrollPositionChanged?.Invoke();
+            }
         };
     }
 
-    public void SetNewTabAutomationId(string automationId)
+    private void OnListPressed(object sender, PointerRoutedEventArgs e)
     {
+        CanPullList = false;
+        var y = e.GetCurrentPoint(TabsScrollViewer).Position.Y;
+        _listPointer = y >= 0 && y < TabsScrollViewer.ActualHeight ? e.Pointer.PointerId : null;
+        _pressY = e.GetCurrentPoint(null).Position.Y;
+    }
+
+    private void OnListMoved(object sender, PointerRoutedEventArgs e)
+    {
+        if (_listPointer != e.Pointer.PointerId || !e.Pointer.IsInContact) return;
+        var delta = e.GetCurrentPoint(null).Position.Y - _pressY;
+        var scroll = TabsScrollViewer;
+        CanPullList = _position == AddressBarPosition.Bottom
+            ? delta > 0 && scroll.VerticalOffset <= 0.5
+            : delta < 0 && scroll.VerticalOffset >= scroll.ScrollableHeight - 0.5;
+    }
+
+    // Interpolate the content origin, not the instantaneous scroll range.
+    // A list that changes from overflowing to bottom-aligned otherwise reverses
+    // as the two viewport edges move. Leave native scrolling and inertia intact.
+    internal void AnchorList(ListMotion motion)
+    {
+        _motion = motion;
+        if (motion.Moving)
+            _anchorOffset ??= TabsScrollViewer.VerticalOffset;
+        else
+            _anchorOffset = null;
+        RefreshListEdges();
+    }
+
+    private double ListOrigin(double height, double offset)
+    {
+        var content = TabListSwipeArea.ActualHeight;
+        return content < height && _position == AddressBarPosition.Bottom
+            ? height - content : -Math.Min(offset, Math.Max(0, content - height));
+    }
+
+    private double UpdateListOrigin()
+    {
+        var scroll = TabsScrollViewer;
+        var native = ListOrigin(scroll.ActualHeight, scroll.VerticalOffset);
+        var origin = native;
+        if (_anchorOffset is { } offset)
+        {
+            var topAligned = _position == AddressBarPosition.Top;
+            var count = _space?.PinnedTabs.Count ?? 0;
+            var pinHeight = count == 0 ? 0 : _pins.RowTop((count + 3) / 4) - 6 + 8;
+            var activeSlot = PinnedActiveSlot.Visibility == Visibility.Visible ? 52 + 8 : 0;
+            double At(double top, double bottom)
+            {
+                var height = Math.Max(0, bottom - top);
+                var pins = Math.Min(pinHeight, height * 0.45) + activeSlot;
+                return top + (topAligned ? pins : 0) + ListOrigin(Math.Max(0, height - pins), offset);
+            }
+            var currentTop = _motion.Top + (topAligned ? PaneRoot.ActualHeight - scroll.ActualHeight : 0);
+            var docked = double.Lerp(At(_motion.DockedTop, _motion.HorizontalBottom),
+                At(_motion.DockedTop, _motion.VerticalBottom), _motion.Rail);
+            origin = double.Lerp(At(_motion.LiftedTop, _motion.LiftedBottom), docked, _motion.Dock) - currentTop;
+        }
+        var translation = origin - native;
+        if (ListTranslation.Y != translation) ListTranslation.Y = translation;
+        return origin;
+    }
+
+    private double Gravity => _position == AddressBarPosition.Bottom
+        ? Math.Max(0, TabsScrollViewer.ActualHeight - TabListSwipeArea.ActualHeight) : 0;
+
+    internal MergedRowScroll? GetMergedRowScroll(double paneTopInStage)
+    {
+        var scroll = TabsScrollViewer;
+        var index = _rows.MergedIndex;
+        if (_scroller is null || index < 0 || _anchorOffset.HasValue || scroll.ActualHeight <= 0 ||
+            PinnedActiveSlot.Visibility == Visibility.Visible) return null;
+
+        var top = scroll.TransformToVisual(this).TransformPoint(default).Y;
+        return new(_scroller, _rows.RowTop(index), Gravity, paneTopInStage + top,
+            scroll.ActualHeight, _rows.RowHeight(index), scroll.ScrollableHeight);
+    }
+
+    internal bool ScrollActiveListBy(double deltaY)
+    {
+        var scroll = TabsScrollViewer;
+        var target = Math.Clamp(scroll.VerticalOffset + deltaY, 0, scroll.ScrollableHeight);
+        return target != scroll.VerticalOffset && scroll.ChangeView(null, target, null, disableAnimation: true);
+    }
+
+    private void RefreshPinEdges() =>
+        _pinEdges.UpdateScroll(PinsScrollViewer.VerticalOffset, PinsScrollViewer.ScrollableHeight);
+
+    private void RevealActiveRow(bool alignOnLoad = false)
+    {
+        var scroll = TabsScrollViewer;
+        if (scroll.ViewportHeight <= 0) return;
+        var offset = scroll.VerticalOffset;
+        if (alignOnLoad)
+            offset = _position == AddressBarPosition.Top ? 0 : scroll.ScrollableHeight;
+        if (_activeIndex >= 0)
+        {
+            var top = _rows.RowTop(_activeIndex);
+            var bottom = top + _rows.RowHeight(_activeIndex);
+            var minOffset = Math.Clamp(bottom - scroll.ViewportHeight, 0, top);
+            offset = Math.Clamp(offset, minOffset, top);
+        }
+        if (offset == scroll.VerticalOffset) return;
+        if (_anchorOffset.HasValue) _anchorOffset = offset;
+        scroll.ChangeView(null, offset, null, disableAnimation: true);
+    }
+
+    private void RefreshListEdges()
+    {
+        var scroll = TabsScrollViewer;
+        if (_alignOnLoad && scroll.ViewportHeight > 0 && scroll.ExtentHeight > 0 && _space != null)
+        {
+            _alignOnLoad = false;
+            RevealActiveRow(alignOnLoad: true);
+        }
+        var origin = UpdateListOrigin();
+        var merged = _rows.MergedIndex;
+        var scroller = _anchorOffset.HasValue ? null : _scroller;
+        _listEdges.BindScrollManipulation(scroller, (float)scroll.ScrollableHeight,
+            merged < 0 ? null : (float)(Gravity + _rows.RowTop(merged)));
+        if (scroller is not null && scroll.ScrollableHeight > 0.5) return;
+
+        var start = Math.Max(0, -origin);
+        var end = Math.Max(0, TabListSwipeArea.ActualHeight + origin - scroll.ActualHeight);
+        double startCut = 0, endCut = 0;
+        if (_rows.MergedIndex >= 0)
+        {
+            var y = origin + _rows.RowTop(_rows.MergedIndex);
+            var height = _rows.RowHeight(_rows.MergedIndex);
+            if (y < 0)
+            {
+                startCut = height;
+                start = -y;
+            }
+            else if (y + height > scroll.ActualHeight)
+            {
+                endCut = height;
+                end = y + height - scroll.ActualHeight;
+            }
+        }
+        _listEdges.UpdateScroll(start, start + end, startCut, endCut);
+    }
+
+    public void SetNewTabAutomationId(string automationId) =>
         AutomationProperties.SetAutomationId(NewTabActionButton, automationId);
+
+    public void SetAddressBarPreferences(AddressBarStyle style, AddressBarPosition position)
+    {
+        if (_position != position)
+        {
+            _position = position;
+            var top = position == AddressBarPosition.Top;
+            var star = new GridLength(1, GridUnitType.Star);
+            FirstRow.Height = top ? GridLength.Auto : star;
+            LastRow.Height = top ? star : GridLength.Auto;
+            Grid.SetRow(PinnedSection, top ? 0 : 2);
+            Grid.SetRow(ListViewport, top ? 2 : 0);
+            PinnedSection.Margin = PinnedActiveSlot.Margin = top
+                ? new Thickness(0, 0, 0, 8) : new Thickness(0, 8, 0, 0);
+            TabListSwipeArea.VerticalAlignment = top ? VerticalAlignment.Top : VerticalAlignment.Bottom;
+            _alignOnLoad = true;
+        }
+        if (_style != style)
+        {
+            _style = style;
+            RebuildItems();
+        }
+    }
+
+    public void SetInputMode(ChromeInputMode mode)
+    {
+        if (_mode == mode) return;
+        _mode = mode;
+        if (mode == ChromeInputMode.Touch) _hoveredRow = null;
+        foreach (var (row, button) in _closeButtons)
+            UpdateCloseButton(row, button);
     }
 
     public void BindSpace(SpaceSnapshot? space, bool isInteractivePane)
     {
-        RestoreMorphRowOpacity();
-        _activePinnedIndex = -1;
-        _activeTreeIndex = -1;
-
         IsHitTestVisible = isInteractivePane;
-
-        if (space is null)
+        if (!isInteractivePane && _anchorOffset.HasValue)
         {
-            SpaceNameText.Text = "Wedged";
-            SpaceTabCountText.Text = "0 tabs";
-            PinnedSectionPanel.Visibility = Visibility.Collapsed;
-            PinnedTabsRepeater.ItemsSource = Array.Empty<TabDisplayItem>();
-            TreeTabsRepeater.ItemsSource = Array.Empty<TabDisplayItem>();
+            _anchorOffset = null;
+            ListTranslation.Y = 0;
+        }
+        if (_space?.Id != space?.Id) _alignOnLoad = true;
+        if (_space is { } old && space is not null && old.Id == space.Id &&
+            old.AccentHex == space.AccentHex && old.PinnedTabs.SequenceEqual(space.PinnedTabs) &&
+            old.TreeTabs.SequenceEqual(space.TreeTabs)) return;
+        _space = space;
+        RebuildItems();
+    }
+
+    private void RebuildItems()
+    {
+        var space = _space;
+        var previousActiveId = _lastActiveId;
+        var accent = WedgedUiHelpers.ParseHexColor(space?.AccentHex, Color.FromArgb(255, 76, 194, 255));
+        var pins = new List<TabDisplayItem>();
+        var rows = new List<TabDisplayItem>();
+        TabNodeSnapshot? active = null;
+        _activeIndex = -1;
+        if (space is not null)
+        {
+            // The bridge marks only the global active tab. Keep each outgoing
+            // pane's selection when the core switches before the spring settles.
+            var tabs = space.TreeTabs.Concat(space.PinnedTabs);
+            active = tabs.FirstOrDefault(t => t.IsActive);
+            if (active is null && _style == AddressBarStyle.Integrated)
+                active = tabs.FirstOrDefault(t => t.Id == _lastActiveId) ?? tabs.MaxBy(t => t.LastActiveUnixMs);
+            if (active is not null) _lastActiveId = active.Id;
+            foreach (var tab in space.PinnedTabs)
+            {
+                pins.Add(new TabDisplayItem(tab == active ? tab with { IsActive = true } : tab, accent));
+            }
+            foreach (var tab in space.TreeTabs)
+            {
+                if (tab == active) _activeIndex = rows.Count;
+                rows.Add(new TabDisplayItem(tab, accent, tab == active && _style == AddressBarStyle.Integrated));
+            }
+        }
+        var integrated = _style == AddressBarStyle.Integrated;
+        _rows.MergedIndex = integrated ? _activeIndex : -1;
+        PinnedSection.Visibility = pins.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        var pinnedActive = integrated && active?.IsPinned == true;
+        PinnedActiveSlot.Visibility = pinnedActive ? Visibility.Visible : Visibility.Collapsed;
+        if (integrated && active is not null)
+        {
+            _mergedFace ??= new CapsuleFace { IsHitTestVisible = false, Visibility = Visibility.Collapsed };
+            var slot = pinnedActive ? PinnedActiveSlot : ListActiveSlot;
+            if (_mergedFace.Parent != slot)
+            {
+                (_mergedFace.Parent as Canvas)?.Children.Remove(_mergedFace);
+                slot.Children.Add(_mergedFace);
+            }
+            _mergedFace.Bind(active, accent);
+            _placedFrame = null;
+        }
+        else if (_mergedFace is not null)
+        {
+            _mergedFace.Visibility = Visibility.Collapsed;
+            (_mergedFace.Parent as Canvas)?.Children.Remove(_mergedFace);
+        }
+        PinnedTabsRepeater.ItemsSource = pins;
+        TreeTabsRepeater.ItemsSource = rows;
+        RefreshRealizedRowSlots();
+
+        if (!IsHitTestVisible || _activeIndex < 0)
+        {
+            _revealAfterLayout = false;
+        }
+        else if (active?.Id != previousActiveId)
+        {
+            // ChangeView can still be limited by the old extent. Coalesce rapid
+            // appends into one correction using the latest index after layout.
+            _revealAfterLayout = true;
+            RevealActiveRow();
+        }
+    }
+
+    // Visit only realized rows. A reused element may be visible before its next prepare event.
+    private void RefreshRealizedRowSlots()
+    {
+        var count = VisualTreeHelper.GetChildrenCount(TreeTabsRepeater);
+        for (var i = 0; i < count; i++)
+        {
+            if (VisualTreeHelper.GetChild(TreeTabsRepeater, i) is not Grid row) continue;
+            var index = TreeTabsRepeater.GetElementIndex(row);
+            if (index >= 0) ApplyRowSlotState(row, index == _rows.MergedIndex);
+        }
+    }
+
+    // A virtualized tree row can be offscreen. Paint at the same clamped
+    // viewport coordinates used by the live address bar, outside the repeater.
+    internal void ShowMergedRow(bool show, bool embedded)
+    {
+        if (_mergedFace is null) return;
+        if (!show || _mergedFace.Parent is not Canvas slot || !TryGetActiveRowDockedBounds(slot, out var bounds))
+        {
+            _mergedFace.Visibility = Visibility.Collapsed;
             return;
         }
-
-        var accent = WedgedUiHelpers.ParseHexColor(space.AccentHex, Color.FromArgb(255, 76, 194, 255));
-        SpaceAccentDot.Background = new SolidColorBrush(accent);
-        SpaceNameText.Text = space.Name;
-        var totalTabs = space.PinnedTabs.Count + space.TreeTabs.Count;
-        SpaceTabCountText.Text = totalTabs == 1 ? "1 tab" : $"{totalTabs} tabs";
-
-        var pinnedItems = new List<TabDisplayItem>(space.PinnedTabs.Count);
-        for (var i = 0; i < space.PinnedTabs.Count; i++)
+        var frame = new AddressBarLayoutFrame(bounds, 4, 0, 1, 0, embedded, default, false);
+        if (_placedFrame != frame)
         {
-            var tab = space.PinnedTabs[i];
-            if (tab.IsActive)
-            {
-                _activePinnedIndex = i;
-            }
-            pinnedItems.Add(new TabDisplayItem(tab, accent));
+            _placedFrame = frame;
+            Canvas.SetTop(_mergedFace, bounds.Y);
+            _mergedFace.Place(frame, bounds.X, bounds.Width, false, _mode, overList: true);
         }
-
-        PinnedSectionPanel.Visibility = pinnedItems.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        PinnedTabsRepeater.ItemsSource = pinnedItems;
-
-        var treeItems = new List<TabDisplayItem>(space.TreeTabs.Count);
-        for (var i = 0; i < space.TreeTabs.Count; i++)
-        {
-            var tab = space.TreeTabs[i];
-            if (tab.IsActive)
-            {
-                _activeTreeIndex = i;
-            }
-            treeItems.Add(new TabDisplayItem(tab, accent));
-        }
-        TreeTabsRepeater.ItemsSource = treeItems;
+        _mergedFace.Visibility = Visibility.Visible;
     }
 
-    /// <summary>
-    /// Collects the tight interactive elements inside this Space pane for NonClientRegionKind.Passthrough.
-    /// Excludes all blank empty space below the tab list and the non-interactive Space header.
-    /// </summary>
-    public void CollectPassthroughElements(List<FrameworkElement> target)
+    public void CollectPassthroughElements(List<FrameworkElement> unclipped, List<FrameworkElement> clipped)
     {
-        if (TabListSwipeArea.Visibility == Visibility.Visible &&
-            TabListSwipeArea.ActualWidth > 1 &&
-            TabListSwipeArea.ActualHeight > 1)
-        {
-            target.Add(TabListSwipeArea);
-        }
+        if (PinnedSection.Visibility == Visibility.Visible) unclipped.Add(PinnedSection);
+        clipped.Add(TabListSwipeArea);
     }
 
-    /// <summary>
-    /// Computes the exact geometry of the currently active tab row relative to <paramref name="relativeTo"/>
-    /// so the Narrow Mode floating capsule can continuously hero-morph straight into it.
-    /// </summary>
-    public bool TryGetActiveTabSlotRect(UIElement relativeTo, out Rect targetRect)
+    public bool TryGetActiveRowDockedBounds(UIElement relativeTo, out Rect rect)
     {
-        targetRect = default;
-
-        FrameworkElement? activeElement = null;
-        if (_activeTreeIndex >= 0)
+        rect = default;
+        if (PinnedActiveSlot.Visibility == Visibility.Visible)
         {
-            activeElement = TreeTabsRepeater.TryGetElement(_activeTreeIndex) as FrameworkElement;
-        }
-        else if (_activePinnedIndex >= 0)
-        {
-            activeElement = PinnedTabsRepeater.TryGetElement(_activePinnedIndex) as FrameworkElement;
+            if (PinnedActiveSlot.ActualWidth <= 0) return false;
+            var pin = PinnedActiveSlot.TransformToVisual(relativeTo).TransformPoint(default);
+            rect = new Rect(pin.X, pin.Y, PinnedActiveSlot.ActualWidth, 52);
+            return true;
         }
 
-        // Fallback to first tree item or NewTabActionButton position if repeater hasn't realized active element yet
-        activeElement ??= TreeTabsRepeater.TryGetElement(0) as FrameworkElement;
-        if (activeElement is not null && activeElement.ActualWidth > 1 && activeElement.ActualHeight > 1)
-        {
-            try
-            {
-                var transform = activeElement.TransformToVisual(relativeTo);
-                var topLeft = transform.TransformPoint(new Point(0, 0));
-                targetRect = new Rect(topLeft.X, topLeft.Y, activeElement.ActualWidth, activeElement.ActualHeight);
-                return true;
-            }
-            catch
-            {
-                // Fall through to scroll viewer top estimate
-            }
-        }
-
-        if (TabsScrollViewer.ActualWidth > 1)
-        {
-            try
-            {
-                var transform = TabsScrollViewer.TransformToVisual(relativeTo);
-                var topLeft = transform.TransformPoint(new Point(0, 0));
-                targetRect = new Rect(topLeft.X, topLeft.Y, Math.Max(TabsScrollViewer.ActualWidth - 2, 160), 38);
-                return true;
-            }
-            catch
-            {
-                return false;
-            }
-        }
-
-        return false;
+        var scroll = TabsScrollViewer;
+        if (_activeIndex < 0 || _space is null || scroll.ActualWidth <= 0 || scroll.ActualHeight <= 0)
+            return false;
+        // Layout knows the position even when virtualization recycled the row.
+        // Transform only the stationary viewport. Subtract the scroll offset once.
+        var point = scroll.TransformToVisual(relativeTo).TransformPoint(default);
+        var indent = Math.Clamp(_space.TreeTabs[_activeIndex].Depth, 0, 5) * 16;
+        var height = _rows.RowHeight(_activeIndex);
+        var y = UpdateListOrigin() + _rows.RowTop(_activeIndex);
+        rect = new Rect(point.X + indent, point.Y + Math.Clamp(y, 0, Math.Max(0, scroll.ActualHeight - height)),
+            Math.Max(1, scroll.ActualWidth - indent), height);
+        return true;
     }
 
-    /// <summary>
-    /// Coordinates crossfade handoff opacity of the real active tab row during capsule hero morph.
-    /// </summary>
-    public void SetActiveRowMorphOpacity(double opacity)
+    private void ApplyRowSlotState(Grid row, bool slot)
     {
-        UIElement? activeElement = null;
-        if (_activeTreeIndex >= 0)
-        {
-            activeElement = TreeTabsRepeater.TryGetElement(_activeTreeIndex);
-        }
-        else if (_activePinnedIndex >= 0)
-        {
-            activeElement = PinnedTabsRepeater.TryGetElement(_activePinnedIndex);
-        }
+        row.Opacity = slot ? 0 : 1;
+        row.IsHitTestVisible = !slot;
+        if (row.Children[0] is Button activate) activate.IsTabStop = !slot;
+        if (_closeButtons.TryGetValue(row, out var close)) UpdateCloseButton(row, close);
+    }
 
-        if (_lastMorphHiddenRow is not null && _lastMorphHiddenRow != activeElement)
+    private void OnRowPrepared(ItemsRepeater sender, ItemsRepeaterElementPreparedEventArgs args)
+    {
+        if (args.Element is not Grid row) return;
+        if (row.FindName("CloseTabButton") is Button button)
         {
-            _lastMorphHiddenRow.Opacity = 1.0;
+            _closeButtons[row] = button;
+            AutomationProperties.SetName(button, WedgedStrings.CloseTab);
+            ToolTipService.SetToolTip(button, WedgedStrings.CloseTab);
         }
+        ApplyRowSlotState(row, args.Index == _rows.MergedIndex);
+    }
 
-        _lastMorphHiddenRow = activeElement;
-        if (activeElement is not null)
+    private void OnRowClearing(ItemsRepeater sender, ItemsRepeaterElementClearingEventArgs args)
+    {
+        if (args.Element is not Grid row) return;
+        _closeButtons.Remove(row);
+        if (_hoveredRow == row) _hoveredRow = null;
+    }
+
+    private void OnRowEntered(object sender, PointerRoutedEventArgs e)
+    {
+        if (e.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Touch) return;
+        if (sender is Grid row && _closeButtons.TryGetValue(row, out var button))
         {
-            activeElement.Opacity = Math.Clamp(opacity, 0.0, 1.0);
+            _hoveredRow = row;
+            UpdateCloseButton(row, button);
         }
     }
 
-    private void RestoreMorphRowOpacity()
+    private void OnRowExited(object sender, PointerRoutedEventArgs e)
     {
-        if (_lastMorphHiddenRow is not null)
+        if (sender is Grid row && _closeButtons.TryGetValue(row, out var button))
         {
-            _lastMorphHiddenRow.Opacity = 1.0;
-            _lastMorphHiddenRow = null;
+            if (_hoveredRow == row) _hoveredRow = null;
+            UpdateCloseButton(row, button);
         }
     }
 
-    private void OnTabTileClick(object sender, RoutedEventArgs e)
+    private void UpdateCloseButton(Grid row, Button button)
     {
-        if (sender is FrameworkElement { Tag: string tabId })
-        {
-            TabActivated?.Invoke(tabId);
-        }
+        var visible = row.IsHitTestVisible && (_mode == ChromeInputMode.Touch || _hoveredRow == row);
+        button.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void OnTabClick(object sender, RoutedEventArgs e)
+    {
+        if (sender is FrameworkElement { Tag: string id }) TabActivated?.Invoke(id);
     }
 
     private void OnCloseTabClick(object sender, RoutedEventArgs e)
     {
-        if (sender is FrameworkElement { Tag: string tabId })
-        {
-            TabClosed?.Invoke(tabId);
-        }
+        if (sender is FrameworkElement { Tag: string id }) TabClosed?.Invoke(id);
     }
 
-    private void OnNewTabClick(object sender, RoutedEventArgs e)
-    {
-        NewTabRequested?.Invoke();
-    }
-
-    private void OnTabRowPointerEntered(object sender, PointerRoutedEventArgs e)
-    {
-        if (sender is Grid row && FindCloseButton(row) is Button closeBtn)
-        {
-            closeBtn.Opacity = 0.85;
-        }
-    }
-
-    private void OnTabRowPointerExited(object sender, PointerRoutedEventArgs e)
-    {
-        if (sender is Grid row && FindCloseButton(row) is Button closeBtn)
-        {
-            closeBtn.Opacity = 0.0;
-        }
-    }
+    private void OnNewTabClick(object sender, RoutedEventArgs e) => NewTabRequested?.Invoke();
 
     private void OnTabRightTapped(object sender, RightTappedRoutedEventArgs e)
     {
-        if (sender is FrameworkElement { Tag: string tabId } target)
+        if (sender is FrameworkElement { Tag: string id } target)
         {
-            TabRightTappedRequested?.Invoke(target, tabId, e.GetPosition(target));
+            TabRightTappedRequested?.Invoke(target, id, e.GetPosition(target));
             e.Handled = true;
         }
     }
-
-    private static Button? FindCloseButton(DependencyObject root)
-    {
-        var count = VisualTreeHelper.GetChildrenCount(root);
-        for (var i = 0; i < count; i++)
-        {
-            var child = VisualTreeHelper.GetChild(root, i);
-            if (child is Button btn && btn.Name == "CloseTabButton")
-            {
-                return btn;
-            }
-            var nested = FindCloseButton(child);
-            if (nested is not null)
-            {
-                return nested;
-            }
-        }
-        return null;
-    }
 }
 
-// During paging even the current pane can have an empty XAML realization
-// rect. Keep at least one viewport ready for the compositor, and follow the
-// ScrollViewer's realization window when scrolling a long list.
+// Both the repeater and the offscreen docking calculation use the same row metrics.
 internal sealed partial class SpacePaneLayout(bool pinned) : VirtualizingLayout
 {
+    private readonly List<UIElement> _visible = [];
+    private readonly int _columns = pinned ? 4 : 1;
+    private readonly double _gap = pinned ? 6 : 3;
+    private readonly double _height = pinned ? 42 : 38;
+    private double _viewportWidth = 256;
     private double _viewportHeight = 720;
-    private readonly List<UIElement> _visible = new();
-    private int _firstRow;
-    private int _columns;
+    private int _first;
     private double _width;
-    private readonly double _height = pinned ? 44 : 38;
-    private readonly double _gap = pinned ? 6 : 2;
 
-    public void SetViewportHeight(double height)
+    public int MergedIndex { get; set; } = -1;
+
+    public double RowTop(int row) => row * (_height + _gap) + (MergedIndex >= 0 && row > MergedIndex ? 14 : 0);
+    public double RowHeight(int row) => row == MergedIndex ? 52 : _height;
+
+    public void SetViewportSize(double width, double height)
     {
-        _viewportHeight = height;
+        if (_viewportWidth == width && _viewportHeight == height) return;
+        if (width > 0) _viewportWidth = width;
+        if (height > 0) _viewportHeight = height;
         InvalidateMeasure();
     }
 
     protected override void OnItemsChangedCore(VirtualizingLayoutContext context, object source,
         System.Collections.Specialized.NotifyCollectionChangedEventArgs args)
     {
-        // A new Space can have the same number of tabs. An index from the old
-        // source must never be reused with its previous one-time bindings.
         foreach (var item in _visible) context.RecycleElement(item);
         _visible.Clear();
         InvalidateMeasure();
@@ -301,33 +554,34 @@ internal sealed partial class SpacePaneLayout(bool pinned) : VirtualizingLayout
 
     protected override Size MeasureOverride(VirtualizingLayoutContext context, Size availableSize)
     {
-        var width = double.IsFinite(availableSize.Width) ? availableSize.Width : 0;
-        _columns = pinned ? Math.Max(1, (int)((width + _gap) / (46 + _gap))) : 1;
+        var width = double.IsFinite(availableSize.Width) && availableSize.Width > 0 ? availableSize.Width : _viewportWidth;
         _width = Math.Max(0, (width + _gap) / _columns - _gap);
         var rows = (context.ItemCount + _columns - 1) / _columns;
         var rect = context.RealizationRect;
         var top = rect.Height > 0 && double.IsFinite(rect.Y) ? Math.Max(0, rect.Y) : 0;
         var height = double.IsFinite(rect.Height) ? Math.Max(_viewportHeight, rect.Height) : _viewportHeight;
         var stride = _height + _gap;
-        _firstRow = Math.Clamp((int)(top / stride) - 1, 0, Math.Max(0, rows - 1));
-        var lastRow = Math.Min(rows, (int)Math.Ceiling((top + height) / stride) + 1);
-        var end = Math.Min(context.ItemCount, lastRow * _columns);
+        _first = Math.Clamp((int)(top / stride) - 1, 0, Math.Max(0, rows - 1)) * _columns;
+        var last = Math.Min(rows, (int)Math.Ceiling((top + height) / stride) + 1);
+        var end = Math.Min(context.ItemCount, last * _columns);
         _visible.Clear();
-        for (var i = _firstRow * _columns; i < end; i++)
+        for (var i = _first; i < end; i++)
         {
             var item = context.GetOrCreateElementAt(i);
-            item.Measure(new Size(_width, _height));
+            item.Measure(new Size(_width, RowHeight(i / _columns)));
             _visible.Add(item);
         }
-        return new Size(width, Math.Max(0, rows * (_height + _gap) - _gap));
+        // Include the gap before New Tab, but no extra gap after a grid of pins.
+        return new Size(width, Math.Max(0, RowTop(rows) - (pinned ? _gap : 0)));
     }
 
     protected override Size ArrangeOverride(VirtualizingLayoutContext context, Size finalSize)
     {
         for (var i = 0; i < _visible.Count; i++)
         {
-            _visible[i].Arrange(new Rect(i % _columns * (_width + _gap),
-                (_firstRow + i / _columns) * (_height + _gap), _width, _height));
+            var index = _first + i;
+            var row = index / _columns;
+            _visible[i].Arrange(new Rect(index % _columns * (_width + _gap), RowTop(row), _width, RowHeight(row)));
         }
         return finalSize;
     }

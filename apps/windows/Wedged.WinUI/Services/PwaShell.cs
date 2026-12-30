@@ -50,7 +50,7 @@ internal static unsafe partial class PwaShell
         }
     }
 
-    private static string Arguments(string id, string? directory)
+    internal static string Arguments(string id, string? directory)
     {
         if (string.IsNullOrEmpty(id) || !id.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_'))
             throw new InvalidDataException("Invalid PWA identifier.");
@@ -69,7 +69,7 @@ internal static unsafe partial class PwaShell
             Set(store, 2, command);
             Set(store, 3, app.IconPath);
             Set(store, 4, app.Name);
-            Set(store, 5, $"app.doubao.wedged.pwa.{app.Id}");
+            Set(store, 5, string.IsNullOrWhiteSpace(app.Aumid) ? $"app.doubao.wedged.pwa.{app.Id}" : app.Aumid);
             Check(((delegate* unmanaged[Stdcall]<nint, int>)Slot(store, 7))(store)); // Commit
         }
         finally { Marshal.Release(store); }
@@ -82,12 +82,13 @@ internal static unsafe partial class PwaShell
         Stamp(store, app, command);
     }
 
-    internal static bool IsLegacyShortcut(string path, string id)
+    internal static bool IsAppShortcut(string path, string id, string? directory = null)
     {
         if (!File.Exists(path)) return false;
-        Check(CoCreateInstance(ShellLink, 0, 1, ShellLinkW, out var link));
+        nint link = 0;
         try
         {
+            Check(CoCreateInstance(ShellLink, 0, 1, ShellLinkW, out link));
             Check(Marshal.QueryInterface(link, PersistFile, out var file));
             try
             {
@@ -96,16 +97,22 @@ internal static unsafe partial class PwaShell
                     Check(((delegate* unmanaged[Stdcall]<nint, char*, uint, int>)Slot(file, 5))(file, name, 0));
             }
             finally { Marshal.Release(file); }
-            char* args = stackalloc char[256];
-            Check(((delegate* unmanaged[Stdcall]<nint, char*, int, int>)Slot(link, 10))(link, args, 256));
-            return new string(args) == Arguments(id, null);
+            var expected = Arguments(id, directory);
+            var args = new char[expected.Length + 2];
+            fixed (char* buffer = args)
+                Check(((delegate* unmanaged[Stdcall]<nint, char*, int, int>)Slot(link, 10))(link, buffer, args.Length));
+            return args[expected.Length] == '\0' && args.AsSpan(0, expected.Length).SequenceEqual(expected);
         }
-        finally { Marshal.Release(link); }
+        catch
+        {
+            // An unreadable shortcut belongs to someone else. Leave it in place.
+            return false;
+        }
+        finally { if (link != 0) Marshal.Release(link); }
     }
 
-    internal static void CreateShortcuts(PwaAppInfo app, string? directory, params string[] paths)
+    internal static void CreateShortcuts(PwaAppInfo app, string exe, string? directory, params string[] paths)
     {
-        var exe = AppPaths.Executable();
         var arguments = Arguments(app.Id, directory);
         Check(CoCreateInstance(ShellLink, 0, 1, ShellLinkW, out var link));
         try

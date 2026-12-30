@@ -8,6 +8,19 @@ namespace Wedged.WinUI.Motion;
 
 internal enum DragAxis { None, Horizontal, Vertical }
 
+internal struct WheelAccumulator
+{
+    private int _remainder;
+
+    public int Consume(int delta)
+    {
+        _remainder += delta;
+        var steps = _remainder / 120;
+        _remainder %= 120;
+        return steps;
+    }
+}
+
 /// <summary>
 /// A press belongs to the child (usually a Button) until direction is known.
 /// Only an acquired capture can interrupt a spring. All terminal events consume
@@ -15,6 +28,10 @@ internal enum DragAxis { None, Horizontal, Vertical }
 /// </summary>
 internal sealed class DragInput : IDisposable
 {
+    private readonly PointerEventHandler _pressedHandler;
+    private readonly PointerEventHandler _movedHandler;
+    private readonly PointerEventHandler _releasedHandler;
+    private readonly PointerEventHandler _canceledHandler;
     private readonly UIElement _root;
     private readonly UIElement[] _regions;
     private readonly UIElement[] _trackingSurfaces;
@@ -37,6 +54,10 @@ internal sealed class DragInput : IDisposable
         Func<UIElement, float, float, DragAxis> choose, Action<DragAxis> begin,
         Action<float> move, Action<float> release, Func<bool> catchFlight, bool trackOnRoot = false)
     {
+        _pressedHandler = Pressed;
+        _movedHandler = Moved;
+        _releasedHandler = Released;
+        _canceledHandler = Canceled;
         _root = root;
         _regions = regions;
         _trackingSurfaces = trackOnRoot ? [root] : regions;
@@ -47,16 +68,16 @@ internal sealed class DragInput : IDisposable
         _release = release;
 
         foreach (var region in regions)
-            region.AddHandler(UIElement.PointerPressedEvent, new PointerEventHandler(Pressed), true);
+            region.AddHandler(UIElement.PointerPressedEvent, _pressedHandler, true);
 
         // A fast first move can leave the thin handle before crossing slop.
         // Observe the stage only after a press in a registered narrow surface.
         foreach (var region in _trackingSurfaces)
         {
-            region.AddHandler(UIElement.PointerMovedEvent, new PointerEventHandler(Moved), true);
-            region.AddHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(Released), true);
-            region.AddHandler(UIElement.PointerCanceledEvent, new PointerEventHandler(Canceled), true);
-            region.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler(Canceled), true);
+            region.AddHandler(UIElement.PointerMovedEvent, _movedHandler, true);
+            region.AddHandler(UIElement.PointerReleasedEvent, _releasedHandler, true);
+            region.AddHandler(UIElement.PointerCanceledEvent, _canceledHandler, true);
+            region.AddHandler(UIElement.PointerCaptureLostEvent, _canceledHandler, true);
         }
     }
 
@@ -187,13 +208,13 @@ internal sealed class DragInput : IDisposable
     {
         Finish();
         foreach (var region in _regions)
-            region.RemoveHandler(UIElement.PointerPressedEvent, new PointerEventHandler(Pressed));
+            region.RemoveHandler(UIElement.PointerPressedEvent, _pressedHandler);
         foreach (var region in _trackingSurfaces)
         {
-            region.RemoveHandler(UIElement.PointerMovedEvent, new PointerEventHandler(Moved));
-            region.RemoveHandler(UIElement.PointerReleasedEvent, new PointerEventHandler(Released));
-            region.RemoveHandler(UIElement.PointerCanceledEvent, new PointerEventHandler(Canceled));
-            region.RemoveHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler(Canceled));
+            region.RemoveHandler(UIElement.PointerMovedEvent, _movedHandler);
+            region.RemoveHandler(UIElement.PointerReleasedEvent, _releasedHandler);
+            region.RemoveHandler(UIElement.PointerCanceledEvent, _canceledHandler);
+            region.RemoveHandler(UIElement.PointerCaptureLostEvent, _canceledHandler);
         }
     }
 }

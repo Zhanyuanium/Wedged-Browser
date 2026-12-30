@@ -226,10 +226,8 @@ public sealed partial class ParallaxViewportStage : UserControl
         monogramBadge.BorderBrush = new SolidColorBrush(WedgedUiHelpers.WithAlpha(spaceAccent, 180));
         monogramBadge.Background = new SolidColorBrush(WedgedUiHelpers.WithAlpha(spaceAccent, 38));
         monogramText.Text = WedgedUiHelpers.ExtractMonogram(tab.Title, tab.Url);
-        titleText.Text = string.IsNullOrWhiteSpace(tab.Title)
-            ? WedgedUiHelpers.ExtractDisplayHost(tab.Url)
-            : tab.Title;
-        hostText.Text = WedgedUiHelpers.ExtractDisplayHost(tab.Url);
+        titleText.Text = WedgedUiHelpers.DisplayPageTitle(tab.Title, tab.Url);
+        hostText.Text = WedgedUiHelpers.ExtractDisplayAddress(tab.Url);
     }
 
     private void ShowPreview(TabNodeSnapshot? tab, Image image, IWebViewHostService? host)

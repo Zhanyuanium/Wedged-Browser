@@ -23,9 +23,10 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         public NavigationHistorySnapshot? Restore;
         public double Scroll;
         public bool Loading;
+        public bool IsComposing;
         public bool Closed;
-        public bool Suggested;
         public int NavigationVersion;
+        public ChromeClearance? AppliedClearance;
         public Task<byte[]?>? Capture;
         public PwaManifestCandidate? Manifest;
     }
@@ -40,10 +41,13 @@ internal sealed partial class WebView2HostService : IWebViewHostService
     private Task? _initialization;
     private CoreWebView2Environment? _environment;
     private CoreWebView2ControllerWindowReference? _window;
+    private CoreWebView2CompositionController? _profileController;
     private ContainerVisual? _slot;
     private CompositionRoundedRectangleGeometry? _geometry;
     private XamlRoot? _root;
     private Tab? _active;
+    private readonly record struct ChromeClearance(double TopLayout, double TopFixed, double BottomLayout, double BottomFixed);
+    private ChromeClearance _clearance;
     private float _radius;
     private bool _useWinUiBridge;
     private bool _disposed;
@@ -51,7 +55,6 @@ internal sealed partial class WebView2HostService : IWebViewHostService
 
     public UIElement PersistentViewportHost => _viewport;
     public event Action<double, double>? ActiveViewportScrollChanged;
-    public event Action<string, string>? LocalResourcePermissionSuggested;
     public event Action<string, string?>? NewTabRequested;
     public event Action<string, PwaManifestCandidate?>? PwaManifestDetected;
     internal Func<string, CoreWebView2, Task>? PrepareTabAsync { get; set; }
@@ -59,8 +62,37 @@ internal sealed partial class WebView2HostService : IWebViewHostService
     internal Action<string, string, string?>? Toast { get; set; }
     internal string UserDataFolder { get; }
     internal string? CustomUserDataFolder { get; }
-    internal CoreWebView2Profile Profile => (_active ?? _tabs.Values.FirstOrDefault())?.Page.Profile
-        ?? throw new InvalidOperationException("Open a tab before managing extensions.");
+    internal async Task<CoreWebView2Profile> GetProfileAsync()
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        if ((_active ?? _tabs.Values.FirstOrDefault()) is { } tab) return tab.Page.Profile;
+        if (_profileController != null) return _profileController.CoreWebView2.Profile;
+        // A controller owns the default profile even when the start page has no tabs.
+        if (_initialization == null) throw new InvalidOperationException("The browser window is still initializing.");
+        await _initialization;
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        var options = _environment!.CreateCoreWebView2ControllerOptions();
+        options.IsInPrivateModeEnabled = App.CurrentApp.IsPrivateWindow;
+        var controller = await _environment.CreateCoreWebView2CompositionControllerAsync(_window, options);
+        if (_disposed || _profileController != null) controller.Close();
+        else
+        {
+            controller.IsVisible = false;
+            _profileController = controller;
+        }
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return _profileController!.CoreWebView2.Profile;
+    }
+
+    internal void RefreshActivePageForExtensions()
+    {
+        try
+        {
+            if (!_disposed && _active is { } tab && IsNavigablePage(tab.Page.Source)) tab.Page.Reload();
+        }
+        catch (Exception ex) { Debug.WriteLine(ex); }
+    }
+
     internal CoreWebView2? Lookup(string tabId) => _tabs.GetValueOrDefault(tabId)?.Page;
     internal string? ActiveId => _active?.Id;
     public string GetDevToolsPortFilePath()
@@ -178,9 +210,11 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         await _initialization;
         ObjectDisposedException.ThrowIf(_disposed, this);
         var environment = _environment!;
+        var options = environment.CreateCoreWebView2ControllerOptions();
+        options.IsInPrivateModeEnabled = App.CurrentApp.IsPrivateWindow;
         if (!_useWinUiBridge)
         {
-            var controller = await environment.CreateCoreWebView2CompositionControllerAsync(_window);
+            var controller = await environment.CreateCoreWebView2CompositionControllerAsync(_window, options);
             if (_disposed)
             {
                 controller.Close();
@@ -211,7 +245,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         _viewport.Children.Add(view);
         try
         {
-            await view.EnsureCoreWebView2Async(environment);
+            await view.EnsureCoreWebView2Async(environment, options);
             ObjectDisposedException.ThrowIf(_disposed, this);
             return new Tab(id, view.CoreWebView2, null, view);
         }
@@ -250,6 +284,16 @@ internal sealed partial class WebView2HostService : IWebViewHostService
                     if (PrepareTabAsync != null) await PrepareTabAsync(tabId, tab.Page);
                     if (_disposed) return;
                     await InstrumentAsync(tab);
+                    tab.Page.ContentLoading += (_, _) =>
+                    {
+                        tab.AppliedClearance = null;
+                        tab.IsComposing = false;
+                    };
+                    tab.Page.NavigationCompleted += async (_, args) =>
+                    {
+                        if (args.IsSuccess && !_disposed && !tab.Closed && tab == _active)
+                            await SyncClearanceAsync(tab);
+                    };
                     if (_disposed) return;
                     // A background tab can have navigated since its last scroll snapshot.
                     NavigationHistorySnapshot? snapshot = null;
@@ -293,7 +337,11 @@ internal sealed partial class WebView2HostService : IWebViewHostService
             if (_disposed) return;
             if (activate)
             {
-                if (!created) SchedulePreview(tab, 250);
+                if (!created)
+                {
+                    SchedulePreview(tab, 250);
+                    _ = SyncClearanceAsync(tab);
+                }
                 PwaManifestDetected?.Invoke(tab.Id, tab.Manifest);
             }
             _core.SetTabMemoryTier(tabId, TabMemoryTier.Active);
@@ -367,8 +415,221 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         return Task.CompletedTask;
     }
 
+    private static readonly TimeSpan HistoryTimeout = TimeSpan.FromMilliseconds(300);
+
+    private static async Task<NavigationHistorySnapshot> ReadHistoryAsync(Tab tab)
+    {
+        using var result = JsonDocument.Parse(await tab.Page.CallDevToolsProtocolMethodAsync("Page.getNavigationHistory", "{}"));
+        var history = result.RootElement;
+        var entries = history.GetProperty("entries").EnumerateArray().Select(e =>
+            new NavigationHistoryEntry(e.GetProperty("url").GetString()!, e.GetProperty("title").GetString()!)).ToList();
+        return new NavigationHistorySnapshot(history.GetProperty("currentIndex").GetInt32(), entries, 0, tab.Scroll);
+    }
+
+    public async Task<NavigationHistorySnapshot?> GetLiveNavigationHistoryAsync()
+    {
+        if (_disposed || _active is not { } tab) return null;
+        try
+        {
+            var snapshot = await ReadHistoryAsync(tab).WaitAsync(HistoryTimeout);
+            return !_disposed && _active == tab ? snapshot : null;
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine(ex);
+            return null;
+        }
+    }
+
+    public async Task<bool> NavigateToHistoryIndexAsync(int entryIndex)
+    {
+        if (_disposed || _active is not { } tab || entryIndex < 0) return false;
+        try
+        {
+            // Both CDP calls share one deadline. Never issue a late jump after a tab switch or timeout.
+            using var timeout = new CancellationTokenSource(HistoryTimeout);
+            var json = await tab.Page.CallDevToolsProtocolMethodAsync("Page.getNavigationHistory", "{}")
+                .AsTask().WaitAsync(timeout.Token);
+            using var result = JsonDocument.Parse(json);
+            var entries = result.RootElement.GetProperty("entries");
+            if (entryIndex >= entries.GetArrayLength() || _disposed || _active != tab || timeout.IsCancellationRequested)
+                return false;
+            var id = entries[entryIndex].GetProperty("id").GetInt32();
+            await tab.Page.CallDevToolsProtocolMethodAsync("Page.navigateToHistoryEntry",
+                FormattableString.Invariant($"{{\"entryId\":{id}}}")).AsTask().WaitAsync(timeout.Token);
+            return !_disposed && _active == tab;
+        }
+        catch (Exception ex)
+        {
+            Debug.WriteLine(ex);
+            return false;
+        }
+    }
+
     public Task ReloadAsync() { _active?.Page.Reload(); return Task.CompletedTask; }
     public Task StopAsync() { _active?.Page.Stop(); return Task.CompletedTask; }
+
+    public async Task<int> FindInPageAsync(string query, bool forward = true, bool matchCase = false)
+    {
+        if (string.IsNullOrEmpty(query))
+        {
+            await ClearFindInPageAsync();
+            return 0;
+        }
+        if (_active is not { } tab) return 0;
+        var literal = JsonSerializer.Serialize(query, WedgedJsonContext.Default.String);
+        var script = $$"""
+            (() => {
+                const query = {{literal}};
+                const sensitive = {{(matchCase ? "true" : "false")}};
+                const backwards = {{(forward ? "false" : "true")}};
+                const normalize = s => sensitive ? s : s.toLowerCase();
+                const text = normalize(document.body?.innerText ?? "");
+                const needle = normalize(query);
+                let count = 0;
+                for (let i = text.indexOf(needle); i !== -1; i = text.indexOf(needle, i + needle.length))
+                    count++;
+                if (!window.find(query, sensitive, backwards, true, false, false, false))
+                    window.getSelection()?.removeAllRanges();
+                return count;
+            })()
+            """;
+        try
+        {
+            var result = await tab.Page.ExecuteScriptAsync(script);
+            return tab == _active && int.TryParse(result, out var count) ? count : 0;
+        }
+        catch (Exception ex) when (_disposed || tab.Closed || ex is System.Runtime.InteropServices.COMException)
+        {
+            Debug.WriteLine(ex);
+            return 0;
+        }
+    }
+
+    public async Task ClearFindInPageAsync()
+    {
+        if (_active is not { } tab) return;
+        try { await tab.Page.ExecuteScriptAsync("window.getSelection()?.removeAllRanges()"); }
+        catch (Exception ex) when (_disposed || tab.Closed || ex is System.Runtime.InteropServices.COMException)
+        {
+            Debug.WriteLine(ex);
+        }
+    }
+
+    public void OpenDownloadsUi()
+    {
+        if (_active?.Page is { } page)
+        {
+            page.OpenDefaultDownloadDialog();
+            return;
+        }
+        // Resolve the shell known folder even when the user has moved Downloads.
+        using var explorer = Process.Start(new ProcessStartInfo("explorer.exe", "shell:Downloads")
+        {
+            UseShellExecute = true
+        });
+    }
+
+    public Task SetTopChromeClearanceAsync(double topClearanceDip) =>
+        SetChromeClearanceAsync(topClearanceDip, topClearanceDip, _clearance.BottomLayout, _clearance.BottomFixed);
+
+    public Task SetBottomChromeClearanceAsync(double bottomClearanceDip) =>
+        SetChromeClearanceAsync(_clearance.TopLayout, _clearance.TopFixed, bottomClearanceDip, bottomClearanceDip);
+
+    public async Task SetChromeClearanceAsync(double topLayoutDip, double topFixedDip, double bottomLayoutDip, double bottomFixedDip)
+    {
+        if (!double.IsFinite(topLayoutDip) || !double.IsFinite(topFixedDip) ||
+            !double.IsFinite(bottomLayoutDip) || !double.IsFinite(bottomFixedDip)) return;
+        _clearance = new(Math.Max(0, topLayoutDip), Math.Max(0, topFixedDip),
+            Math.Max(0, bottomLayoutDip), Math.Max(0, bottomFixedDip));
+        if (_active is not { } tab || tab.AppliedClearance == _clearance) return;
+        // Coalesce updates posted in the same UI turn.
+        await Task.Yield();
+        if (_active == tab) await SyncClearanceAsync(tab);
+    }
+
+    private async Task SyncClearanceAsync(Tab tab)
+    {
+        var clearance = _clearance;
+        if (tab.AppliedClearance == clearance || tab.Loading ||
+            tab.Closed || _disposed || !IsNavigablePage(tab.Page.Source)) return;
+        if (tab.AppliedClearance == null && clearance == default) return;
+        // Mark in-flight writes too. A new document invalidates the cached value.
+        tab.AppliedClearance = clearance;
+        var version = tab.NavigationVersion;
+        var layout = FormattableString.Invariant($"{{top:{clearance.TopLayout},bottom:{clearance.BottomLayout}}}");
+        var fixedInsets = FormattableString.Invariant($"{{top:{clearance.TopFixed},bottom:{clearance.BottomFixed}}}");
+        var script = $$"""
+            (() => {
+                const root = document.documentElement, body = document.body;
+                if (!root || !body) return false;
+                const layout = {{layout}}, fixed = {{fixedInsets}};
+                const previous = document.adoptedStyleSheets.find(s => s.wedgedClearance);
+                const setInsets = sheet => {
+                    const style = sheet.cssRules[0].style;
+                    style.setProperty('--wedged-top-clearance', fixed.top + 'px');
+                    style.setProperty('--wedged-bottom-clearance', fixed.bottom + 'px');
+                };
+                // Keep the layout rules and transition targets mounted across toolbar morphs.
+                const last = previous?.wedgedClearance;
+                if (last && last.top === layout.top && last.bottom === layout.bottom) {
+                    setInsets(previous);
+                    return true;
+                }
+                if (previous) document.adoptedStyleSheets = document.adoptedStyleSheets.filter(s => s !== previous);
+                for (const edge of ['top', 'bottom']) {
+                    const attr = 'data-wedged-' + edge + '-inset';
+                    for (const el of document.querySelectorAll('[' + attr + ']')) el.removeAttribute(attr);
+                }
+                const topLimit = Math.max(layout.top, fixed.top);
+                const bottomLimit = Math.max(layout.bottom, fixed.bottom);
+                if (!topLimit && !bottomLimit) return true;
+                const rootStyle = getComputedStyle(root), bodyStyle = getComputedStyle(body);
+                let rules = ':root {}';
+                for (const [edge, inset] of Object.entries(layout)) {
+                    if (!inset) continue;
+                    const pad = parseFloat(bodyStyle['padding-' + edge]) || 0;
+                    const scrollPad = parseFloat(rootStyle['scroll-padding-' + edge]) || 0;
+                    rules += ':root { scroll-padding-' + edge + ':' +
+                        Math.max(scrollPad, inset) + 'px !important; }' +
+                        'body { padding-' + edge + ':' + (pad + inset) + 'px !important; }';
+                }
+                rules += `
+                    [data-wedged-top-inset] { top: var(--wedged-top-clearance) !important; }
+                    [data-wedged-bottom-inset] { bottom: var(--wedged-bottom-clearance) !important; }
+                    [data-wedged-top-inset], [data-wedged-bottom-inset] {
+                        transition: top 180ms cubic-bezier(0.2, 0.8, 0.2, 1), bottom 180ms cubic-bezier(0.2, 0.8, 0.2, 1) !important;
+                    }`;
+                // Read layout once before marking either edge.
+                const controls = [];
+                for (const el of body.querySelectorAll('*')) {
+                    const style = getComputedStyle(el);
+                    if (style.position !== 'fixed' && style.position !== 'sticky') continue;
+                    const top = parseFloat(style.top), bottom = parseFloat(style.bottom);
+                    const rect = el.getBoundingClientRect();
+                    if (rect.height <= 0 || rect.height >= innerHeight / 2) continue;
+                    if (top >= 0 && top < topLimit && rect.top < topLimit && rect.bottom > 0)
+                        controls.push([el, 'top']);
+                    else if (style.position === 'fixed' && bottom >= 0 && bottom < bottomLimit &&
+                             rect.bottom > innerHeight - bottomLimit && rect.top < innerHeight)
+                        controls.push([el, 'bottom']);
+                }
+                for (const [el, edge] of controls) el.setAttribute('data-wedged-' + edge + '-inset', '');
+                const sheet = new CSSStyleSheet();
+                sheet.wedgedClearance = layout;
+                sheet.replaceSync(rules);
+                setInsets(sheet);
+                document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+                return true;
+            })()
+            """;
+        try
+        {
+            if (await tab.Page.ExecuteScriptAsync(script) == "true") return;
+        }
+        catch (Exception ex) { Debug.WriteLine(ex); }
+        if (tab.NavigationVersion == version && tab.AppliedClearance == clearance) tab.AppliedClearance = null;
+    }
 
     public Task SuspendTabAsync(string tabId) => TransitionAsync(tabId, TabMemoryTier.Suspended);
     public Task DisposeTabAsync(string tabId) => TransitionAsync(tabId, TabMemoryTier.Disposed);
@@ -435,17 +696,14 @@ internal sealed partial class WebView2HostService : IWebViewHostService
     private async Task SaveAsync(Tab tab)
     {
         if (tab.Loading || !IsNavigablePage(tab.Page.Source)) return;
-        using var result = JsonDocument.Parse(await tab.Page.CallDevToolsProtocolMethodAsync("Page.getNavigationHistory", "{}"));
+        var snapshot = await ReadHistoryAsync(tab);
         if (tab.Closed) return;
-        var history = result.RootElement;
-        var entries = history.GetProperty("entries").EnumerateArray().Select(e =>
-            new NavigationHistoryEntry(e.GetProperty("url").GetString()!, e.GetProperty("title").GetString()!)).ToList();
         using var offsets = JsonDocument.Parse(await tab.Page.ExecuteScriptAsync("[window.scrollX,window.scrollY]"));
         if (tab.Closed) return;
         var scroll = offsets.RootElement;
-        _core.SaveTabHistorySnapshot(tab.Id, new NavigationHistorySnapshot(history.GetProperty("currentIndex").GetInt32(),
-            entries, scroll.ValueKind == JsonValueKind.Array ? scroll[0].GetDouble() : 0,
-            scroll.ValueKind == JsonValueKind.Array ? scroll[1].GetDouble() : tab.Scroll));
+        _core.SaveTabHistorySnapshot(tab.Id, scroll.ValueKind == JsonValueKind.Array
+            ? snapshot with { ScrollX = scroll[0].GetDouble(), ScrollY = scroll[1].GetDouble() }
+            : snapshot);
     }
 
     private void Release(Tab tab)
@@ -508,6 +766,8 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         }
         _previews.Clear();
         _recent.Clear();
+        _profileController?.Close();
+        _profileController = null;
         _environment = null;
         _environmentTask = null;
         _initialization = null;

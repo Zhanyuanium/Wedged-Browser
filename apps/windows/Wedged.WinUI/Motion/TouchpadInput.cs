@@ -67,6 +67,7 @@ internal sealed partial class TouchpadInput : IInteractionTrackerOwner, IDisposa
             if (delta.X == 0 && delta.Y == 0) return;
             _axis = Math.Abs(delta.X) >= Math.Abs(delta.Y) ? DragAxis.Horizontal : DragAxis.Vertical;
             _begin(_axis);
+            if (!Interacting) return;
         }
         // Tracker reports scroll offset in the source visual's coordinates.
         // DragInput uses positive-right for paging and positive-up for the drawer.
