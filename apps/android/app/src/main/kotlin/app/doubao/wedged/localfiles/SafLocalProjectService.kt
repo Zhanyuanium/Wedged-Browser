@@ -106,8 +106,13 @@ class SafLocalProjectService(
                 state.onAuthorized(project.id, activePrompt)
                 project
             } catch (failure: Exception) {
-                if (!existing) runCatching { resolver.releasePersistableUriPermission(tree, READ) }
-                    .onFailure(failure::addSuppressed)
+                if (!existing) {
+                    try {
+                        resolver.releasePersistableUriPermission(tree, READ)
+                    } catch (cleanup: Exception) {
+                        failure.addSuppressed(cleanup)
+                    }
+                }
                 throw failure
             }
         }
@@ -135,7 +140,13 @@ class SafLocalProjectService(
         }
         if (activeHandles.isNotEmpty()) {
             withContext(Dispatchers.Main.immediate) {
-                activeHandles.forEach { runCatching { it.close() } }
+                for (handle in activeHandles) {
+                    try {
+                        handle.close()
+                    } catch (_: Exception) {
+                        // Continue revoking access for the other attached views.
+                    }
+                }
             }
         }
     }
@@ -151,7 +162,7 @@ class SafLocalProjectService(
                     if (host.isCurrent(lease)) {
                         state.showPrompt(FolderPrompt(lease, entry, tree ?: Uri.EMPTY), projectId)
                     }
-                    throw SecurityException("Authorize local project folder")
+                    throw SecurityException("Folder access grant required")
                 }
                 try {
                     mounts.getOrPut(projectId) { index(tree) }

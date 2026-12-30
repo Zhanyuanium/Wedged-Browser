@@ -2,6 +2,7 @@ package app.doubao.wedged.webview
 
 import android.content.Context
 import android.content.MutableContextWrapper
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Looper
@@ -10,14 +11,20 @@ import android.util.Log
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.FrameLayout
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
@@ -28,6 +35,7 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import app.doubao.wedged.core.CoreService
 import app.doubao.wedged.core.DocumentScript
+import app.doubao.wedged.core.DownloadService
 import app.doubao.wedged.core.GetHandler
 import app.doubao.wedged.core.HistoryItem
 import app.doubao.wedged.core.Navigation
@@ -38,6 +46,7 @@ import app.doubao.wedged.core.SurfaceRole
 import app.doubao.wedged.core.TabMemoryTier
 import app.doubao.wedged.core.WebViewHost
 import app.doubao.wedged.core.WebViewLease
+import app.doubao.wedged.devtools.AndroidDevToolsService
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -53,6 +62,21 @@ import kotlinx.serialization.json.Json
 import kotlin.coroutines.resume
 import kotlinx.coroutines.withContext
 
+/** A tab uses its profile's extension background even when the tab is already mounted. */
+internal fun touchLeaseWithExtensions(pool: SurfacePool<*>, lease: WebViewLease) {
+    if (!pool.isCurrent(lease)) return
+    if (lease.owner.role == SurfaceRole.Tab) {
+        for (slot in 0 until WebViewHost.MAX_SLOTS) {
+            val other = pool.current(slot) ?: continue
+            if (other.owner.role == SurfaceRole.ExtensionBackground && other.owner.profile == lease.owner.profile) {
+                pool.touch(other)
+                break
+            }
+        }
+    }
+    pool.touch(lease)
+}
+
 /** Install once in the application graph. Resolve each profile to its own long-lived CoreService. */
 class AndroidWebViewHost private constructor(
     private val context: Context,
@@ -66,6 +90,7 @@ class AndroidWebViewHost private constructor(
             instance ?: AndroidWebViewHost(context.applicationContext, coreForProfile).also { instance = it }
     }
 
+    var downloadService: DownloadService? = null
     private val pool = SurfacePool<BrowserSurface>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate +
         CoroutineExceptionHandler { _, error ->
@@ -99,7 +124,7 @@ class AndroidWebViewHost private constructor(
 
     override fun touch(lease: WebViewLease) {
         check(Looper.getMainLooper().isCurrentThread)
-        pool.touch(lease)
+        touchLeaseWithExtensions(pool, lease)
     }
 
     override suspend fun acquire(owner: SurfaceOwner): WebViewLease? = withContext(Dispatchers.Main.immediate) {
@@ -115,6 +140,7 @@ class AndroidWebViewHost private constructor(
                 val view = old?.view ?: createView(owner)
                 BrowserSurface(
                     token, view, core, scope, missing.value,
+                    downloadService = downloadService,
                     valid = { pool.isCurrent(token) },
                     gone = { renderProcessGone(token) },
                     refreshPreview = { pool.get(token)?.let { storage.capturePreview(it) } },
@@ -137,6 +163,9 @@ class AndroidWebViewHost private constructor(
         val view = NestedScrollWebView(MutableContextWrapper(context))
         try {
             WebViewCompat.setProfile(view, owner.profile)
+            val nightMode = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+            val background = if (nightMode == Configuration.UI_MODE_NIGHT_YES) 0xFF141318 else 0xFFFCF8FD
+            view.setBackgroundColor(background.toInt())
             view.settings.apply {
                 allowFileAccess = false
                 allowContentAccess = false
@@ -145,6 +174,10 @@ class AndroidWebViewHost private constructor(
                 if (WebViewFeature.COOKIE_INTERCEPT !in missing.value) {
                     WebSettingsCompat.setCookiesIncludedInShouldInterceptRequest(this, true)
                 }
+            }
+            // Chromium startup can re-enable debugging in debuggable builds after the initial opt-out.
+            if (!AndroidDevToolsService.isDebuggingActive) {
+                WebView.setWebContentsDebuggingEnabled(false)
             }
             return view
         } catch (failure: Throwable) {
@@ -269,7 +302,18 @@ class AndroidWebViewHost private constructor(
     }
 
     override fun updateBottomClearance(lease: WebViewLease, clearanceCssPx: Int) {
-        surface(lease)?.updateBottomClearance(clearanceCssPx)
+        val page = surface(lease) ?: return
+        updateViewportClearance(lease, page.appliedTopClearancePx.coerceAtLeast(0), clearanceCssPx)
+    }
+
+    override fun updateViewportClearance(lease: WebViewLease, topCssPx: Int, bottomCssPx: Int) {
+        surface(lease)?.updateViewportClearance(topCssPx, bottomCssPx)
+    }
+
+    internal fun requestViewportLayout(lease: WebViewLease) {
+        val view = surface(lease)?.view ?: return
+        view.requestLayout()
+        view.invalidate()
     }
 
     override fun preview(owner: SurfaceOwner): Bitmap? {
@@ -316,26 +360,44 @@ class AndroidWebViewHost private constructor(
             }
         }
         val page = surface(lease)
+        var attaching by remember(lease) { mutableStateOf(true) }
+        val surfaceColorArgb = MaterialTheme.colorScheme.surface.toArgb()
         Box(modifier.nestedScroll(connection)) {
-            MountedView(lease)
-            // A newly allocated WebView can be white for several frames after restoreState.
-            if (page?.restoring == true) {
-                preview(lease.owner)?.let { WebViewPreview(it, Modifier.matchParentSize()) }
+            MountedView(lease, surfaceColorArgb) { attaching = true }
+            if (page != null && (attaching || page.showingPreviewMask)) {
+                val bitmap = preview(lease.owner)
+                if (bitmap != null) {
+                    WebViewPreview(bitmap, Modifier.matchParentSize())
+                } else if (page.showingPreviewMask) {
+                    Box(Modifier.matchParentSize().background(MaterialTheme.colorScheme.surface))
+                }
+            }
+            if (page != null && attaching) {
+                LaunchedEffect(page) {
+                    if (isCurrent(lease)) {
+                        withTimeoutOrNull(120) { page.view.awaitVisualState(lease.generation) }
+                    }
+                    attaching = false
+                }
             }
         }
     }
 
     @Composable
-    private fun MountedView(lease: WebViewLease) {
+    private fun MountedView(lease: WebViewLease, surfaceColorArgb: Int, onAttach: () -> Unit) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { FrameLayout(it).apply {
+                setBackgroundColor(surfaceColorArgb)
+                surface(lease)?.view?.setBackgroundColor(surfaceColorArgb)
                 isNestedScrollingEnabled = true
                 isSaveFromParentEnabled = false
             } },
             onRelease = { unmount(it) },
             update = { frame ->
                 val page = surface(lease)
+                frame.setBackgroundColor(surfaceColorArgb)
+                page?.view?.setBackgroundColor(surfaceColorArgb)
                 if (frame.getChildAt(0) !== page?.view) {
                     unmount(frame)
                     if (page != null) {
@@ -343,8 +405,9 @@ class AndroidWebViewHost private constructor(
                         (view.parent as? FrameLayout)?.let(::unmount)
                         (view.context as MutableContextWrapper).baseContext = frame.context
                         frame.addView(view, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                        onAttach()
                         page.resume()
-                        pool.touch(lease)
+                        touch(lease)
                     }
                 }
             },

@@ -9,6 +9,7 @@ import androidx.annotation.MainThread
 import androidx.annotation.WorkerThread
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 
 /** One profile. Failures propagate to the caller and never publish a fabricated projection. */
@@ -69,7 +70,7 @@ interface CoreService {
     suspend fun getSyncStatus(): SyncStatus
 
     // Android adaptations only. Never route these calls to Windows-only Rust exports.
-    suspend fun installExtensionPackage(sourcePath: String, extensionsRootDir: String): InstalledExtensionInfo
+    suspend fun unpackExtensionArchive(sourcePath: String, extensionsRootDir: String): InstalledExtensionInfo
     suspend fun registerLocalProject(
         folderIdentity: String,
         displayName: String,
@@ -169,6 +170,8 @@ interface WebViewHost {
     @MainThread fun findNextInPage(lease: WebViewLease, forward: Boolean) = Unit
     @MainThread fun clearFindInPage(lease: WebViewLease) = Unit
     @MainThread fun updateBottomClearance(lease: WebViewLease, clearanceCssPx: Int) = Unit
+    @MainThread fun updateViewportClearance(lease: WebViewLease, topCssPx: Int, bottomCssPx: Int) =
+        updateBottomClearance(lease, bottomCssPx)
     @MainThread fun preview(owner: SurfaceOwner): Bitmap?
     @MainThread fun registerGet(lease: WebViewLease, origin: Uri, handler: GetHandler): AutoCloseable
     @MainThread fun registerNavigation(lease: WebViewLease, override: (String) -> Boolean): AutoCloseable
@@ -233,6 +236,7 @@ interface MotionController {
 
 interface ExtensionHost {
     val popup: StateFlow<WebViewLease?>
+    val supportsPackageImport: Boolean get() = true
     val supportsRemotePackageInstall: Boolean get() = false
     fun packagePickerIntent(): Intent
     suspend fun importPackage(document: Uri): InstalledExtensionInfo
@@ -278,6 +282,42 @@ interface PwaService {
     fun inScope(app: PwaAppInfo, url: String): Boolean
 }
 
+enum class DownloadState { Queued, Running, Paused, Succeeded, Failed, Cancelled }
+
+data class DownloadRecord(
+    val id: String,
+    val fileName: String,
+    val url: String,
+    val mimeType: String?,
+    val bytesDownloaded: Long,
+    val totalBytes: Long,
+    val state: DownloadState,
+    val localUri: String? = null,
+    val failureReason: String? = null,
+    val createdAtMillis: Long = 0L,
+)
+
+interface DownloadService {
+    val downloads: StateFlow<List<DownloadRecord>>
+    val notifications: SharedFlow<String>
+    fun enqueueHttpDownload(
+        url: String,
+        userAgent: String?,
+        contentDisposition: String?,
+        mimeType: String?,
+        referer: String? = null,
+    )
+    suspend fun saveInlineDownload(
+        suggestedName: String?,
+        mimeType: String?,
+        base64Payload: String,
+        sourceUrl: String = "",
+    ): DownloadRecord
+    fun openDownload(id: String): Boolean
+    fun removeDownload(id: String)
+    fun refresh()
+}
+
 /** Absent owners are explicitly unavailable during staged integration. */
 data class PlatformServices(
     val core: CoreService,
@@ -287,4 +327,5 @@ data class PlatformServices(
     val devTools: DevToolsService? = null,
     val localProjects: LocalProjectService? = null,
     val pwa: PwaService? = null,
+    val downloads: DownloadService? = null,
 )

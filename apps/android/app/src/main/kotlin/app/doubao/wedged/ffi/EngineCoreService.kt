@@ -183,11 +183,11 @@ internal class EngineCoreService(
     override suspend fun getSyncStatus(): SyncStatus =
         onWorker { Wire.json.decodeFromString(client.getSyncStatusJson()) }
 
-    override suspend fun installExtensionPackage(
+    override suspend fun unpackExtensionArchive(
         sourcePath: String,
         extensionsRootDir: String,
     ): InstalledExtensionInfo =
-        record { client.installExtensionPackage(sourcePath, extensionsRootDir) }
+        record { client.unpackExtensionArchive(sourcePath, extensionsRootDir) }
 
     override suspend fun registerLocalProject(
         folderIdentity: String,

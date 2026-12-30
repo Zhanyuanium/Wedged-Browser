@@ -2,6 +2,7 @@ package app.doubao.wedged.webview
 
 import android.os.Bundle
 import android.webkit.WebResourceRequest
+import android.webkit.WebViewClient
 import app.doubao.wedged.core.AdblockSummary
 import app.doubao.wedged.core.BrowserViewModel
 import app.doubao.wedged.core.CoreService
@@ -307,6 +308,122 @@ class WebViewContractTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test fun switchingTabsRefreshesOnlyTheSameProfileBackgroundBeforeDevToolsUsesLru() {
+        fun verify(backgroundProfile: String, protectBing: Boolean, expectedVictim: String) {
+            val pool = SurfacePool<SurfaceOwner>()
+            val evicted = mutableListOf<SurfaceOwner>()
+            fun acquire(id: String, role: SurfaceRole, profile: String = "personal") = checkNotNull(
+                pool.acquire(
+                    owner = SurfaceOwner(profile, id, role),
+                    protected = { it.id == "github" || (protectBing && it.id == "bing") },
+                    destroy = { evicted += it },
+                ) { lease, _ -> lease.owner },
+            )
+
+            val bing = acquire("bing", SurfaceRole.Tab)
+            val background = acquire("background", SurfaceRole.ExtensionBackground, backgroundProfile)
+            val github = acquire("github", SurfaceRole.Tab)
+            pool.touch(bing) // The background is now oldest, so touching GitHub alone would evict it.
+            touchLeaseWithExtensions(pool, github)
+            val inspector = acquire("inspector", SurfaceRole.DevTools)
+
+            assertEquals(expectedVictim, evicted.single().id)
+            assertTrue(pool.isCurrent(github))
+            assertTrue(pool.isCurrent(inspector))
+            assertEquals(expectedVictim != "bing", pool.isCurrent(bing))
+            assertEquals(expectedVictim != "background", pool.isCurrent(background))
+        }
+
+        verify("personal", protectBing = false, expectedVictim = "bing")
+        verify("personal", protectBing = true, expectedVictim = "background")
+        verify("work", protectBing = false, expectedVictim = "background")
+    }
+
+    @Test fun reloadMaskClearsOnCommitFallbackAndEveryMainFrameExit() {
+        val url = "https://example.org"
+        fun verify(finish: SurfaceLoadState.(Long) -> Unit) {
+            var visible = false
+            val state = SurfaceLoadState { visible = it }
+            val previous = state.onPageStarted()
+            state.beginReloadMask()
+            state.onVisualCommitComplete(previous)
+            state.onRestoreFallbackTimeout(previous)
+            assertTrue(visible)
+            val version = state.onPageStarted()
+            state.onReceivedError(false)
+            state.onReceivedHttpError(false)
+            assertTrue(state.reloadingMask)
+            assertFalse(state.restoring)
+            state.finish(version)
+            assertFalse(state.reloadingMask)
+            assertFalse(visible)
+        }
+
+        verify { onVisualCommitComplete(it) }
+        verify { onReceivedError(true) }
+        verify { onReceivedHttpError(true) }
+        verify { onDownloadIntercepted(url) }
+        verify { onStop() }
+        verify { onUnbind() }
+        verify { onExplicitLoadOrNavigate() }
+        verify {
+            assertTrue(onPageFinished(url, url, url))
+            assertTrue(reloadingMask)
+            onRestoreFallbackTimeout(it)
+        }
+    }
+
+    @Test fun downloadStopsRestoreAndConsumesOnlyItsImmediateMainFrameAbort() {
+        val state = SurfaceLoadState()
+        val url = "https://example.org/file"
+        assertTrue(state.beginRestore(url, null))
+        state.onPageStarted()
+        state.beginPrepare(url) { fail("Intercepted download must not continue loading") }
+        state.onDownloadIntercepted(url, 100)
+        assertNull(state.completePrepare())
+        assertFalse(state.restoring)
+        assertFalse(state.loading)
+        assertFalse(state.consumeDownloadError(false, url, WebViewClient.ERROR_UNKNOWN, "", 101))
+        assertFalse(state.consumeDownloadError(true, "$url/other", WebViewClient.ERROR_UNKNOWN, "", 102))
+        assertTrue(state.consumeDownloadError(true, url, WebViewClient.ERROR_UNKNOWN, "", 103))
+        assertFalse(state.consumeDownloadError(true, url, WebViewClient.ERROR_UNKNOWN, "", 104))
+
+        state.onDownloadIntercepted(url, 200)
+        assertTrue(state.consumeDownloadError(true, url, -3, "net::ERR_ABORTED", 201))
+        state.onDownloadIntercepted(url, 300)
+        assertFalse(state.consumeDownloadError(true, url, WebViewClient.ERROR_TIMEOUT, "Timeout", 301))
+        state.onDownloadIntercepted(url, 400)
+        assertFalse(state.consumeDownloadError(true, url, WebViewClient.ERROR_UNKNOWN, "", 1401))
+        state.onDownloadIntercepted(url, 1500)
+        state.onPageStarted()
+        assertFalse(state.consumeDownloadError(true, url, WebViewClient.ERROR_UNKNOWN, "", 1501))
+        assertTrue(state.loading)
+    }
+
+    @Test fun viewportClampsBothEdgesAndPreservesSitePadding() {
+        val top = ViewportClearance.clamped(200, -1)
+        assertEquals(160, top.top)
+        assertEquals(0, top.bottom)
+        assertEquals(top, ViewportClearance.clamped(160, 0))
+        assertTrue(top.script().contains("spacer('__wedged_top_clearance__', 160, true)"))
+        assertTrue(top.script().contains("spacer('__wedged_bottom_clearance__', 0, false)"))
+        val bottom = ViewportClearance.clamped(-100, Int.MAX_VALUE)
+        assertEquals(0, bottom.top)
+        assertEquals(160, bottom.bottom)
+        assertTrue(bottom.script().contains("spacer('__wedged_top_clearance__', 0, true)"))
+        assertTrue(bottom.script().contains("spacer('__wedged_bottom_clearance__', 160, false)"))
+        val both = ViewportClearance.clamped(24, 88)
+        assertEquals(
+            ":root { --wedged-top-clearance: 24px; --wedged-bottom-clearance: 88px; " +
+                "scroll-padding-top: 24px; scroll-padding-bottom: 88px; }",
+            both.css(),
+        )
+        assertFalse(both.script().contains("body.style"))
+        assertTrue(both.script().contains("background:transparent"))
+        assertTrue(both.script().contains("setAttribute('aria-hidden', 'true')"))
+        assertEquals("", ViewportClearance.clamped(0, 0).css())
     }
 
     @Test fun restoringAndLoadingAlwaysResetAcrossErrorsCancellationsInterceptsAndRedirects() {

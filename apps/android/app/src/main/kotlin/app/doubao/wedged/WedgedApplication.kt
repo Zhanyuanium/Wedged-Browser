@@ -6,6 +6,7 @@ import android.util.Log
 import app.doubao.wedged.core.PlatformServices
 import app.doubao.wedged.core.WebViewHost
 import app.doubao.wedged.core.WebViewLease
+import app.doubao.wedged.downloads.AndroidDownloadService
 import app.doubao.wedged.extensions.AndroidExtensionHost
 import app.doubao.wedged.ffi.EngineCoreService
 import app.doubao.wedged.ffi.RustWedgedEngineClient
@@ -32,12 +33,15 @@ class WedgedApplication : Application() {
                 require(profile == PROFILE)
                 core
             }
+            val downloads = AndroidDownloadService(this@WedgedApplication)
+            host.downloadService = downloads
             PlatformServices(
                 core = core,
                 webViewHost = host,
                 extensions = AndroidExtensionHost(this@WedgedApplication, core, host, PROFILE),
                 localProjects = SafLocalProjectService(this@WedgedApplication, core, host, PROFILE),
                 pwa = AndroidPwaService(this@WedgedApplication, core, PROFILE),
+                downloads = downloads,
             )
         } catch (failure: Throwable) {
             core.close()

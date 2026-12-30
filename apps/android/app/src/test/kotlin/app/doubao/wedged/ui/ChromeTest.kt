@@ -7,6 +7,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
 import app.doubao.wedged.core.*
 import app.doubao.wedged.core.AddressAnchor.*
 import app.doubao.wedged.isExternalHtmlViewIntent
@@ -23,6 +25,263 @@ import org.junit.Test
 
 class ChromeTest {
     private val narrow = Stage(412f, 900f, 1f, 24f, 32f, 40f, 36f, false)
+
+    private fun Stage.frame(
+        open: Float = 0f,
+        shrink: Float = 0f,
+        morph: Float = 0f,
+        forward: Float = 0f,
+        pose: Float = if (lifted) 1f else 0f,
+        mergedRow: BoxRect? = null,
+    ) = resolveLayout(open, 0f, shrink, morph, forward, 0f, 0f, mergedRow, 2_000f, pose)
+
+    private fun tabWithAddress(url: String) = TabNode(
+        id = "tab-1", spaceId = "space-1", orderKey = "a", title = url, url = url,
+        isPinned = false, isActive = true, isLoading = false, canGoBack = false, canGoForward = false,
+        isMuted = false, isAudible = false, memoryTier = TabMemoryTier.Active, blockedCount = 0,
+        isLocalProject = false, lastActiveUnixMs = 1L, depth = 0,
+    )
+
+    @Test fun localAddressesHideFileUrisAndInternalDocumentHosts() {
+        val file = "file:///storage/emulated/0/Download/report.html"
+        assertEquals("report.html", formatDisplayAddress(file, file))
+        assertEquals("my report.html", formatDisplayAddress(null, "FILE:///Download/my%20report.html"))
+        assertEquals("file:///", formatDisplayAddress(null, "file:///"))
+
+        val url = "https://single-d75764d9-657e-4a10-b96c-5b0f74123456.local.androidplatform.net/document"
+        val tab = tabWithAddress(url).copy(title = url.removePrefix("https://"))
+        val short = formatDisplayAddress(url, null)
+        assertEquals("本地文件", short)
+        assertEquals("本地文件", tab.displayTitle(short))
+        assertEquals("report.html", tab.displayTitle(formatDisplayAddress(url, file)))
+        assertEquals("demo.html", formatDisplayAddress(url, "demo.html"))
+        assertEquals("本地文件", formatDisplayAddress("https://local.androidplatform.net/", null))
+        assertEquals("my page.html", formatDisplayAddress("https://app.local.androidplatform.net/my%20page.html?q", null))
+        assertFalse(isInternalLocalVirtualHost("notlocal.androidplatform.net"))
+    }
+
+    @Test fun shortOriginAndTitleFallbackNeverChangeTheEditingUrl() {
+        val url = "https://www.example.com:8080/docs/guide?q=long#section"
+        val short = formatDisplayAddress(url, null)
+        assertEquals("example.com:8080", short)
+        assertEquals("example.com", formatDisplayAddress("http://www.example.com:80/a/b?x=2#title", null))
+        assertEquals("example.com", formatDisplayAddress("https://example.com:443/path", null))
+        assertEquals("my file.html", formatDisplayAddress("file:///tmp/my%20file.html?x=1", null))
+        assertEquals("Report", formatDisplayAddress(url, "Report"))
+        assertEquals("", formatDisplayAddress("about:blank", null))
+
+        val tab = tabWithAddress(url)
+        for (title in listOf("", "about:blank", url, url.removePrefix("https://"))) {
+            assertEquals(short, tab.copy(title = title).displayTitle(short))
+        }
+        assertEquals("Guide", tab.copy(title = "Guide").displayTitle(short))
+        val space = Space(
+            id = tab.spaceId, name = "Home", iconGlyph = "", accentHex = "#4568C4", orderKey = "a",
+            pinnedTabs = emptyList(), treeTabs = listOf(tab),
+        )
+        val vm = emptyViewModel().copy(spaces = listOf(space))
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined)
+        try {
+            val session = BrowserSession(
+                PlatformServices(FakeCoreService(vm)), "Wedged", BrowserMotionController(), scope, mutableStateOf(vm),
+            )
+            session.edit()
+            assertEquals(url, session.query.text)
+            assertEquals(url.length, session.query.selection.length)
+        } finally {
+            scope.cancel()
+        }
+    }
+
+    @Test fun liftedMergedAddressFollowsTheMovingRowWithoutCrossingThePanelEdge() {
+        for (width in listOf(412f, 1100f)) for (position in AddressBarPosition.entries) {
+            val stage = narrow.copy(
+                width = width, collapsed = true, position = position, style = AddressBarStyle.Integrated,
+            )
+            val rest = stage.frame().restRect
+            val panel = stage.frame(open = 1f).panelRect
+            val rowHeight = stage.mergedRowHeightPx
+            val topAddress = position == AddressBarPosition.Top
+            val first = if (topAddress) stage.safeTopPx else panel.top + 26f
+            val last = if (topAddress) panel.bottom - 26f - rowHeight else stage.toolbarTopY - 10f - rowHeight
+            for (rowTop in listOf(first, last)) {
+                val row = BoxRect(
+                    panel.left + stage.outerPadPx, rowTop, panel.width - 2f * stage.outerPadPx, rowHeight,
+                )
+                assertEquals(rest, stage.frame(mergedRow = row).addressRect)
+                assertEquals(row, stage.frame(open = 1f, mergedRow = row).addressRect)
+                for (open in listOf(0.25f, 0.45f, 0.75f)) {
+                    val frame = stage.frame(open = open, mergedRow = row)
+                    val bar = frame.addressRect
+                    val dy = frame.panelTranslationY
+                    val message = "$position width=$width rowTop=$rowTop open=$open"
+                    assertTrue(message, bar.top >= panel.top + dy - 0.001f)
+                    assertTrue(message, bar.bottom <= panel.bottom + dy + 0.001f)
+                    val movingTop = row.top + dy
+                    val reached = (movingTop - rest.top) * stage.pullSign >= 0f
+                    assertEquals(message, if (reached) movingTop else rest.top, bar.top, 0.001f)
+                }
+            }
+        }
+    }
+
+    @Test fun collapsedWideSidebarCoversPhysicalEdgeAndKeepsGripClearOfCutout() {
+        val density = 3f
+        val geo = computeWideSidebarHandleGeometry(
+            webStartInsetPx = 0f,
+            safeLeftInsetPx = 136f,
+            systemGestureLeftPx = 90f,
+            viewportHeightPx = 1224f,
+            density = density,
+        )
+        assertEquals(0f, geo.touchLeftPx, 0f)
+        assertEquals(232f, geo.touchRightPx, 0f)
+        assertEquals(342f, geo.topPx, 0f)
+        assertEquals(540f, geo.heightPx, 0f)
+        assertTrue(geo.touchLeftPx < 2f && 2f < geo.touchRightPx)
+        assertTrue(geo.topPx < 595f && 595f < geo.topPx + geo.heightPx)
+
+        // These are the exact integer bounds passed to the platform Rect constructor.
+        val bounds = requireNotNull(geo.exclusionBounds)
+        assertEquals(IntRect(0, 342, 232, 882), bounds)
+        assertTrue(bounds.contains(IntOffset(2, 595)))
+        assertTrue(bounds.height <= 600)
+        val indicatorCenterXPx = geo.touchLeftPx + geo.indicatorStartInBoxPx + 2f * density
+        assertEquals(166f, indicatorCenterXPx, 0f)
+    }
+
+    @Test fun expandedWideSidebarTracksTheDividerAndReleasesTheSystemEdge() {
+        val geo = computeWideSidebarHandleGeometry(
+            webStartInsetPx = 980f,
+            safeLeftInsetPx = 136f,
+            systemGestureLeftPx = 90f,
+            viewportHeightPx = 1224f,
+            density = 3f,
+        )
+        assertEquals(932f, geo.touchLeftPx, 0f)
+        assertEquals(1028f, geo.touchRightPx, 0f)
+        assertEquals(42f, geo.indicatorStartInBoxPx, 0f)
+        assertNull(geo.exclusionRect)
+    }
+
+    @Test fun wideSidebarCoversTheGestureInsetThroughTheEdgeThresholdInShortWindows() {
+        val geo = computeWideSidebarHandleGeometry(
+            webStartInsetPx = 150f,
+            safeLeftInsetPx = 0f,
+            systemGestureLeftPx = 90f,
+            viewportHeightPx = 400f,
+            density = 3f,
+        )
+        assertEquals(0f, geo.touchLeftPx, 0f)
+        assertEquals(400f, geo.heightPx, 0f)
+        assertEquals(IntRect(0, 0, 198, 400), geo.exclusionBounds)
+    }
+
+    @Test fun closedSidebarUsesTheSameLiftTravelAndFixedBottomButtonsAsNarrow() {
+        for (width in listOf(412f, 1100f)) for (position in AddressBarPosition.entries) {
+            val stage = narrow.copy(width = width, collapsed = true, position = position)
+            val rest = stage.frame()
+            val pulled = stage.frame(open = 37f / stage.pullDistance)
+            val open = stage.frame(open = 1f)
+            assertEquals(rest.toolbar.back, open.toolbar.back)
+            assertEquals(rest.toolbar.more, open.toolbar.more)
+            assertEquals(stage.toolbarTopY, rest.toolbar.more.top, 0f)
+            assertEquals(stage.toolbarTopY, rest.toolbar.back.top, 0f)
+            assertEquals(0f, open.webStartInsetPx, 0f)
+            assertEquals(stage.pullDistance, open.panelRect.height + 24f, 0f)
+            assertEquals(37f * stage.pullSign, pulled.panelTranslationY - rest.panelTranslationY, 0.001f)
+            if (stage.wide) {
+                assertEquals(420f, rest.toolbar.more.right - rest.toolbar.back.left, 0f)
+                assertEquals(440f, open.panelRect.width, 0f)
+                assertEquals(width / 2f, open.panelRect.centerX, 0f)
+            }
+            if (position == AddressBarPosition.Top) {
+                assertEquals(stage.safeTopPx, rest.addressRect.top, 0f)
+                assertEquals(stage.toolbarTopY, rest.toolbar.horizontalStrip.top, 0f)
+                assertEquals(1f, rest.toolbar.horizontalStripAlpha, 0f)
+                if (stage.wide) assertEquals(420f, rest.addressRect.width, 0f)
+            }
+        }
+    }
+
+    @Test fun rootRailTracksPanelTranslationDuringBothDirectionsOfSidebarTravel() {
+        val wide = narrow.copy(width = 1100f, sidebarWidthDp = 380f, safeLeftInsetPx = 40f)
+        for (position in AddressBarPosition.entries) {
+            val stage = wide.copy(position = position)
+            val docked = stage.frame(open = 1f, morph = 1f, forward = 1f).toolbar
+            for (open in listOf(1f, 0.8f, 0.5f, 0.1f, 0f, 0.25f, 0.75f, 1f)) {
+                val frame = stage.frame(open = open, morph = 1f, forward = 1f)
+                val toolbar = frame.toolbar
+                val railX = docked.verticalStrip.left + frame.panelTranslationX
+                assertEquals(railX, toolbar.verticalStrip.left, 0.001f)
+                assertEquals(railX, toolbar.forward.left, 0.001f)
+                assertEquals(open, toolbar.verticalStripAlpha, 0.001f)
+                assertEquals(open, toolbar.forwardFactor, 0.001f)
+                val handover = stage.frame(open = open, morph = 0.5f).toolbar
+                assertEquals(handover.verticalStrip.left, handover.horizontalStrip.left, 0.001f)
+                assertEquals(handover.verticalStrip.width, handover.horizontalStrip.width, 0.001f)
+                val horizontal = stage.frame(open = open).toolbar
+                assertEquals(horizontal.back.right + 6f, horizontal.horizontalStrip.left, 0.001f)
+                assertEquals(horizontal.more.left - 6f, horizontal.horizontalStrip.right, 0.001f)
+            }
+            val closed = stage.frame().toolbar
+            assertEquals(closed.back, stage.frame(morph = 1f).toolbar.back)
+            assertEquals(closed.more, stage.frame(morph = 1f).toolbar.more)
+        }
+    }
+
+    @Test fun forwardOnlyRetreatsTheRailTopAndNeverMovesTheLensOrTrack() {
+        val wide = narrow.copy(width = 1100f, sidebarWidthDp = 380f)
+        val baseline = wide.frame(open = 1f, morph = 1f).toolbar
+        assertEquals(76f, baseline.columnWidthPx, 0f)
+        assertEquals(60f, baseline.verticalStrip.width, 0f)
+        assertEquals(0f, baseline.stripShellAlpha, 0f)
+        val center = baseline.verticalStrip.top + baseline.lensCenterY
+        for (fw in listOf(0f, 0.5f, 1f)) {
+            val toolbar = wide.frame(open = 1f, morph = 1f, forward = fw).toolbar
+            assertEquals(center, toolbar.verticalStrip.top + toolbar.lensCenterY, 0f)
+            assertEquals(baseline.verticalStrip.bottom, toolbar.verticalStrip.bottom, 0f)
+            assertEquals(baseline.verticalStrip.top + 54f * fw, toolbar.verticalStrip.top, 0f)
+        }
+        val landing = wide.frame(open = 1f, morph = 1f, pose = 0.25f)
+        assertTrue(landing.toolbar.useVerticalStrip)
+        assertTrue(landing.panelRect.left > 0f)
+        assertEquals(285f, landing.webStartInsetPx, 0.001f)
+    }
+
+    @Test fun restingAndMinimizedShareOneTextCapAndInsetsAreCssPixels() {
+        for (width in listOf(824f, 2200f)) for (position in AddressBarPosition.entries) {
+            val stage = narrow.copy(
+                width = width, height = 1800f, density = 2f, top = 80f, bottom = 72f,
+                position = position, collapsed = true,
+            )
+            val rest = stage.frame()
+            val mini = stage.frame(shrink = 1f)
+            for (i in 0..20) assertEquals(rest.textSlotWidthPx, stage.frame(shrink = i / 20f).textSlotWidthPx, 0f)
+            assertEquals(rest.restRect.width - 168f, rest.textSlotWidthPx, 0f)
+            assertEquals(rest.textSlotWidthPx * MINI_TEXT_SCALE + 44f, mini.addressRect.width, 0.001f)
+            val top = position == AddressBarPosition.Top
+            assertEquals(if (top) 98 else 40, rest.settledTopClearanceDp)
+            assertEquals(98, rest.settledBottomClearanceDp)
+            assertEquals(if (top) 72 else 40, mini.settledTopClearanceDp)
+            assertEquals(if (top) 36 else 72, mini.settledBottomClearanceDp)
+            if (stage.wide) {
+                val docked = stage.copy(collapsed = false).frame(open = 1f)
+                assertEquals(40, docked.settledTopClearanceDp)
+                assertEquals(36, docked.settledBottomClearanceDp)
+            }
+        }
+    }
+
+    @Test fun mergedDockedRowCutsOutItsWholeHeightBeforeTheFadeStarts() {
+        assertEquals(EdgeMask(56f, 56f), edgeMask(200f, 56f, 24f, 0f))
+        assertEquals(EdgeMask(56f, 57f), edgeMask(200f, 56f, 24f, 1f))
+        assertEquals(EdgeMask(56f, 68f), edgeMask(200f, 56f, 24f, 12f))
+        assertEquals(EdgeMask(56f, 80f), edgeMask(200f, 56f, 24f, 36f))
+        assertEquals(88f, narrow.copy(addressLineHeightPx = 40f).mergedRowHeightPx, 0f)
+        assertEquals(EdgeMask(0f, 8f), edgeMask(8f, 0f, 24f))
+        assertEquals(EdgeMask(0f, 0f), edgeMask(0f, 0f, 24f))
+    }
 
     @Test fun resizeWhileEditingExpandsInPlaceTowardPageNeverFlyingToWindowCenter() {
         val controller = BrowserMotionController()
@@ -187,6 +446,7 @@ class ChromeTest {
             pinnedTabs = listOf(stubTab("p1", true), stubTab("p2", true)),
             treeTabs = listOf(stubTab("t1", false), stubTab("t2", false)),
         )
+        assertEquals(listOf("s1", "s2"), buildSpaceSwipeSequence(listOf(space, space.copy(id = "s2"))))
         assertEquals(
             listOf("t1", "t2", "__wedged_new_tab__"),
             buildTabSwipeSequence(space, activeTabId = "t1"),
@@ -491,7 +751,7 @@ private class FakeCoreService(initial: BrowserViewModel) : CoreService {
     override suspend fun removeExtension(extensionId: String) = viewModel.value
     override suspend fun listPwaApps() = emptyList<PwaAppInfo>()
     override suspend fun getSyncStatus() = SyncStatus("node-1", 0L, "0")
-    override suspend fun installExtensionPackage(sourcePath: String, extensionsRootDir: String): InstalledExtensionInfo = error("unused")
+    override suspend fun unpackExtensionArchive(sourcePath: String, extensionsRootDir: String): InstalledExtensionInfo = error("unused")
     override suspend fun registerLocalProject(folderIdentity: String, displayName: String, entryRelativePath: String): LocalProjectInfo = error("unused")
     override suspend fun parsePwaManifest(manifestJson: String, pageUrl: String): PwaManifestCandidate = error("unused")
     override suspend fun preparePwaInstall(candidate: PwaManifestCandidate, iconsRootDir: String): PwaAppInfo = error("unused")

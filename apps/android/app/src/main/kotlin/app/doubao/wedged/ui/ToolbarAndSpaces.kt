@@ -1,6 +1,8 @@
 package app.doubao.wedged.ui
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsHoveredAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -11,8 +13,6 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -38,10 +38,10 @@ internal fun BrowserSession.ToolbarAndSpaces(
     val tab = model.tab
     val canBack = current() != null && tab?.canGoBack == true
     val canForward = current() != null && tab?.canGoForward == true
-    val flatInsideSidebar = stage.wide && panelOpenProgress > 0.6f && motion.editProgress < 0.4f
+    val flatInsideSidebar = panelOpenProgress * (1f - layout.poseProgress) > 0.6f && motion.editProgress < 0.4f
 
     val containerColor = if (flatInsideSidebar) {
-        MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.72f)
+        MaterialTheme.colorScheme.surfaceContainerHighest
     } else {
         MaterialTheme.colorScheme.surfaceContainerHigh
     }
@@ -53,13 +53,14 @@ internal fun BrowserSession.ToolbarAndSpaces(
     if (tb.buttonAlpha > 0.01f) {
         Surface(
             modifier = Modifier
-                .requiredSize(btnSizeDp)
+                .requiredSize(with(density) { tb.back.width.toDp() }, btnSizeDp)
                 .graphicsLayer {
                     translationX = tb.back.left
                     translationY = tb.back.top
                     scaleX = tb.buttonScale
                     scaleY = tb.buttonScale
                     alpha = tb.buttonAlpha * (if (canBack) 1f else 0.48f)
+                    this.shape = btnShape
                     shadowElevation = elevationPx * tb.buttonAlpha
                 }
                 .clip(btnShape)
@@ -95,13 +96,14 @@ internal fun BrowserSession.ToolbarAndSpaces(
         val fwScale = lerpFloat(0.7f, 1f, tb.forwardFactor)
         Surface(
             modifier = Modifier
-                .requiredSize(btnSizeDp)
+                .requiredSize(with(density) { tb.forward.width.toDp() }, btnSizeDp)
                 .graphicsLayer {
                     translationX = tb.forward.left
                     translationY = tb.forward.top
                     scaleX = fwScale
                     scaleY = fwScale
                     alpha = forwardAlpha
+                    this.shape = btnShape
                     shadowElevation = elevationPx * forwardAlpha
                 }
                 .clip(btnShape)
@@ -124,48 +126,39 @@ internal fun BrowserSession.ToolbarAndSpaces(
     }
 
     // 3. Space Switcher Strip: folds horizontally into a single square at mv=0.5, then unfolds vertically (Doc 07 §3 & §4)
-    if (!tb.useVerticalStrip && tb.horizontalStripAlpha > 0.01f) {
-        SideEffect { zones.verticalSpaceStrip = Rect.Zero }
-        SpaceStripBar(
-            stage = stage,
-            bounds = tb.horizontalStrip,
-            alpha = tb.horizontalStripAlpha,
-            vertical = false,
-            containerColor = containerColor,
-            elevationPx = elevationPx,
-            panelOpenProgress = panelOpenProgress,
-            onPositioned = { zones.horizontalSpaceStrip = it },
-        )
-    } else {
-        SideEffect { zones.horizontalSpaceStrip = Rect.Zero }
+    val vertical = tb.useVerticalStrip
+    val strip = if (vertical) tb.verticalStrip else tb.horizontalStrip
+    val stripAlpha = if (vertical) tb.verticalStripAlpha else tb.horizontalStripAlpha
+    val visible = stripAlpha > 0.01f && model.spaces.isNotEmpty()
+    SideEffect {
+        zones.verticalSpaceStrip = if (visible && vertical) strip.toRect() else Rect.Zero
+        zones.horizontalSpaceStrip = if (visible && !vertical) strip.toRect() else Rect.Zero
     }
-
-    if (tb.useVerticalStrip && tb.verticalStripAlpha > 0.01f) {
+    if (visible) {
         SpaceStripBar(
             stage = stage,
-            bounds = tb.verticalStrip,
-            alpha = tb.verticalStripAlpha,
-            vertical = true,
-            containerColor = containerColor,
-            elevationPx = elevationPx,
+            bounds = strip,
+            alpha = stripAlpha,
+            vertical = vertical,
+            lensCenter = if (vertical) tb.lensCenterY else strip.width / 2f,
+            containerColor = containerColor.copy(alpha = containerColor.alpha * tb.stripShellAlpha),
+            elevationPx = elevationPx * tb.stripShellAlpha,
             panelOpenProgress = panelOpenProgress,
-            onPositioned = { zones.verticalSpaceStrip = it },
         )
-    } else if (!tb.useVerticalStrip) {
-        SideEffect { zones.verticalSpaceStrip = Rect.Zero }
     }
 
     // 4. More button (opens canonical Doc 07 §6 More Menu)
     if (tb.buttonAlpha > 0.01f) {
         Surface(
             modifier = Modifier
-                .requiredSize(btnSizeDp)
+                .requiredSize(with(density) { tb.more.width.toDp() }, btnSizeDp)
                 .graphicsLayer {
                     translationX = tb.more.left
                     translationY = tb.more.top
                     scaleX = tb.buttonScale
                     scaleY = tb.buttonScale
                     alpha = tb.buttonAlpha
+                    this.shape = btnShape
                     shadowElevation = elevationPx * tb.buttonAlpha
                 }
                 .clip(btnShape)
@@ -196,7 +189,7 @@ private fun BrowserSession.SpaceStripBar(
     containerColor: androidx.compose.ui.graphics.Color,
     elevationPx: Float,
     panelOpenProgress: Float,
-    onPositioned: (Rect) -> Unit,
+    lensCenter: Float,
 ) {
     val density = LocalDensity.current
     val spaces = model.spaces
@@ -204,7 +197,7 @@ private fun BrowserSession.SpaceStripBar(
 
     val activeIdx = spaces.indexOfFirst { it.id == model.activeSpaceId }.coerceAtLeast(0)
     val continuousIdx = motion.continuousSpaceIndex(spaces.size, activeIdx)
-        .coerceIn(-0.35f, spaces.size.toFloat() - 0.15f)
+        .coerceIn(0f, spaces.lastIndex.toFloat())
 
     val textMeasurer = rememberTextMeasurer()
     val labelStyle = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
@@ -212,7 +205,7 @@ private fun BrowserSession.SpaceStripBar(
 
     // Doc 07 §4: "The vertical strip shows full names when all of them fit. Otherwise the entire
     // strip switches to Space icons or initials; it never truncates a name."
-    val verticalAllNamesFit = remember(spaces, maxVerticalCellTextPx, labelStyle) {
+    val verticalAllNamesFit = remember(spaces, vertical, maxVerticalCellTextPx, labelStyle) {
         if (!vertical) true
         else spaces.all { sp ->
             textMeasurer.measure(sp.name, style = labelStyle, maxLines = 1).size.width <= maxVerticalCellTextPx
@@ -226,7 +219,7 @@ private fun BrowserSession.SpaceStripBar(
             } else {
                 cleanSpaceGlyph(sp.iconGlyph)
                     ?: sp.name.firstOrNull { !it.isWhitespace() }?.uppercaseChar()?.toString()
-                    ?: "•"
+                    ?: "S"
             }
         }
     }
@@ -261,7 +254,7 @@ private fun BrowserSession.SpaceStripBar(
         (viewportLen - 6f * stage.density).coerceAtLeast(16f * stage.density),
         lerpFloat(itemSpansPx[i0], itemSpansPx[i1], frac),
     )
-    val trackOffset = viewportLen / 2f - focusCenterOnTrack
+    val trackOffset = lensCenter - focusCenterOnTrack
 
     // Progressive edge dissolve ONLY on edges where track content overflows the strip viewport (Doc 07 §7 & §8.7)
     val startOverflow = (-trackOffset).coerceAtLeast(0f)
@@ -274,6 +267,7 @@ private fun BrowserSession.SpaceStripBar(
 
     val wDp = with(density) { bounds.width.toDp() }
     val hDp = with(density) { bounds.height.toDp() }
+    val stripShape = RoundedCornerShape(22.dp)
 
     Surface(
         modifier = Modifier
@@ -282,10 +276,10 @@ private fun BrowserSession.SpaceStripBar(
                 translationX = bounds.left
                 translationY = bounds.top
                 this.alpha = alpha
+                this.shape = stripShape
                 shadowElevation = elevationPx * alpha
-            }
-            .onGloballyPositioned { onPositioned(it.boundsInRoot()) },
-        shape = RoundedCornerShape(22.dp),
+            },
+        shape = stripShape,
         color = containerColor,
     ) {
         val dissolveMod = if (vertical) {
@@ -305,8 +299,11 @@ private fun BrowserSession.SpaceStripBar(
             val lensH = with(density) { (if (vertical) lensSpan else bounds.height - 6f * stage.density).toDp() }
             Box(
                 modifier = Modifier
-                    .align(Alignment.Center)
                     .size(lensW, lensH)
+                    .graphicsLayer {
+                        translationX = (if (vertical) bounds.width / 2f else lensCenter) - size.width / 2f
+                        translationY = (if (vertical) lensCenter else bounds.height / 2f) - size.height / 2f
+                    }
                     .clip(RoundedCornerShape(18.dp))
                     .background(lensColor),
             )
@@ -329,6 +326,7 @@ private fun BrowserSession.SpaceStripBar(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(with(density) { vCellHeightPx.toDp() })
+                                .railHover()
                                 .clickable {
                                     floatingMenu = null
                                     if (sp.id != model.activeSpaceId) perform { core.switchSpace(sp.id) }
@@ -349,6 +347,7 @@ private fun BrowserSession.SpaceStripBar(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(with(density) { vCellHeightPx.toDp() })
+                            .railHover()
                             .clickable {
                                 floatingMenu = null
                                 createNextSpace()
@@ -385,7 +384,7 @@ private fun BrowserSession.SpaceStripBar(
                                     floatingMenu = null
                                     val sameSpace = sp.id == model.activeSpaceId
                                     if (!sameSpace) perform { core.switchSpace(sp.id) }
-                                    if (!stage.wide && (sameSpace || panelOpenProgress < 0.5f)) {
+                                    if (stage.lifted && (sameSpace || panelOpenProgress < 0.5f)) {
                                         motion.settleDrawer(open = panelOpenProgress < 0.5f)
                                     }
                                 },
@@ -423,4 +422,13 @@ private fun BrowserSession.SpaceStripBar(
             }
         }
     }
+}
+
+@Composable
+private fun Modifier.railHover(): Modifier {
+    val interactions = remember { MutableInteractionSource() }
+    val hovered by interactions.collectIsHoveredAsState()
+    return clip(RoundedCornerShape(18.dp)).hoverable(interactions).then(
+        if (hovered) Modifier.background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)) else Modifier,
+    )
 }

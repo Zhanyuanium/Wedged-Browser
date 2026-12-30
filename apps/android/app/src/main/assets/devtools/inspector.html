@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Wedged DevTools</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="inspector.css">
+  <script type="module" src="inspector.js"></script>
+</head>
+<body>
+  <svg width="0" height="0" aria-hidden="true" style="position:absolute">
+    <symbol id="nodes" viewBox="0 0 24 24"><path d="m7 7-5 5 5 5m10-10 5 5-5 5M14 4l-4 16"/></symbol>
+    <symbol id="terminal" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="16" rx="3"/><path d="m6 9 3 3-3 3m6 0h5"/></symbol>
+    <symbol id="bars" viewBox="0 0 24 24"><path d="M3 6h8m-4 6h11m-5 6h8" stroke-width="3"/></symbol>
+    <symbol id="file" viewBox="0 0 24 24"><path d="M5 2h9l5 5v15H5zM14 2v6h5M9 12h6m-6 5h4"/></symbol>
+    <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14m8-14v14" stroke-width="4"/></symbol>
+    <symbol id="resume" viewBox="0 0 24 24"><path d="M6 4v16l13-8z" fill="currentColor"/></symbol>
+    <symbol id="over" viewBox="0 0 24 24"><path d="M3 13a9 9 0 0 1 17 0m-5-1 6 2V8"/><circle cx="12" cy="18" r="2"/></symbol>
+    <symbol id="into" viewBox="0 0 24 24"><path d="M12 3v11m-5-5 5 5 5-5"/><circle cx="12" cy="20" r="1.5"/></symbol>
+    <symbol id="out" viewBox="0 0 24 24"><path d="M12 15V4m-5 5 5-5 5 5"/><circle cx="12" cy="20" r="1.5"/></symbol>
+    <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 1 0-2 6M20 4v7h-7"/></symbol>
+    <symbol id="clear" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m6 6 12 12"/></symbol>
+    <symbol id="close" viewBox="0 0 24 24"><path d="M6 6l12 12M6 18 18 6"/></symbol>
+    <symbol id="arrow" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+    <symbol id="run" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
+  </svg>
+  <header>
+    <nav aria-label="Panels">
+      <button data-panel="elements" aria-pressed="true"><svg><use href="#nodes"/></svg>Elements</button>
+      <button data-panel="console" aria-pressed="false"><svg><use href="#terminal"/></svg>Console</button>
+      <button data-panel="network" aria-pressed="false"><svg><use href="#bars"/></svg>Network</button>
+      <button data-panel="sources" aria-pressed="false"><svg><use href="#file"/></svg>Sources</button>
+    </nav>
+    <button id="connection" aria-live="polite" disabled>Connecting</button>
+  </header>
+  <div id="notice" role="alert" hidden></div>
+  <section id="elements" aria-label="Elements">
+    <div class="tools">
+      <input type="search" id="query" placeholder="CSS selector or text" aria-label="Find DOM nodes">
+      <output id="matches"></output>
+      <button id="sync" aria-label="Refresh DOM"><svg><use href="#refresh"/></svg></button>
+    </div>
+    <div class="split">
+      <div id="tree" class="scroll code"></div>
+      <aside id="styles" class="scroll" hidden></aside>
+    </div>
+  </section>
+  <section id="console" aria-label="Console" hidden>
+    <div class="tools">
+      <select id="level" aria-label="Log level">
+        <option>All</option><option>Error</option><option>Warn</option><option>Info</option>
+      </select>
+      <button id="clearLogs"><svg><use href="#clear"/></svg>Clear</button>
+    </div>
+    <div class="scroll code" id="logs" role="log"></div>
+    <form id="repl">
+      <svg><use href="#arrow"/></svg>
+      <input id="expression" class="code" autocapitalize="off" autocomplete="off" spellcheck="false"
+        placeholder="Evaluate JavaScript" aria-label="JavaScript expression" enterkeyhint="send">
+      <button class="primary" aria-label="Evaluate"><svg><use href="#run"/></svg></button>
+    </form>
+  </section>
+  <section id="network" aria-label="Network" hidden>
+    <div class="tools">
+      <button id="reload" class="primary"><svg><use href="#refresh"/></svg>Reload</button>
+      <button id="clearRequests"><svg><use href="#clear"/></svg>Clear</button>
+      <select id="type" aria-label="Resource type"><option>All</option></select>
+      <output id="count"></output>
+    </div>
+    <div class="split">
+      <div class="scroll">
+        <table>
+          <thead><tr>
+            <th>Name / URL</th><th>Status</th><th>Method</th><th>Type</th>
+            <th>Size</th><th>Time (ms)</th><th>Waterfall</th>
+          </tr></thead>
+          <tbody id="requests"></tbody>
+        </table>
+        <p class="empty" id="waiting">Recording requests. Reload to capture page load.</p>
+      </div>
+      <aside id="request" class="scroll" hidden></aside>
+    </div>
+  </section>
+  <section id="sources" aria-label="Sources" hidden>
+    <div id="debugControls" class="tools">
+      <button id="execution" class="primary" disabled><svg><use href="#pause"/></svg>Pause</button>
+      <button data-step="stepOver" title="Step Over" aria-label="Step Over" disabled><svg><use href="#over"/></svg><span>Step Over</span></button>
+      <button data-step="stepInto" title="Step Into" aria-label="Step Into" disabled><svg><use href="#into"/></svg><span>Step Into</span></button>
+      <button data-step="stepOut" title="Step Out" aria-label="Step Out" disabled><svg><use href="#out"/></svg><span>Step Out</span></button>
+      <output id="debugState" aria-live="polite"></output>
+    </div>
+    <select id="scripts" aria-label="Loaded scripts"></select>
+    <div class="split">
+      <div id="editor" class="scroll code" aria-label="Script source">
+        <div id="sourceLines"></div>
+      </div>
+      <aside id="debugger" class="scroll" hidden>
+        <div class="heading"><strong>Call stack</strong></div>
+        <div id="frames"></div>
+        <div class="heading"><strong>Scope</strong></div>
+        <div id="scopes" class="code"></div>
+      </aside>
+    </div>
+  </section>
+</body>
+</html>

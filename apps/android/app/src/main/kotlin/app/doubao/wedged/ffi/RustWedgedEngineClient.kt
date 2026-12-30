@@ -74,8 +74,8 @@ internal class RustWedgedEngineClient private constructor(private val engine: We
         engine.importCustomFilterList(name, rawRules)
     override fun parsePwaManifest(manifestJson: String, pageUrl: String) =
         engine.parsePwaManifest(manifestJson, pageUrl)
-    override fun installExtensionPackage(sourcePath: String, extensionsRootDir: String) =
-        engine.installExtensionPackageForTarget(sourcePath, extensionsRootDir, "android_isolated")
+    override fun unpackExtensionArchive(sourcePath: String, extensionsRootDir: String) =
+        FlavorExtensionArchive.unpack(engine, sourcePath, extensionsRootDir)
     override fun registerLocalProject(folderIdentity: String, displayName: String, entryRelativePath: String) =
         engine.registerLocalProjectWithIdentity(folderIdentity, displayName, entryRelativePath, "android_saf")
     override fun preparePwaInstall(candidate: ByteArray, iconsRootDir: String) =

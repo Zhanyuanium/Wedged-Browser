@@ -16,7 +16,7 @@ internal fun releaseVelocity(tracked: Float, distance: Float, elapsedMs: Long, r
 internal data class TrackGeometry(val viewportWidth: Float, val gap: Float) {
     val stride = viewportWidth + gap
     fun center(index: Int, progress: Float) = viewportWidth / 2 + (index - progress) * stride
-    fun offset(index: Int, progress: Float) = center(index, progress) - viewportWidth / 2
+    fun offset(index: Int, progress: Float) = (index - progress) * stride
 }
 
 /** Exact analytical damped harmonic oscillator solution. Retargeting preserves velocity. */
@@ -90,10 +90,14 @@ internal class ScrollShrink {
     private var reverse = 0f
     val follower = Spring()
 
-    fun reset() {
+    fun resetTracking() {
         last = null
         reverse = 0f
         direction = 0f
+    }
+
+    fun reset() {
+        resetTracking()
         follower.snap(0f)
     }
 
