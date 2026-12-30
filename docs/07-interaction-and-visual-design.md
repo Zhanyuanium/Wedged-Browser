@@ -20,7 +20,7 @@ The sidebar and the tab list are **the same object**: same content, same order, 
 | **Closes by** | Edge handle, shortcut or menu | Tapping the visible page, dragging the panel handle back, dragging the merged address row back, or choosing a tab |
 
 - **A wide window without its sidebar behaves exactly like the narrow layout**: same Back · address · More group, same capsule, same swipes, same scroll-minimizing. The group is centered with a limited width (reference: 420), and so is the lifted panel, which rises around it. Back and More do not move while the panel is pulled.
-- **Never build a second panel for the wide layout.** Showing the sidebar while the panel is lifted moves the same object to the side, keeping its Space, scroll position and running velocity. **If the sidebar is wide enough for the rail, the panel lands directly in the rail layout**: moving, making room and turning the toolbar share one progress. Landing first and turning afterwards is not acceptable.
+- **Never build a second panel for the wide layout, nor fork top vs. bottom chrome.** Wide/narrow poses and top/bottom address bar placements vary **only** in geometric anchors and layout direction—never duplicate render trees, edge-dissolve masks, scroll-minimize state machines, or menu logic. Any "works on one side, broken on the other" defect is an architectural violation. Showing the sidebar while the panel is lifted moves the same object to the side, keeping its Space, scroll position and running velocity. **If the sidebar is wide enough for the rail, the panel lands directly in the rail layout**: moving, making room and turning the toolbar share one progress. Landing first and turning afterwards is not acceptable.
 - The lifted panel **must never cover the whole page**, and closing it must never require a drag that starts at a screen edge.
 - The panel has no top button row and no shield button. Its only parts are the address bar, pinned tiles, tab tree, New Tab row and toolbar.
 - Pinned tiles sit next to the address bar. With the address bar at the bottom, the list also gravitates to the bottom; tab order never reverses.
@@ -41,7 +41,8 @@ Both are stored in the shared core settings and apply to wide and narrow alike.
 
 ### 2.2 One object in every state
 - Height, corner radius and material stay constant between resting, docked and editing. Only position and width change. The two exceptions are the scroll-minimized capsule and the two-line merged row.
-- An **address is centered; a title is leading-aligned**. While editing, the text moves to the leading edge.
+- **Short-address display & harmonious alignment invariant**: Outside editing, tabs and the address bar always display a concise **short address** (host/concise origin rather than the full URL; the full URL expands only while editing). In **Separate** style, the address is centered and tab-list titles are leading-aligned. In **Merged into tab** style, **the title and the short address share one harmonious leading alignment axis** inside the active two-line row—never pair a leading-aligned title with a centered address line. While editing, text aligns to the leading edge.
+- **Constant font size on width constraint**: When a sidebar, top, or bottom address bar runs short of horizontal width in its normal state, **keep the font size strictly unchanged and apply width truncation / edge fade only**—never dynamically shrink type size to fit narrow width. Type size shrinks **exclusively** in the scroll-minimized capsule state.
 - Reload is inside the bar at its trailing end and becomes Clear/Cancel while editing.
 - An insecure site turns the address red **and** replaces the site icon with a warning mark, so the state never depends on color alone.
 - **Editing expands in place** toward the page. The bar never flies to the center of the window. Bar and suggestions move together, by the smallest distance that keeps both clear of the keyboard and safe areas.
@@ -49,7 +50,7 @@ Both are stored in the shared core settings and apply to wide and narrow alike.
 ### 2.3 Capsule motion
 - **Tab swipe**: page and capsule share one progress value but not one distance. The page travels a full page width; capsules travel only the width of their own slot and never leave it. Neighboring capsules squash against the slot edges, and their contents stay centered, cropping evenly on both sides. Back and More stay still.
 - Swiping past the last tab creates a new tab. An active pinned tab sits at the head of the swipe sequence; other pinned tabs are not part of it.
-- **Scroll-minimized**: flanking buttons disappear and the capsule shrinks to a quiet address label. Reduce the type size; do not shorten the address.
+- **Scroll-minimized**: flanking buttons disappear and the capsule shrinks to a quiet address label. **Only this state reduces the type size**; it displays the exact same short address as the resting state and never further shortens or rewrites the address text.
 
 ## 3. Toolbar
 
@@ -120,7 +121,7 @@ Structure is shared; material, shape, type, icons and controls are native.
 
 ## 8. Acceptance
 
-Verify on real devices, in addition to the gates in [06](./06-packaging-assets-and-verification.md):
+Verify on real devices via the [Pilot Preflight Checklist](./verification/preflight-checklist.md), in addition to the gates in [06](./06-packaging-assets-and-verification.md):
 
 1. All four combinations of address bar style and position work in both wide and narrow layouts, including an active pinned tab.
 2. Frame-by-frame video of the toolbar transformation shows no cross-fade, no jump at the hand-over and no overlap with the address bar, in both directions and when interrupted. The sidebar's outer edge and the macOS traffic lights stay on the same pixel throughout, and list rows never reverse direction.
@@ -135,3 +136,4 @@ Verify on real devices, in addition to the gates in [06](./06-packaging-assets-a
 11. In Merged style, no row is visible through the active row while it is docked to either edge of the list.
 12. On iPhone Duo, both displays show no empty side band, and page content never sits beneath the rail.
 13. When Forward appears or disappears, the selected Space in the rail stays on the same pixel.
+14. Narrowing a sidebar or top/bottom address bar keeps type size constant with clean width truncation (shrinking type size solely in the scroll-minimized capsule with identical short-address content), tabs show short addresses rather than raw full URLs, and Merged two-line rows align title and short address harmoniously along the same leading axis.
