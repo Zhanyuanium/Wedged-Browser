@@ -9,6 +9,7 @@ using Microsoft.UI.Xaml.Navigation;
 using Wedged.WinUI.Contracts;
 using Wedged.WinUI.Controls;
 using Wedged.WinUI.Motion;
+using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
 using Windows.Graphics;
 using Windows.System;
@@ -17,34 +18,38 @@ using Windows.UI;
 namespace Wedged.WinUI;
 
 /// <summary>
-/// Unified Wide (&gt;= 760dip Zen/Arc Sidebar) / Narrow (&lt; 760dip Floating Glass Capsule)
-/// 100% frameless responsive browser shell for Wedged with zero-teardown WebView persistence,
-/// native sidebar blank-space dragging, auto-revealing caption controls, and 120Hz spring motion.
+/// 07 — Interaction &amp; Visual Design Standard Windows 11 Fluent Shell.
+/// Hosts a single unified Mica/Acrylic panel across wide and narrow layouts, a single rounded-rectangle
+/// address bar across all four preference combinations, a zero-crossfade continuous horizontal/vertical
+/// transforming toolbar, central-lens Space switchers, and strictly partitioned Page / More menus.
 /// </summary>
 public sealed partial class MainPage : Page
 {
-    private const double ResponsiveBreakpointDip = 760.0;
-    private const double SidebarWidthDip = 264.0;
-
     private readonly ResponsiveMotionController _motion = new();
+    private readonly List<NavigationHistoryEntry> _sessionHistory = [];
 
     private Window? _hostWindow;
     private BrowserViewModel _currentViewModel;
-    private bool _isNarrowMode;
-    private bool _isSidebarCollapsed;
+    private AddressBarStyle _addressStyle = AddressBarStyle.Independent;
+    private AddressBarPosition _addressPosition = AddressBarPosition.Bottom;
+    private readonly PointerEventHandler _shellPointer;
+
     private bool _isDevToolsOpen;
     private bool _isDevToolsDockedBottom;
+    private bool _devToolsAvoidBottom;
+    private bool ShouldAvoidBottomChrome => !_motion.IsSidebarDockedOpen;
     private double _devToolsPaneSize = 360.0;
     private bool _platformInitialized;
+    private bool? _lastEmbeddedFlatToolbar;
+    private readonly ThemeShadow _sheetShadow = new();
+    private readonly InputSystemCursor _resizeCursor = InputSystemCursor.Create(InputSystemCursorShape.SizeWestEast);
+    private bool _gripHovered;
     private int _handoffVersion;
-    private TabNodeSnapshot? _scrubPrev;
-    private TabNodeSnapshot? _scrubNext;
-    private string? _scrubSourceId;
 
     private double _lastPreviewScrollOffset;
-    private string? _pendingLocalHtmlPath;
     private PwaManifestCandidate? _detectedPwaManifest;
     private bool _settingsDialogOpen;
+    private bool _backHoldConsumed;
     private bool _nonClientUpdatePending;
     private RectInt32[] _lastCaptionRects = Array.Empty<RectInt32>();
     private RectInt32[] _lastPassthroughRects = Array.Empty<RectInt32>();
@@ -55,37 +60,39 @@ public sealed partial class MainPage : Page
     public MainPage()
     {
         InitializeComponent();
+        _shellPointer = OnShellPointerObserved;
 
         _currentViewModel = CoreService.GetViewModel();
+        DevToolsTitle.Text = WedgedStrings.DeveloperTools;
+        LabelButton(DevToolsDockToggleButton, WedgedStrings.Pick("切换右侧或底部停靠", "Switch between right and bottom docking"));
+        LabelButton(DevToolsCloseButton, WedgedStrings.Pick("关闭开发者工具", "Close Developer Tools"));
+        PwaBannerInstallButton.Content = WedgedStrings.Pick("安装", "Install");
+        LabelButton(PwaDismissButton, WedgedStrings.Pick("关闭安装提示", "Dismiss install prompt"));
 
-        WireWorkspaceEvents(WideWorkspaceView, closeDrawerOnSelect: false);
-        WireWorkspaceEvents(NarrowTabDrawer.IsomorphicWorkspaceView, closeDrawerOnSelect: true);
+        AutomationProperties.SetName(BackButton, WedgedStrings.Back);
+        ToolTipService.SetToolTip(BackButton, $"{WedgedStrings.Back} (Alt+Left)");
+        AutomationProperties.SetName(ForwardButton, WedgedStrings.Forward);
+        ToolTipService.SetToolTip(ForwardButton, $"{WedgedStrings.Forward} (Alt+Right)");
+        AutomationProperties.SetName(MoreButton, WedgedStrings.More);
+        ToolTipService.SetToolTip(MoreButton, WedgedStrings.More);
+        AutomationProperties.SetName(SidebarEdgeGrip, WedgedStrings.OpenOrCloseTabList);
+        ToolTipService.SetToolTip(SidebarEdgeGrip, WedgedStrings.Pick("拖动调整宽度，点按展开 / 收起 (Ctrl+S)", "Drag to resize, click to open or close (Ctrl+S)"));
 
-        WideWorkspaceView.SetContextMenuProvider(tabId => CoreService.GetTabContextMenu(tabId));
-        NarrowTabDrawer.IsomorphicWorkspaceView.SetContextMenuProvider(tabId => CoreService.GetTabContextMenu(tabId));
-        WideWorkspaceView.SetNewTabAutomationId("NewTabButton");
-        NarrowTabDrawer.IsomorphicWorkspaceView.SetNewTabAutomationId("DrawerNewTabButton");
-        WideWorkspaceView.LayoutGeometryChanged += ScheduleNonClientRegionUpdate;
-
-        AddressBar.Chrome.AddressButton.Click += OnOpenOmniBarClick;
-        AddressBar.Chrome.ShieldButton.Click += OnAdblockShieldClick;
-        AddressBar.Chrome.NewTabButton.Click += OnNewTabClick;
-        AddressBar.Chrome.TabsButton.Click += OnCapsuleTabCountClick;
-        AddressBar.Chrome.MenuButton.Flyout = (MenuFlyout)Resources["CapsuleTools"];
-        AddressBar.SuggestionCommitted += OnOmniBarSuggestionCommitted;
-        AddressBar.RawInputCommitted += OnOmniBarRawInputCommitted;
-        AddressBar.Dismissed += ScheduleNonClientRegionUpdate;
-
-        NarrowTabDrawer.CloseRequested += () => _motion.SetDrawerOpen(false);
-
-        _motion.TabScrubStarted += OnTabScrubStarted;
-        _motion.TabScrubSettled += OnTabScrubSettled;
-        _motion.SpaceSwipeCommitted += OnSpaceSwipeCommitted;
+        WireWorkspaceEvents();
+        WireAddressBarEvents();
+        WireFindInPageEvents();
+        WireMotionEvents();
 
         Loaded += OnPageLoaded;
         Unloaded += OnPageUnloaded;
         ParallaxStage.AttachViewport(ViewportHostSlot);
         KeyDown += OnPageKeyDown;
+    }
+
+    private static void LabelButton(Button button, string text)
+    {
+        AutomationProperties.SetName(button, text);
+        ToolTipService.SetToolTip(button, text);
     }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
@@ -99,34 +106,45 @@ public sealed partial class MainPage : Page
 
     private async void OnPageLoaded(object sender, RoutedEventArgs e)
     {
+        ShellRootGrid.AddHandler(PointerPressedEvent, _shellPointer, true);
+        ShellRootGrid.AddHandler(PointerMovedEvent, _shellPointer, true);
+        ActualThemeChanged += OnActualThemeChanged;
         _hostWindow ??= App.CurrentApp.MainWindowInstance;
         WindowCaptionOverlayControl.AttachWindow(_hostWindow);
+        WindowCaptionOverlayControl.IslandRevealChanged += _motion.SetIslandReveal;
 
         if (XamlRoot is not null)
         {
             XamlRoot.Changed += OnXamlRootChanged;
         }
 
-        AddressBar.Attach(_hostWindow, q => CoreService.QueryOmniBar(q, 10));
-        _motion.AttachNarrowCapsuleAndDrawer(
-            ShellRootGrid,
-            AddressBar,
-            ParallaxStage,
-            NarrowTabDrawer,
-            NarrowTabDrawer.HandleRegion,
-            DrawerScrim,
-            ComputeActiveTabTargetRectInStage,
-            opacity => NarrowTabDrawer.IsomorphicWorkspaceView.SetActiveRowMorphOpacity(opacity));
+        AddressBar.Attach(_hostWindow, q => CoreService.QueryOmniBar(q, 8));
 
-        // Attach true 3-pane continuous horizontal Space paging to BOTH Wide Sidebar & Narrow Drawer
-        // (Strictly bound to TabListSwipeRegion + SpacesStripSwipeRegion — NEVER blank sidebar space!)
-        _motion.AttachSpacePagingView(WideWorkspaceView);
-        _motion.AttachSpacePagingView(NarrowTabDrawer.IsomorphicWorkspaceView);
+        _motion.AttachShell(
+            stageRoot: ShellRootGrid,
+            panelBorder: BrowserPanel,
+            verticalColumnTint: VerticalColumnSurface,
+            panelGrabHandle: PanelGrabHandle,
+            pageDimScrim: PageDimScrim,
+            sidebarEdgeGrip: SidebarEdgeGrip,
+            backButton: BackButton,
+            forwardButton: ForwardButton,
+            moreButton: MoreButton,
+            horizontalStrip: HorizontalSpaceStrip,
+            verticalStrip: VerticalSpaceStrip,
+            workspaceView: WorkspaceView,
+            addressBar: AddressBar,
+            parallaxStage: ParallaxStage,
+            frameApplied: OnGeometryFrameApplied,
+            settledClearanceCallback: OnChromeClearanceSettled);
+
+        RefreshAddressBarPreferences();
 
         CoreService.StateChanged += OnCoreStateChanged;
 
-        ApplyResponsiveLayout(ActualWidth, ActualHeight);
-        RenderViewModel(CoreService.GetViewModel());
+        _motion.UpdateStageSize(ActualWidth, ActualHeight);
+        RenderViewModel(CoreService.GetViewModel(), animateSpace: false);
+        ShellRootGrid.Focus(FocusState.Programmatic);
         ScheduleNonClientRegionUpdate();
 
         await InitializePlatformServicesIfPresentAsync();
@@ -134,6 +152,10 @@ public sealed partial class MainPage : Page
 
     private void OnPageUnloaded(object sender, RoutedEventArgs e)
     {
+        ShellRootGrid.RemoveHandler(PointerPressedEvent, _shellPointer);
+        ShellRootGrid.RemoveHandler(PointerMovedEvent, _shellPointer);
+        ActualThemeChanged -= OnActualThemeChanged;
+        WindowCaptionOverlayControl.IslandRevealChanged -= _motion.SetIslandReveal;
         _handoffVersion++;
         ParallaxStage.CancelImmediate();
         CoreService.StateChanged -= OnCoreStateChanged;
@@ -146,11 +168,10 @@ public sealed partial class MainPage : Page
         {
             if (PlatformServices.WebViewHost is Services.WebView2HostService host)
             {
-                host.AddressFocusRequested -= FocusAddressBar;
+                host.AcceleratorRequested -= OnWebViewAccelerator;
                 host.PreviewUpdated -= OnPreviewUpdated;
             }
             PlatformServices.WebViewHost.ActiveViewportScrollChanged -= OnActiveViewportScrollChanged;
-            PlatformServices.WebViewHost.LocalResourcePermissionSuggested -= OnLocalResourcePermissionSuggested;
             PlatformServices.WebViewHost.NewTabRequested -= OnWebViewNewTabRequested;
             PlatformServices.WebViewHost.PwaManifestDetected -= OnPwaManifestDetected;
             PlatformServices.DevTools.OpenStateChanged -= OnDevToolsServiceOpenStateChanged;
@@ -159,6 +180,228 @@ public sealed partial class MainPage : Page
         _motion.Dispose();
     }
 
+    // =========================================================================
+    // Event Wiring
+    // =========================================================================
+    private void WireWorkspaceEvents()
+    {
+        WorkspaceView.SetContextMenuProvider(tabId => CoreService.GetTabContextMenu(tabId));
+        WorkspaceView.SetNewTabAutomationId("NewTabButton");
+        WorkspaceView.LayoutGeometryChanged += () =>
+        {
+            _motion.EvaluateAndApplyFrame();
+            ScheduleNonClientRegionUpdate();
+        };
+        WorkspaceView.ScrollPositionChanged += () =>
+        {
+            _motion.OnListScroll();
+            ScheduleNonClientRegionUpdate();
+        };
+
+        WorkspaceView.TabActivated += async tabId => await ActivateTabAsync(tabId, closeLiftedPanel: true);
+        WorkspaceView.TabClosed += async tabId => await CloseTabByIdAsync(tabId);
+        WorkspaceView.NewTabRequested += async () => await OpenBlankTabAsync();
+
+        WorkspaceView.TabContextActionInvoked += async (tabId, actionId) =>
+        {
+            await HandleTabContextActionAsync(tabId, actionId);
+        };
+
+        HorizontalSpaceStrip.CreateSpaceRequested += () => ShowCreateSpaceFlyout(HorizontalSpaceStrip);
+        VerticalSpaceStrip.CreateSpaceRequested += () => ShowCreateSpaceFlyout(VerticalSpaceStrip);
+    }
+
+    private void WireAddressBarEvents()
+    {
+        AddressBar.EditRequested += () =>
+        {
+            if (_motion.TryRestoreFromMinimizedOnTap()) return;
+            FocusAddressBar();
+        };
+
+        AddressBar.ReloadOrStopRequested += () => OnReloadClick(this, new RoutedEventArgs());
+
+        AddressBar.ActiveTabCloseRequested += async () =>
+        {
+            var active = FindActiveTab(_currentViewModel);
+            if (_addressStyle == AddressBarStyle.Integrated && active?.IsPinned == true)
+            {
+                if (GetActiveSpace(_currentViewModel)?.TreeTabs.FirstOrDefault() is { } first)
+                    await ActivateTabAsync(first.Id);
+                else
+                    await OpenBlankTabAsync();
+            }
+            else if (active is not null)
+            {
+                await CloseTabByIdAsync(active.Id);
+            }
+        };
+
+        AddressBar.PageMenuRequested += ShowPageMenuAt;
+        AddressBar.KeyboardHeightChanged += height => _motion.SetKeyboardHeight(height);
+        AddressBar.SuggestionsChanged += () => _motion.EvaluateAndApplyFrame();
+        AddressBar.SuggestionCommitted += OnOmniBarSuggestionCommitted;
+        AddressBar.RawInputCommitted += OnOmniBarRawInputCommitted;
+        AddressBar.Dismissed += () =>
+        {
+            _motion.SetEditing(false);
+            ScheduleNonClientRegionUpdate();
+        };
+    }
+
+    private void WireFindInPageEvents()
+    {
+        FindBar.QuerySubmitted += async (query, forward) =>
+        {
+            if (string.IsNullOrEmpty(query))
+            {
+                FindBar.SetMatchCount(0);
+                if (PlatformServices is not null)
+                {
+                    await PlatformServices.WebViewHost.ClearFindInPageAsync();
+                }
+                return;
+            }
+
+            if (PlatformServices is not null)
+            {
+                var count = await PlatformServices.WebViewHost.FindInPageAsync(query, forward);
+                FindBar.SetMatchCount(count);
+            }
+            else
+            {
+                var text = $"{PreviewTitleText.Text} {PreviewUrlText.Text}";
+                var hit = text.Contains(query, StringComparison.OrdinalIgnoreCase) ? 1 : 0;
+                FindBar.SetMatchCount(hit);
+            }
+        };
+
+        FindBar.Closed += async () =>
+        {
+            if (PlatformServices is not null)
+            {
+                await PlatformServices.WebViewHost.ClearFindInPageAsync();
+            }
+        };
+    }
+
+    private void WireMotionEvents()
+    {
+        _motion.TabScrubPreparingNeighbor += baseSwipeIdx =>
+        {
+            var prev = AddressBar.SwipeTabAt(baseSwipeIdx - 1);
+            var next = AddressBar.SwipeTabAt(baseSwipeIdx + 1);
+            var activeSpace = GetActiveSpace(_currentViewModel);
+            var accent = WedgedUiHelpers.ParseHexColor(activeSpace?.AccentHex, Color.FromArgb(255, 59, 130, 246));
+            ParallaxStage.BeginScrub(prev, next, accent, PlatformServices?.WebViewHost);
+        };
+
+        _motion.TabSwipeCommittedToIndex += targetIdx =>
+        {
+            if (AddressBar.SwipeTabAt(targetIdx) is not { } targetTab)
+            {
+                return false;
+            }
+
+            var delta = targetIdx - AddressBar.ActiveIndex;
+            var vm = CoreService.ActivateTab(targetTab.Id);
+            if (vm.ActiveTabId != targetTab.Id) return false;
+
+            if (delta != 0)
+            {
+                IncomingPreview.Source = ParallaxStage.IncomingImage(delta);
+            }
+            _ = PresentIncomingTabAsync(vm, ++_handoffVersion);
+            return true;
+        };
+
+        _motion.NewTabSwipeCommitted += async () => await OpenBlankTabAsync();
+
+        _motion.SpaceIndexCommitted += async spaceIdx =>
+        {
+            var spaces = _currentViewModel.Spaces;
+            if (spaceIdx < 0 || spaceIdx >= spaces.Count) return;
+            var targetSpace = spaces[spaceIdx];
+            if (targetSpace.Id == _currentViewModel.ActiveSpaceId) return;
+
+            var vm = CoreService.SwitchSpace(targetSpace.Id);
+            await SyncActiveTabToWebViewAsync(vm);
+        };
+
+        _motion.MotionSettled += () =>
+        {
+            ScheduleNonClientRegionUpdate();
+            if (_isDevToolsOpen && _devToolsAvoidBottom != ShouldAvoidBottomChrome)
+                ApplyDevToolsLayout();
+        };
+    }
+
+    // =========================================================================
+    // Geometry Frame Application (Panel Material + Main Web Stage Placement)
+    // =========================================================================
+    private void OnGeometryFrameApplied(OnePanelGeometryFrame frame)
+    {
+        // Keep WebView2 backing visual 100% persistent; update left inset only when wide sidebar moves.
+        var targetLeft = Math.Max(0, Math.Round(frame.WebViewportBounds.X, 1));
+        if (Math.Abs(MainStageGrid.Margin.Left - targetLeft) > 0.2)
+        {
+            MainStageGrid.Margin = new Thickness(targetLeft, 0, 0, 0);
+            WindowCaptionOverlayControl.UpdateSidebarClearance(targetLeft);
+        }
+
+        var overlayTop = Math.Max(58, frame.SettledTopFixedClearanceDip);
+        if (PageOverlays.Margin.Top != overlayTop)
+            PageOverlays.Margin = new Thickness(16, overlayTop, 16, 0);
+
+        // Keep material and divider out of layout so the list's origin never
+        // changes by a border pixel during a pose transition.
+        // Keep the sheet legible over the web until it reaches the Mica area.
+        var sheet = Math.Min(1, frame.PanelPose * 8);
+        PanelSheet.Opacity = sheet;
+        DockDivider.Opacity = 1 - sheet;
+        var radius = 12 * frame.PanelPose;
+        BrowserPanel.CornerRadius = PanelSheet.CornerRadius = _addressPosition == AddressBarPosition.Top
+            ? new CornerRadius(0, 0, radius, radius) : new CornerRadius(radius, radius, 0, 0);
+        var shadow = frame.PanelPose > 0 ? _sheetShadow : null;
+        if (BrowserPanel.Shadow != shadow) BrowserPanel.Shadow = shadow;
+        if (!_gripHovered) SidebarEdgeGripPill.Opacity = targetLeft < 12 ? 0.28 : 0;
+        ScheduleNonClientRegionUpdate();
+
+        // Toolbar button surface adapts smoothly between panel-embedded flat and floating Acrylic
+        if (_lastEmbeddedFlatToolbar != frame.IsEmbeddedFlat)
+        {
+            _lastEmbeddedFlatToolbar = frame.IsEmbeddedFlat;
+            var bg = frame.IsEmbeddedFlat
+                ? WedgedUiHelpers.TryGetThemeBrush("WedgedPanelDockedRestFillBrush", Color.FromArgb(18, 255, 255, 255))
+                : WedgedUiHelpers.TryGetThemeBrush("WedgedFloatingAcrylicBrush", Color.FromArgb(228, 36, 39, 46));
+            var stroke = frame.IsEmbeddedFlat
+                ? WedgedUiHelpers.TryGetThemeBrush("WedgedPanelDockedStrokeBrush", Color.FromArgb(24, 255, 255, 255))
+                : WedgedUiHelpers.TryGetThemeBrush("WedgedFloatingStrokeBrush", Color.FromArgb(38, 255, 255, 255));
+
+            foreach (var btn in new[] { BackButton, ForwardButton, MoreButton })
+            {
+                btn.Background = bg;
+                btn.BorderBrush = stroke;
+            }
+        }
+    }
+
+    private void OnActualThemeChanged(FrameworkElement sender, object args)
+    {
+        _lastEmbeddedFlatToolbar = null;
+        _motion.EvaluateAndApplyFrame();
+    }
+
+    private void OnChromeClearanceSettled(double topLayout, double topFixed, double bottomLayout, double bottomFixed)
+    {
+        PreviewCanvasScroll.Padding = new Thickness(0, topLayout, 0, bottomLayout);
+        if (PlatformServices?.WebViewHost is { } host)
+            _ = host.SetChromeClearanceAsync(topLayout, topFixed, bottomLayout, bottomFixed);
+    }
+
+    // =========================================================================
+    // Platform Services Initialization
+    // =========================================================================
     private async Task InitializePlatformServicesIfPresentAsync()
     {
         if (_platformInitialized || PlatformServices is null || _hostWindow is null)
@@ -171,11 +414,10 @@ public sealed partial class MainPage : Page
 
         if (webViewHost is Services.WebView2HostService host)
         {
-            host.AddressFocusRequested += FocusAddressBar;
+            host.AcceleratorRequested += OnWebViewAccelerator;
             host.PreviewUpdated += OnPreviewUpdated;
         }
         webViewHost.ActiveViewportScrollChanged += OnActiveViewportScrollChanged;
-        webViewHost.LocalResourcePermissionSuggested += OnLocalResourcePermissionSuggested;
         webViewHost.NewTabRequested += OnWebViewNewTabRequested;
         webViewHost.PwaManifestDetected += OnPwaManifestDetected;
         PlatformServices.DevTools.OpenStateChanged += OnDevToolsServiceOpenStateChanged;
@@ -186,7 +428,9 @@ public sealed partial class MainPage : Page
 
             var persistentHost = webViewHost.PersistentViewportHost;
             if (!ViewportHostSlot.Children.Contains(persistentHost))
+            {
                 ViewportHostSlot.Children.Add(persistentHost);
+            }
             PreviewCanvasScroll.Visibility = Visibility.Collapsed;
             webViewHost.SetViewportCornerRadius(0f);
 
@@ -209,62 +453,11 @@ public sealed partial class MainPage : Page
         }
     }
 
-    private void WireWorkspaceEvents(WorkspaceTabTreeView view, bool closeDrawerOnSelect)
-    {
-        view.TabActivated += async tabId =>
-        {
-            var vm = CoreService.ActivateTab(tabId);
-            await SyncActiveTabToWebViewAsync(vm);
-            if (closeDrawerOnSelect && _motion.IsDrawerOpen)
-            {
-                _motion.SetDrawerOpen(false);
-            }
-        };
-
-        view.TabClosed += async tabId =>
-        {
-            if (PlatformServices is not null)
-            {
-                await PlatformServices.WebViewHost.CloseTabAsync(tabId);
-            }
-            var vm = CoreService.CloseTab(tabId);
-            await SyncActiveTabToWebViewAsync(vm);
-        };
-
-        view.NewTabRequested += async () =>
-        {
-            await OpenNewTabAsync("https://example.com");
-            if (closeDrawerOnSelect && _motion.IsDrawerOpen)
-            {
-                _motion.SetDrawerOpen(false);
-            }
-        };
-
-        view.SpaceSelected += async spaceId =>
-        {
-            var vm = CoreService.SwitchSpace(spaceId);
-            await SyncActiveTabToWebViewAsync(vm);
-        };
-
-        view.SpaceCreated += (name, accentHex) =>
-        {
-            CoreService.CreateSpace(name, "\uE774", accentHex);
-        };
-
-        view.TabContextActionInvoked += async (tabId, actionId) =>
-        {
-            await HandleTabContextActionAsync(tabId, actionId);
-        };
-    }
-
     private void OnPageSizeChanged(object sender, SizeChangedEventArgs e)
     {
-        // A horizontal edge drag already resizes the viewport and address
-        // bar via XAML. Reconfigure the shell only on an actual mode change.
-        if (e.PreviousSize.Width > 0 && e.PreviousSize.Height == e.NewSize.Height &&
-            (e.NewSize.Width < ResponsiveBreakpointDip) == _isNarrowMode)
-            return;
-        ApplyResponsiveLayout(e.NewSize.Width, e.NewSize.Height);
+        _motion.UpdateStageSize(e.NewSize.Width, e.NewSize.Height);
+        ApplyDevToolsLayout();
+        ScheduleNonClientRegionUpdate();
     }
 
     private void OnXamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs args)
@@ -272,76 +465,13 @@ public sealed partial class MainPage : Page
         ScheduleNonClientRegionUpdate();
     }
 
-    private void OnShellRootPointerPressed(object sender, PointerRoutedEventArgs e)
+    // 07 §5 & §8.9: Close buttons follow the latest input device immediately
+    private void OnShellPointerObserved(object sender, PointerRoutedEventArgs e)
     {
-        WindowCaptionOverlayControl.DismissIfRevealed();
-    }
-
-    private void ApplyResponsiveLayout(double width, double height)
-    {
-        if (width <= 0)
-        {
-            return;
-        }
-
-        var nextNarrow = width < ResponsiveBreakpointDip;
-        if (_isNarrowMode != nextNarrow) _motion.ResetForBreakpoint();
-        _isNarrowMode = nextNarrow;
-
-        // Isomorphic overview drawer adapts cleanly to viewport height (leaving generous top breathing room)
-        var drawerHeight = Math.Clamp(height * 0.80, 340.0, Math.Max(340.0, height - 32.0));
-        NarrowTabDrawer.Height = drawerHeight;
-        _motion.UpdateDrawerBounds(height);
-
-        if (_isNarrowMode)
-        {
-            // Narrow Mode (< 760dip): Hide left sidebar; expand SAME ViewportHostSlot 100% edge-to-edge
-            SidebarColumn.Width = new GridLength(0);
-            WideSidebarHost.Visibility = Visibility.Collapsed;
-            CollapsedSidebarFloatingBar.Visibility = Visibility.Collapsed;
-
-            ViewportFrameBorder.Margin = new Thickness(0);
-            ViewportFrameBorder.CornerRadius = new CornerRadius(0);
-            ViewportFrameBorder.BorderThickness = new Thickness(0);
-            PlatformServices?.WebViewHost.SetViewportCornerRadius(0f);
-
-            NarrowTabDrawer.Visibility = Visibility.Visible;
-
-            WindowCaptionOverlayControl.UpdateSidebarClearance(0);
-        }
-        else
-        {
-            // Wide Mode (>= 760dip): 100% Frameless Zen/Arc left sidebar + top-flush pure web viewport
-            NarrowTabDrawer.Visibility = Visibility.Collapsed;
-
-            if (_isSidebarCollapsed)
-            {
-                SidebarColumn.Width = new GridLength(0);
-                WideSidebarHost.Visibility = Visibility.Collapsed;
-                CollapsedSidebarFloatingBar.Visibility = Visibility.Visible;
-                ViewportFrameBorder.Margin = new Thickness(0);
-                ViewportFrameBorder.BorderThickness = new Thickness(0);
-                WindowCaptionOverlayControl.UpdateSidebarClearance(0);
-            }
-            else
-            {
-                SidebarColumn.Width = new GridLength(SidebarWidthDip);
-                WideSidebarHost.Visibility = Visibility.Visible;
-                CollapsedSidebarFloatingBar.Visibility = Visibility.Collapsed;
-                ViewportFrameBorder.Margin = new Thickness(0);
-                ViewportFrameBorder.BorderThickness = new Thickness(1, 0, 0, 0);
-                WindowCaptionOverlayControl.UpdateSidebarClearance(SidebarWidthDip);
-            }
-
-            ViewportFrameBorder.CornerRadius = new CornerRadius(0);
-            PlatformServices?.WebViewHost.SetViewportCornerRadius(0f);
-        }
-
-        SyncAutomationIdsForLayout();
-        ApplyDevToolsLayout();
-        AddressBar.UpdateLayoutMode(_isNarrowMode, _isSidebarCollapsed,
-            _isSidebarCollapsed ? CollapsedOmniBarButton : WideAddressSlot);
-        ScheduleNonClientRegionUpdate();
+        var mode = e.Pointer.PointerDeviceType is PointerDeviceType.Touch or PointerDeviceType.Pen
+            ? ChromeInputMode.Touch
+            : ChromeInputMode.Pointer;
+        _motion.SetInputMode(mode);
     }
 
     // =========================================================================
@@ -349,26 +479,18 @@ public sealed partial class MainPage : Page
     // =========================================================================
     private void ScheduleNonClientRegionUpdate()
     {
-        if (_nonClientUpdatePending)
-        {
-            return;
-        }
-
+        if (_nonClientUpdatePending) return;
         _nonClientUpdatePending = true;
         DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
         {
             _nonClientUpdatePending = false;
             UpdateNonClientDragRegions();
-            AddressBar.Retarget();
         });
     }
 
     private void UpdateNonClientDragRegions()
     {
-        if (_hostWindow?.AppWindow is null || XamlRoot is null)
-        {
-            return;
-        }
+        if (_hostWindow?.AppWindow is null || XamlRoot is null) return;
 
         InputNonClientPointerSource nonClient;
         try
@@ -380,16 +502,16 @@ public sealed partial class MainPage : Page
             return;
         }
 
-        var shouldEnableSidebarDrag =
-            !_isNarrowMode &&
-            !_isSidebarCollapsed &&
+        var enableSidebarDrag =
+            _motion.IsSidebarDockedOpen && _motion.LastFrame.PanelPose < 0.005f &&
+            _motion.PanelOpenProgress > 0.95f &&
             !AddressBar.IsOpen &&
             !_settingsDialogOpen &&
-            WideSidebarHost.Visibility == Visibility.Visible &&
-            WideSidebarHost.ActualWidth > 1 &&
-            WideSidebarHost.ActualHeight > 1;
+            BrowserPanel.Visibility == Visibility.Visible &&
+            BrowserPanel.ActualWidth > 1 &&
+            BrowserPanel.ActualHeight > 1;
 
-        if (!shouldEnableSidebarDrag)
+        if (!enableSidebarDrag)
         {
             if (_lastCaptionRects.Length > 0)
             {
@@ -405,33 +527,31 @@ public sealed partial class MainPage : Page
         }
 
         var scale = XamlRoot.RasterizationScale;
-        if (!TryGetScaledBounds(WideSidebarHost, scale, clipBounds: null, out var sidebarRect))
+        var sidebarDipRect = new Rect(0, 0, _motion.SidebarWidthDip, ActualHeight);
+        var captionRects = new[] { ScaleRect(sidebarDipRect, scale) };
+
+        var frame = _motion.LastFrame;
+        var passthroughList = new List<RectInt32>(10);
+        void AddFloating(FrameworkElement element, Rect bounds)
         {
-            return;
+            if (element.Visibility == Visibility.Visible && element.IsHitTestVisible &&
+                bounds.Width > 0 && bounds.Height > 0)
+                passthroughList.Add(ScaleRect(bounds, scale));
         }
 
-        var captionRects = new RectInt32[] { sidebarRect };
+        AddFloating(BackButton, frame.BackBounds);
+        AddFloating(ForwardButton, frame.ForwardBounds);
+        AddFloating(MoreButton, frame.MoreBounds);
+        AddFloating(HorizontalSpaceStrip, frame.HorizontalStripBounds);
+        AddFloating(VerticalSpaceStrip, frame.VerticalStripBounds);
+        AddFloating(SidebarEdgeGrip, frame.EdgeGripBounds);
+        if (AddressBar.Surface.IsHitTestVisible) AddFloating(AddressBar, frame.AddressBounds);
 
-        // Punch out ONLY real interactive children inside the sidebar as Passthrough.
-        // Blank space between top buttons, Space header, margins, and empty area below tab list
-        // remain pure NonClientRegionKind.Caption for native Windows 11 drag + Aero Snap!
-        var unclippedInteractive = new List<FrameworkElement>(12)
-        {
-            BackButton,
-            ForwardButton,
-            ReloadButton,
-            WideSidebarCollapseButton,
-            WideAddressSlot,
-            UtilityFooterBorder,
-        };
-        var scrollClippedInteractive = new List<FrameworkElement>(4);
-        WideWorkspaceView.CollectPassthroughElements(
-            unclippedInteractive,
-            scrollClippedInteractive,
-            out var scrollClipContainer);
+        var unclipped = new List<FrameworkElement>(1);
+        var scrollClipped = new List<FrameworkElement>(4);
+        WorkspaceView.CollectPassthroughElements(unclipped, scrollClipped, out var scrollClipContainer);
 
-        var passthroughList = new List<RectInt32>(unclippedInteractive.Count + scrollClippedInteractive.Count);
-        foreach (var el in unclippedInteractive)
+        foreach (var el in unclipped)
         {
             if (TryGetScaledBounds(el, scale, clipBounds: null, out var rect))
             {
@@ -440,7 +560,7 @@ public sealed partial class MainPage : Page
         }
 
         Rect? scrollClipDip = TryGetElementRectInRoot(scrollClipContainer, out var clipRect) ? clipRect : null;
-        foreach (var el in scrollClippedInteractive)
+        foreach (var el in scrollClipped)
         {
             if (TryGetScaledBounds(el, scale, scrollClipDip, out var rect))
             {
@@ -473,7 +593,7 @@ public sealed partial class MainPage : Page
 
         try
         {
-            var origin = WideWorkspaceView.GetStationaryOrigin(element, ShellRootGrid);
+            var origin = WorkspaceView.GetStationaryOrigin(element, ShellRootGrid);
             rect = new Rect(origin.X, origin.Y, element.ActualWidth, element.ActualHeight);
             return true;
         }
@@ -504,26 +624,22 @@ public sealed partial class MainPage : Page
             rect = new Rect(left, top, right - left, bottom - top);
         }
 
+        scaledRect = ScaleRect(rect, scale);
+        return scaledRect.Width > 0 && scaledRect.Height > 0;
+    }
+
+    private static RectInt32 ScaleRect(Rect rect, double scale)
+    {
         var x = (int)Math.Floor(rect.X * scale);
         var y = (int)Math.Floor(rect.Y * scale);
-        var w = (int)Math.Ceiling(rect.Width * scale);
-        var h = (int)Math.Ceiling(rect.Height * scale);
-        if (w <= 0 || h <= 0)
-        {
-            return false;
-        }
-
-        scaledRect = new RectInt32(x, y, w, h);
-        return true;
+        var w = (int)Math.Ceiling(rect.Right * scale) - x;
+        var h = (int)Math.Ceiling(rect.Bottom * scale) - y;
+        return new RectInt32(x, y, Math.Max(0, w), Math.Max(0, h));
     }
 
     private static bool AreRectArraysEqual(RectInt32[] a, RectInt32[] b)
     {
-        if (a.Length != b.Length)
-        {
-            return false;
-        }
-
+        if (a.Length != b.Length) return false;
         for (var i = 0; i < a.Length; i++)
         {
             if (a[i].X != b[i].X || a[i].Y != b[i].Y || a[i].Width != b[i].Width || a[i].Height != b[i].Height)
@@ -531,101 +647,84 @@ public sealed partial class MainPage : Page
                 return false;
             }
         }
-
         return true;
     }
 
-    /// <summary>
-    /// Computes the exact resting geometry (at drawerProgress = 1.0) of the active tab row
-    /// inside NarrowTabDrawer relative to MainStageGrid, immune to live drawer transform offsets.
-    /// </summary>
-    private Rect? ComputeActiveTabTargetRectInStage()
-    {
-        if (MainStageGrid.ActualWidth <= 1 || MainStageGrid.ActualHeight <= 1)
-        {
-            return null;
-        }
-
-        var drawerW = NarrowTabDrawer.ActualWidth > 1
-            ? NarrowTabDrawer.ActualWidth
-            : Math.Min(MainStageGrid.ActualWidth, 560.0);
-        var drawerH = NarrowTabDrawer.ActualHeight > 1
-            ? NarrowTabDrawer.ActualHeight
-            : NarrowTabDrawer.Height;
-        var drawerLeft = (MainStageGrid.ActualWidth - drawerW) * 0.5;
-        var drawerTop = MainStageGrid.ActualHeight - drawerH;
-
-        if (NarrowTabDrawer.IsomorphicWorkspaceView.TryGetActiveTabSlotRect(NarrowTabDrawer, out var localRect))
-        {
-            return new Rect(
-                drawerLeft + localRect.X,
-                drawerTop + localRect.Y,
-                localRect.Width,
-                localRect.Height);
-        }
-
-        return null;
-    }
-
-    private void SyncAutomationIdsForLayout()
-    {
-        var compact = !_isNarrowMode && _isSidebarCollapsed;
-        AutomationProperties.SetAutomationId(CollapsedOmniBarButton, compact ? "OmniBarTrigger" : "");
-        AutomationProperties.SetAutomationId(WideSidebarCollapseButton, compact ? "" : "SidebarToggleButton");
-        AutomationProperties.SetAutomationId(FloatingSidebarExpandButton, compact ? "SidebarToggleButton" : "");
-        WideWorkspaceView.SetNewTabAutomationId(_isNarrowMode ? "" : "NewTabButton");
-    }
-
+    // =========================================================================
+    // State Projection & Binding
+    // =========================================================================
     private void OnCoreStateChanged(BrowserViewModel vm)
     {
         if (DispatcherQueue.HasThreadAccess)
         {
-            RenderViewModel(vm);
+            RenderViewModel(vm, animateSpace: true);
         }
         else
         {
-            DispatcherQueue.TryEnqueue(() => RenderViewModel(vm));
+            DispatcherQueue.TryEnqueue(() => RenderViewModel(vm, animateSpace: true));
         }
     }
 
-    private void RenderViewModel(BrowserViewModel vm)
+    private void RenderViewModel(
+        BrowserViewModel vm,
+        bool animateSpace)
     {
-        // On first activation WebView2 can publish the destination URL while
-        // DocumentTitle still belongs to the internal tab probe.
         var activeTab = FindActiveTab(vm);
-        if (activeTab is { IsLoading: true } && activeTab.Id == _currentViewModel.ActiveTabId &&
+        if (activeTab is { IsLoading: true } &&
+            activeTab.Id == _currentViewModel.ActiveTabId &&
             activeTab.Title.StartsWith("chrome-extension://", StringComparison.OrdinalIgnoreCase) &&
-            activeTab.Title.EndsWith("/probe.html", StringComparison.OrdinalIgnoreCase)) return;
+            activeTab.Title.EndsWith("/probe.html", StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
 
-        if (_currentViewModel.ActiveTabId != vm.ActiveTabId) _motion.ResetScrollShrinkWithSpring();
+        var tabChanged = _currentViewModel.ActiveTabId != vm.ActiveTabId;
+        var prevMerged = tabChanged && _currentViewModel.ActiveSpaceId == vm.ActiveSpaceId
+            ? _motion.CaptureCurrentAddressBounds() : null;
         _currentViewModel = vm;
 
-        // Bind BOTH Wide Sidebar and Narrow Drawer from the exact same immutable ViewModel
-        WideWorkspaceView.UpdateViewModel(vm);
-        NarrowTabDrawer.IsomorphicWorkspaceView.UpdateViewModel(vm);
+        // Record non-blank active page visits in local session history list for HistoryFlyout
+        if (activeTab is { IsLoading: false } && !WedgedUiHelpers.IsBlankOrNewTabUrl(activeTab.Url))
+        {
+            _sessionHistory.RemoveAll(h => string.Equals(h.Url, activeTab.Url, StringComparison.Ordinal));
+            _sessionHistory.Insert(0, new NavigationHistoryEntry(activeTab.Url, activeTab.Title));
+            if (_sessionHistory.Count > 200) _sessionHistory.RemoveAt(_sessionHistory.Count - 1);
+        }
 
-        var activeSpace = vm.Spaces.FirstOrDefault(s => s.Id == vm.ActiveSpaceId) ?? vm.Spaces.FirstOrDefault();
+        // Update single panel & both Space strips
+        WorkspaceView.UpdateViewModel(vm);
+        HorizontalSpaceStrip.SetSpaces(vm.Spaces);
+        VerticalSpaceStrip.SetSpaces(vm.Spaces);
+        _motion.SyncActiveSpaceIndex(WorkspaceView.ActiveSpaceIndex, animate: animateSpace);
 
-        AddressBar.Bind(activeTab, activeSpace, vm.Adblock);
+        // Bind address bar swipe sequence (07 §2.3: active pinned tab at head, then tree tabs, then null New Tab slot)
+        var activeSpace = GetActiveSpace(vm);
+        var accent = WedgedUiHelpers.ParseHexColor(activeSpace?.AccentHex, Color.FromArgb(255, 59, 130, 246));
+        AddressBar.BindSwipeSequence(activeSpace, vm.ActiveTabId, accent);
 
-        BackButton.IsEnabled = activeTab?.CanGoBack == true;
-        ForwardButton.IsEnabled = activeTab?.CanGoForward == true;
-        ReloadButtonIcon.Glyph = activeTab?.IsLoading == true ? "\uE711" : "\uE72C";
+        // Keep Back enabled for history via right-click or long press.
+        _motion.SetCanGoBack(activeTab?.CanGoBack == true);
+        _motion.SetCanGoForward(activeTab?.CanGoForward == true);
 
-        // Update graceful preview canvas & preview DevTools readout
         PreviewSpaceText.Text = activeSpace?.Name ?? "Wedged";
         PreviewTitleText.Text = activeTab?.Title ?? "Wedged";
         PreviewUrlText.Text = activeTab?.Url ?? "about:blank";
-        PreviewDevToolsTargetText.Text = $"Target: {activeTab?.Url ?? "about:blank"}";
+        PreviewDevToolsTargetText.Text = WedgedStrings.Pick("目标：", "Target: ") + (activeTab?.Url ?? "about:blank");
+
+        if (tabChanged)
+        {
+            _motion.NotifyActiveTabSwitched(prevMerged, AddressBar.ActiveIndex);
+        }
+        else
+        {
+            _motion.EvaluateAndApplyFrame();
+        }
 
         ScheduleNonClientRegionUpdate();
     }
 
-    private void OnPreviewUpdated(string id, byte[] bytes)
-    {
-        if (PlatformServices != null)
-            _ = ParallaxStage.WarmAsync(id, bytes, PlatformServices.WebViewHost);
-    }
+    private static SpaceSnapshot? GetActiveSpace(BrowserViewModel vm) =>
+        vm.Spaces.FirstOrDefault(s => s.Id == vm.ActiveSpaceId) ?? vm.Spaces.FirstOrDefault();
 
     private static TabNodeSnapshot? FindActiveTab(BrowserViewModel vm)
     {
@@ -635,29 +734,20 @@ public sealed partial class MainPage : Page
             {
                 var found = space.PinnedTabs.FirstOrDefault(t => t.Id == vm.ActiveTabId)
                             ?? space.TreeTabs.FirstOrDefault(t => t.Id == vm.ActiveTabId);
-                if (found is not null)
-                {
-                    return found;
-                }
+                if (found is not null) return found;
             }
         }
 
-        var activeSpace = vm.Spaces.FirstOrDefault(s => s.Id == vm.ActiveSpaceId) ?? vm.Spaces.FirstOrDefault();
+        var activeSpace = GetActiveSpace(vm);
         return activeSpace?.TreeTabs.FirstOrDefault() ?? activeSpace?.PinnedTabs.FirstOrDefault();
     }
 
-    private static List<TabNodeSnapshot> GetOrderedTabsInActiveSpace(BrowserViewModel vm)
+    private void OnPreviewUpdated(string id, byte[] bytes)
     {
-        var activeSpace = vm.Spaces.FirstOrDefault(s => s.Id == vm.ActiveSpaceId) ?? vm.Spaces.FirstOrDefault();
-        var list = new List<TabNodeSnapshot>();
-        if (activeSpace is null)
+        if (PlatformServices != null)
         {
-            return list;
+            _ = ParallaxStage.WarmAsync(id, bytes, PlatformServices.WebViewHost);
         }
-
-        list.AddRange(activeSpace.PinnedTabs);
-        list.AddRange(activeSpace.TreeTabs);
-        return list;
     }
 
     private async Task SyncActiveTabToWebViewAsync(BrowserViewModel vm)
@@ -666,21 +756,57 @@ public sealed partial class MainPage : Page
         if (activeTab is not null && PlatformServices is not null)
         {
             await PlatformServices.WebViewHost.ActivateTabAsync(activeTab.Id, activeTab.Url);
-
             if (_isDevToolsOpen)
             {
                 await PlatformServices.DevTools.OpenForTabAsync(activeTab.Id);
             }
+            if (FindBar.IsOpen && !string.IsNullOrEmpty(FindBar.Query))
+            {
+                var count = await PlatformServices.WebViewHost.FindInPageAsync(FindBar.Query, forward: true);
+                FindBar.SetMatchCount(count);
+            }
         }
     }
 
-    private async Task OpenNewTabAsync(string url, string? parentTabId = null)
+    private async Task ActivateTabAsync(string tabId, bool closeLiftedPanel = false)
     {
-        var created = CoreService.OpenTab(url, _currentViewModel.ActiveSpaceId, parentTabId, activate: true, pinned: false);
+        var vm = CoreService.ActivateTab(tabId);
+        if (closeLiftedPanel && _motion.IsLiftedPanelOpen) _motion.SetPanelOpen(false);
+        await SyncActiveTabToWebViewAsync(vm);
+    }
+
+    private async Task OpenBlankTabAsync(bool focus = true)
+    {
+        if (focus && _motion.IsLiftedPanelOpen) _motion.SetPanelOpen(false);
+        var created = CoreService.OpenTab("about:blank", _currentViewModel.ActiveSpaceId);
+        // Hide the outgoing live surface before the parallax transform resets.
+        IncomingPreview.Source = null;
+        await PresentIncomingTabAsync(_currentViewModel, ++_handoffVersion);
+        if (focus && _currentViewModel.ActiveTabId == created.Id && IsLoaded) FocusAddressBar();
+    }
+
+    private async Task OpenUrlInNewTabAsync(string url, string? parentTabId = null)
+    {
+        var created = CoreService.OpenTab(url, _currentViewModel.ActiveSpaceId, parentTabId);
+        if (PlatformServices is not null)
+            await PlatformServices.WebViewHost.ActivateTabAsync(created.Id, created.Url);
+    }
+
+    private async Task CloseTabByIdAsync(string tabId)
+    {
         if (PlatformServices is not null)
         {
-            await PlatformServices.WebViewHost.ActivateTabAsync(created.Id, created.Url);
+            await PlatformServices.WebViewHost.CloseTabAsync(tabId);
         }
+
+        var vm = CoreService.CloseTab(tabId);
+        var space = GetActiveSpace(vm);
+        if (space is not null && space.PinnedTabs.Count == 0 && space.TreeTabs.Count == 0)
+        {
+            await OpenBlankTabAsync(focus: false);
+            return;
+        }
+        await SyncActiveTabToWebViewAsync(vm);
     }
 
     private async Task NavigateOrOpenAsync(string rawInput)
@@ -690,12 +816,17 @@ public sealed partial class MainPage : Page
 
         if (activeTab is null)
         {
-            await OpenNewTabAsync(url);
+            await OpenUrlInNewTabAsync(url);
             return;
         }
 
-        if (PlatformServices is not null)
+        if (PlatformServices is not null && !WedgedUiHelpers.IsBlankOrNewTabUrl(activeTab.Url))
         {
+            await PlatformServices.WebViewHost.NavigateActiveAsync(url);
+        }
+        else if (PlatformServices is not null)
+        {
+            CoreService.UpdateTabNavigation(activeTab.Id, url, WedgedUiHelpers.ExtractDisplayHost(url), null, true, false, false);
             await PlatformServices.WebViewHost.NavigateActiveAsync(url);
         }
         else
@@ -711,12 +842,9 @@ public sealed partial class MainPage : Page
         }
     }
 
-    private static string NormalizeInputToUrl(string input)
+    private string NormalizeInputToUrl(string input)
     {
-        if (LocalFileUri.TryNormalize(input, out var fileUri))
-        {
-            return fileUri;
-        }
+        if (LocalFileUri.TryNormalize(input, out var fileUri)) return fileUri;
 
         var trimmed = input.Trim();
         if (trimmed.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
@@ -731,49 +859,10 @@ public sealed partial class MainPage : Page
             return "https://" + trimmed;
         }
 
-        return $"https://www.bing.com/search?q={Uri.EscapeDataString(trimmed)}";
-    }
-
-    // =========================================================================
-    // 120Hz Motion Discrete Commit Callbacks (ZERO FFI inside 120Hz frame loop)
-    // =========================================================================
-    private void OnTabScrubStarted()
-    {
-        var tabs = GetOrderedTabsInActiveSpace(_currentViewModel);
-        var currentIdx = tabs.FindIndex(t => t.Id == _currentViewModel.ActiveTabId);
-        if (currentIdx < 0 && tabs.Count > 0)
-        {
-            currentIdx = 0;
-        }
-
-        TabNodeSnapshot? prevTab = currentIdx > 0 ? tabs[currentIdx - 1] : null;
-        TabNodeSnapshot? currentTab = currentIdx >= 0 && currentIdx < tabs.Count ? tabs[currentIdx] : null;
-        TabNodeSnapshot? nextTab = currentIdx >= 0 && currentIdx + 1 < tabs.Count ? tabs[currentIdx + 1] : null;
-
-        var activeSpace = _currentViewModel.Spaces.FirstOrDefault(s => s.Id == _currentViewModel.ActiveSpaceId)
-                          ?? _currentViewModel.Spaces.FirstOrDefault();
-        var accent = WedgedUiHelpers.ParseHexColor(activeSpace?.AccentHex, Color.FromArgb(255, 76, 194, 255));
-
-        _scrubPrev = prevTab;
-        _scrubNext = nextTab;
-        _scrubSourceId = currentTab?.Id;
-        AddressBar.PreparePaging(prevTab, nextTab, tabs.Count, _currentViewModel.Adblock);
-        ParallaxStage.BeginScrub(prevTab, nextTab, accent, PlatformServices?.WebViewHost);
-    }
-
-    private bool OnTabScrubSettled(int delta)
-    {
-        var target = delta > 0 ? _scrubNext : _scrubPrev;
-        if (delta == 0 || target == null || _currentViewModel.ActiveTabId != _scrubSourceId ||
-            !GetOrderedTabsInActiveSpace(_currentViewModel).Any(tab => tab.Id == target.Id)) return false;
-
-        // Publish the logical center now. The incoming neighbor remains behind
-        // the live surface only while WebView2 attaches the new controller.
-        var vm = CoreService.ActivateTab(target.Id);
-        if (vm.ActiveTabId != target.Id) return false;
-        IncomingPreview.Source = ParallaxStage.IncomingImage(delta);
-        _ = PresentIncomingTabAsync(vm, ++_handoffVersion);
-        return true;
+        var template = CoreService.GetSettings().FirstOrDefault(s => s.Key == "ux.searchEngine")?.StringValue;
+        if (template is null || !template.Contains("{query}", StringComparison.Ordinal))
+            template = "https://www.bing.com/search?q={query}";
+        return template.Replace("{query}", Uri.EscapeDataString(trimmed), StringComparison.Ordinal);
     }
 
     private async Task PresentIncomingTabAsync(BrowserViewModel vm, int version)
@@ -793,54 +882,316 @@ public sealed partial class MainPage : Page
         {
             if (version == _handoffVersion) live.Opacity = 1;
         }
-        // Retain the underlay through the first presentation of the new surface.
-        await Task.Delay(120);
-        if (version == _handoffVersion) IncomingPreview.Source = null;
-    }
-
-    private async void OnSpaceSwipeCommitted(int delta)
-    {
-        var spaces = _currentViewModel.Spaces;
-        if (spaces.Count < 2)
+        if (IncomingPreview.Source is not null)
         {
-            return;
+            await Task.Delay(120);
+            if (version == _handoffVersion) IncomingPreview.Source = null;
         }
-
-        var currentIdx = -1;
-        for (var i = 0; i < spaces.Count; i++)
-        {
-            if (spaces[i].Id == _currentViewModel.ActiveSpaceId)
-            {
-                currentIdx = i;
-                break;
-            }
-        }
-
-        if (currentIdx < 0)
-        {
-            currentIdx = 0;
-        }
-
-        var nextIdx = (currentIdx + delta + spaces.Count) % spaces.Count;
-        if (nextIdx == currentIdx)
-        {
-            return;
-        }
-
-        var vm = CoreService.SwitchSpace(spaces[nextIdx].Id);
-        await SyncActiveTabToWebViewAsync(vm);
     }
 
     // =========================================================================
-    // Continuous Webpage Scroll Coupling (GPU Transform Only; Frozen WebView Height)
+    // 07 §6 Strictly Partitioned Page Menu, More Menu & Back History Menu
+    // =========================================================================
+    private BrowserMenuActions BuildMenuActions() => new()
+    {
+        Share = () =>
+        {
+            var tab = FindActiveTab(_currentViewModel);
+            if (tab is null || WedgedUiHelpers.IsBlankOrNewTabUrl(tab.Url) || _hostWindow is null) return;
+            try
+            {
+                App.ShowSystemShareUi(_hostWindow, tab.Title, tab.Url);
+            }
+            catch
+            {
+                CopyUrlToClipboard(tab.Url);
+            }
+        },
+        CopyLink = () =>
+        {
+            var tab = FindActiveTab(_currentViewModel);
+            if (tab is not null && !WedgedUiHelpers.IsBlankOrNewTabUrl(tab.Url))
+            {
+                CopyUrlToClipboard(tab.Url);
+            }
+        },
+        TogglePin = () =>
+        {
+            var tab = FindActiveTab(_currentViewModel);
+            if (tab is not null) CoreService.TogglePinTab(tab.Id);
+        },
+        FindInPage = () =>
+        {
+            AddressBar.Close();
+            FindBar.Open();
+        },
+        SetSiteProtection = protect =>
+        {
+            var tab = FindActiveTab(_currentViewModel);
+            if (tab is not null && Uri.TryCreate(tab.Url, UriKind.Absolute, out var uri) && !string.IsNullOrEmpty(uri.Host))
+            {
+                var currentlyProtected = !_currentViewModel.Adblock.CurrentSiteAllowlisted;
+                if (protect != currentlyProtected)
+                {
+                    CoreService.ToggleSiteAllowlist(uri.Host);
+                }
+            }
+        },
+        SetGlobalBlocking = enabled => CoreService.SetAdblockEnabled(enabled),
+        Extensions = () => ShowExtensionsFlyoutAt(AddressBar.Surface),
+        InstallAsWebApp = () => OnInstallPwaClick(this, new RoutedEventArgs()),
+        DeveloperTools = () => _ = ToggleDevToolsAsync(),
+        PrivateWindow = () => App.LaunchBrowserWindow(isPrivate: true),
+        History = () => ShowHistoryFlyoutAt(MoreButton),
+        Downloads = () =>
+        {
+            if (PlatformServices is not null)
+            {
+                PlatformServices.WebViewHost.OpenDownloadsUi();
+            }
+            else
+            {
+                OpenUserDownloadsFolderFallback();
+            }
+        },
+        NewWindow = () => App.LaunchBrowserWindow(isPrivate: false),
+        TogglePanel = () => _motion.TogglePanel(),
+        Settings = () => _ = OpenSettingsDialogAsync(),
+        Forward = () => OnForwardClick(this, new RoutedEventArgs()),
+        Back = () => OnBackClick(this, new RoutedEventArgs()),
+        NavigateHistory = (index, url) => _ = NavigateHistoryAsync(index, url),
+    };
+
+    private static void CopyUrlToClipboard(string url)
+    {
+        var pkg = new DataPackage();
+        pkg.SetText(url);
+        if (Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https")
+        {
+            pkg.SetWebLink(uri);
+        }
+        Clipboard.SetContent(pkg);
+    }
+
+    private static void OpenUserDownloadsFolderFallback()
+    {
+        try
+        {
+            var downloads = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), "Downloads");
+            if (Directory.Exists(downloads))
+            {
+                System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(downloads) { UseShellExecute = true });
+            }
+        }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine(ex);
+        }
+    }
+
+    private void ShowPageMenuAt(FrameworkElement anchor, Point? position)
+    {
+        var active = FindActiveTab(_currentViewModel);
+        var state = new PageMenuState(active, _currentViewModel.Adblock);
+        var flyout = BrowserMenus.CreatePageMenuFlyout(state, BuildMenuActions());
+        if (position is Point pt)
+        {
+            flyout.ShowAt(anchor, pt);
+        }
+        else
+        {
+            flyout.ShowAt(anchor);
+        }
+    }
+
+    private void OnMoreButtonClick(object sender, RoutedEventArgs e)
+    {
+        var active = FindActiveTab(_currentViewModel);
+        var pageState = new PageMenuState(active, _currentViewModel.Adblock);
+        var moreState = new MoreMenuState(pageState, _motion.IsPanelOpen, _motion.CanTogglePanel);
+        var flyout = BrowserMenus.CreateMoreMenuFlyout(moreState, BuildMenuActions());
+        flyout.Placement = _motion.IsVerticalToolbar
+            ? FlyoutPlacementMode.RightEdgeAlignedBottom
+            : FlyoutPlacementMode.TopEdgeAlignedRight;
+        flyout.ShowAt(MoreButton);
+    }
+
+    private async Task NavigateHistoryAsync(int index, string url)
+    {
+        var tabId = _currentViewModel.ActiveTabId;
+        if (PlatformServices?.WebViewHost is { } host && await host.NavigateToHistoryIndexAsync(index)) return;
+        if (_currentViewModel.ActiveTabId == tabId) await NavigateOrOpenAsync(url);
+    }
+
+    private async Task ShowBackHistoryMenu()
+    {
+        var active = FindActiveTab(_currentViewModel);
+        NavigationHistorySnapshot? snap = null;
+        if (active is not null)
+        {
+            if (PlatformServices?.WebViewHost is { } host)
+                snap = await host.GetLiveNavigationHistoryAsync();
+            if (!IsLoaded || active.Id != FindActiveTab(_currentViewModel)?.Id) return;
+            try { snap ??= CoreService.GetTabHistorySnapshot(active.Id); }
+            catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
+        }
+        var state = new BackHistoryMenuState(
+            CanGoForward: active?.CanGoForward == true,
+            CanGoBack: active?.CanGoBack == true,
+            History: snap);
+        var flyout = BrowserMenus.CreateBackHistoryMenuFlyout(state, BuildMenuActions());
+        flyout.Placement = _motion.IsVerticalToolbar
+            ? FlyoutPlacementMode.RightEdgeAlignedTop
+            : FlyoutPlacementMode.TopEdgeAlignedLeft;
+        flyout.ShowAt(BackButton);
+    }
+
+    private static void ApplyFlyoutStyle(Flyout flyout)
+    {
+        if (Application.Current.Resources.TryGetValue("WedgedCleanFlyoutPresenterStyle", out var style)
+            && style is Style presenterStyle)
+            flyout.FlyoutPresenterStyle = presenterStyle;
+    }
+
+    private void ShowHistoryFlyoutAt(FrameworkElement anchor)
+    {
+        var view = new HistoryFlyout();
+        var openTabs = _currentViewModel.Spaces.SelectMany(s => s.PinnedTabs.Concat(s.TreeTabs)).ToList();
+        var historyEntries = new List<NavigationHistoryEntry>(_sessionHistory);
+        foreach (var item in CoreService.QueryOmniBar("http", 30))
+        {
+            if (item.Kind == OmniBarSuggestionKind.History)
+            {
+                historyEntries.Add(new NavigationHistoryEntry(item.UrlOrAction, item.Title));
+            }
+        }
+        view.Bind(historyEntries, openTabs);
+
+        var flyout = new Flyout
+        {
+            Placement = _motion.IsVerticalToolbar ? FlyoutPlacementMode.RightEdgeAlignedBottom : FlyoutPlacementMode.Top,
+            Content = view,
+        };
+        ApplyFlyoutStyle(flyout);
+        view.HistoryItemSelected += async url =>
+        {
+            flyout.Hide();
+            var existing = openTabs.FirstOrDefault(t => string.Equals(t.Url, url, StringComparison.Ordinal));
+            if (existing is not null)
+            {
+                await ActivateTabAsync(existing.Id, closeLiftedPanel: true);
+            }
+            else
+            {
+                await NavigateOrOpenAsync(url);
+            }
+        };
+        flyout.ShowAt(anchor);
+    }
+
+    private void ShowExtensionsFlyoutAt(FrameworkElement anchor)
+    {
+        var content = new ExtensionsFlyout();
+        content.Configure(CoreService, PlatformServices, _hostWindow);
+
+        var flyout = new Flyout
+        {
+            Placement = _motion.LastFrame.AddressBounds.Y < ActualHeight / 2 ? FlyoutPlacementMode.BottomEdgeAlignedLeft : FlyoutPlacementMode.Top,
+            Content = content,
+        };
+        ApplyFlyoutStyle(flyout);
+        content.AttachHostFlyout(flyout);
+        flyout.ShowAt(anchor);
+    }
+
+    private void ShowCreateSpaceFlyout(FrameworkElement anchor)
+    {
+        var selectedAccent = "#3B82F6";
+        var nameInput = new TextBox
+        {
+            PlaceholderText = WedgedStrings.NewSpace,
+            Width = 216,
+        };
+
+        var swatches = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6 };
+        foreach (var hex in new[] { "#3B82F6", "#10B981", "#D97706", "#8B5CF6", "#EC4899", "#0EA5E9" })
+        {
+            var color = WedgedUiHelpers.ParseHexColor(hex, Color.FromArgb(255, 59, 130, 246));
+            var btn = new Button
+            {
+                Width = 24,
+                Height = 24,
+                Padding = new Thickness(0),
+                CornerRadius = new CornerRadius(12),
+                Background = new SolidColorBrush(color),
+                BorderThickness = new Thickness(0),
+                Tag = hex,
+            };
+            btn.Click += (s, _) =>
+            {
+                if (s is Button { Tag: string h }) selectedAccent = h;
+            };
+            swatches.Children.Add(btn);
+        }
+
+        var createBtn = new Button
+        {
+            Content = WedgedStrings.Create,
+            HorizontalAlignment = HorizontalAlignment.Stretch,
+            CornerRadius = new CornerRadius(4),
+        };
+        if (Application.Current.Resources.TryGetValue("AccentButtonStyle", out var styleObj) && styleObj is Style accentStyle)
+        {
+            createBtn.Style = accentStyle;
+        }
+
+        var panel = new StackPanel { Padding = new Thickness(14), Spacing = 10, Width = 252 };
+        panel.Children.Add(new TextBlock
+        {
+            Text = WedgedStrings.CreateSpace,
+            FontSize = 13,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+        });
+        panel.Children.Add(nameInput);
+        panel.Children.Add(swatches);
+        panel.Children.Add(createBtn);
+
+        var flyout = new Flyout
+        {
+            Placement = _motion.IsVerticalToolbar ? FlyoutPlacementMode.Right : FlyoutPlacementMode.Top,
+            Content = panel,
+        };
+
+        ApplyFlyoutStyle(flyout);
+        void Commit()
+        {
+            var name = nameInput.Text.Trim();
+            if (string.IsNullOrEmpty(name))
+            {
+                name = $"{WedgedStrings.NewSpace} {_currentViewModel.Spaces.Count + 1}";
+            }
+            flyout.Hide();
+            CoreService.CreateSpace(name, "", selectedAccent);
+        }
+
+        createBtn.Click += (_, _) => Commit();
+        nameInput.KeyDown += (_, e) =>
+        {
+            if (e.Key == VirtualKey.Enter)
+            {
+                e.Handled = true;
+                Commit();
+            }
+        };
+
+        flyout.ShowAt(anchor);
+    }
+
+    // =========================================================================
+    // Webpage Scroll Coupling & Platform Events
     // =========================================================================
     private void OnActiveViewportScrollChanged(double deltaY, double scrollTopY)
     {
-        if (!_isNarrowMode)
-        {
-            return;
-        }
-
         if (DispatcherQueue.HasThreadAccess)
         {
             _motion.OnViewportScrolled(deltaY, scrollTopY);
@@ -857,25 +1208,10 @@ public sealed partial class MainPage : Page
         var deltaY = currentOffset - _lastPreviewScrollOffset;
         _lastPreviewScrollOffset = currentOffset;
 
-        if (_isNarrowMode && Math.Abs(deltaY) > 0.1)
+        if (Math.Abs(deltaY) > 0.1)
         {
             _motion.OnViewportScrolled(PreviewCanvasScroll.ScrollableHeight < 160 ? 0 : deltaY, currentOffset);
         }
-    }
-
-    // =========================================================================
-    // Platform Events: Local Resource Banner, PWA Hint, Popup Tabs
-    // =========================================================================
-    private void OnLocalResourcePermissionSuggested(string htmlFilePath, string missingResource)
-    {
-        DispatcherQueue.TryEnqueue(() =>
-        {
-            _pendingLocalHtmlPath = htmlFilePath;
-            LocalResourceBannerDetail.Text = string.IsNullOrWhiteSpace(missingResource)
-                ? htmlFilePath
-                : $"Missing resource: {missingResource}";
-            LocalResourceBanner.Visibility = Visibility.Visible;
-        });
     }
 
     private void OnPwaManifestDetected(string tabId, PwaManifestCandidate? candidate)
@@ -885,14 +1221,12 @@ public sealed partial class MainPage : Page
             _detectedPwaManifest = candidate;
             if (candidate is not null)
             {
-                PwaAvailableDot.Visibility = Visibility.Visible;
-                PwaBannerTitleText.Text = $"Install \"{candidate.Name}\" as App";
+                PwaBannerTitleText.Text = WedgedStrings.Pick($"将“{candidate.Name}”安装为应用", $"Install \"{candidate.Name}\" as an app");
                 PwaBannerSubtitleText.Text = candidate.StartUrl;
                 PwaHintBanner.Visibility = Visibility.Visible;
             }
             else
             {
-                PwaAvailableDot.Visibility = Visibility.Collapsed;
                 PwaHintBanner.Visibility = Visibility.Collapsed;
             }
         });
@@ -900,7 +1234,7 @@ public sealed partial class MainPage : Page
 
     private void OnWebViewNewTabRequested(string url, string? parentTabId)
     {
-        DispatcherQueue.TryEnqueue(async () => await OpenNewTabAsync(url, parentTabId));
+        DispatcherQueue.TryEnqueue(async () => await OpenUrlInNewTabAsync(url, parentTabId));
     }
 
     private void OnDevToolsServiceOpenStateChanged(bool isOpen)
@@ -957,8 +1291,10 @@ public sealed partial class MainPage : Page
 
         DevToolsPaneBorder.Visibility = Visibility.Visible;
         DevToolsSplitter.Visibility = Visibility.Visible;
+        _devToolsAvoidBottom = ShouldAvoidBottomChrome;
+        DevToolsPaneBorder.Margin = new Thickness(0, 0, 0, _devToolsAvoidBottom ? 72 : 0);
 
-        var dockBottom = _isDevToolsDockedBottom || _isNarrowMode;
+        var dockBottom = _isDevToolsDockedBottom || !_motion.IsWideMode;
         if (dockBottom)
         {
             DevToolsRightSplitterCol.Width = new GridLength(0);
@@ -974,9 +1310,6 @@ public sealed partial class MainPage : Page
             Grid.SetRow(DevToolsPaneBorder, 2);
             Grid.SetColumn(DevToolsPaneBorder, 0);
             DevToolsPaneBorder.BorderThickness = new Thickness(0, 1, 0, 0);
-            DevToolsPaneBorder.Margin = _isNarrowMode
-                ? new Thickness(0, 0, 0, 72)
-                : new Thickness(0);
             DevToolsDockIcon.Glyph = "\uE90E";
         }
         else
@@ -994,24 +1327,35 @@ public sealed partial class MainPage : Page
             Grid.SetRow(DevToolsPaneBorder, 0);
             Grid.SetColumn(DevToolsPaneBorder, 2);
             DevToolsPaneBorder.BorderThickness = new Thickness(1, 0, 0, 0);
-            DevToolsPaneBorder.Margin = new Thickness(0);
             DevToolsDockIcon.Glyph = "\uE90D";
         }
     }
 
     private void OnDevToolsSplitterDelta(object sender, ManipulationDeltaRoutedEventArgs e)
     {
-        var dockBottom = _isDevToolsDockedBottom || _isNarrowMode;
+        var dockBottom = _isDevToolsDockedBottom || !_motion.IsWideMode;
         var delta = dockBottom ? -e.Delta.Translation.Y : -e.Delta.Translation.X;
         _devToolsPaneSize = Math.Clamp(_devToolsPaneSize + delta, 220.0, 720.0);
         ApplyDevToolsLayout();
     }
 
     // =========================================================================
-    // Context Menu Actions & Overlays
+    // Tab Context Actions, Button & Keyboard Handlers
     // =========================================================================
     private async Task HandleTabContextActionAsync(string tabId, string actionId)
     {
+        const string movePrefix = "tab.move:";
+        if (actionId.StartsWith(movePrefix, StringComparison.Ordinal))
+        {
+            var targetSpaceId = actionId[movePrefix.Length..];
+            if (!_currentViewModel.Spaces.Any(space => space.Id == targetSpaceId)) return;
+            var activeId = _currentViewModel.ActiveTabId;
+            var moved = CoreService.MoveTab(tabId, targetSpaceId, null, int.MaxValue);
+            if (tabId == activeId || moved.ActiveTabId != activeId)
+                await SyncActiveTabToWebViewAsync(moved);
+            return;
+        }
+
         switch (actionId)
         {
             case "tab.pin":
@@ -1024,7 +1368,7 @@ public sealed partial class MainPage : Page
                     .FirstOrDefault(t => t.Id == tabId);
                 if (target is not null)
                 {
-                    await OpenNewTabAsync(target.Url, target.ParentTabId);
+                    await OpenUrlInNewTabAsync(target.Url, target.ParentTabId);
                 }
                 break;
 
@@ -1046,12 +1390,7 @@ public sealed partial class MainPage : Page
                 break;
 
             case "tab.close":
-                if (PlatformServices is not null)
-                {
-                    await PlatformServices.WebViewHost.CloseTabAsync(tabId);
-                }
-                var updated = CoreService.CloseTab(tabId);
-                await SyncActiveTabToWebViewAsync(updated);
+                await CloseTabByIdAsync(tabId);
                 break;
         }
     }
@@ -1060,8 +1399,7 @@ public sealed partial class MainPage : Page
     {
         if (suggestion.Kind == OmniBarSuggestionKind.OpenTab && !string.IsNullOrEmpty(suggestion.TabId))
         {
-            var vm = CoreService.ActivateTab(suggestion.TabId);
-            await SyncActiveTabToWebViewAsync(vm);
+            await ActivateTabAsync(suggestion.TabId, closeLiftedPanel: true);
             return;
         }
 
@@ -1073,42 +1411,47 @@ public sealed partial class MainPage : Page
         await NavigateOrOpenAsync(raw);
     }
 
-    // =========================================================================
-    // Button & Keyboard Handlers
-    // =========================================================================
-    private void OnOpenOmniBarClick(object sender, RoutedEventArgs e) => FocusAddressBar();
-
     private void FocusAddressBar()
     {
         if (_settingsDialogOpen) return;
-        _motion.PrepareForEditing();
+        _motion.SetEditing(true);
         AddressBar.Open(FindActiveTab(_currentViewModel)?.Url);
         ScheduleNonClientRegionUpdate();
     }
 
-    private void OnToggleSidebarClick(object sender, RoutedEventArgs e)
+    private async void OnBackClick(object sender, RoutedEventArgs e)
     {
-        if (_isNarrowMode)
+        if (_backHoldConsumed)
         {
-            _motion.SetDrawerOpen(!_motion.IsDrawerOpen);
+            _backHoldConsumed = false;
             return;
         }
 
-        _isSidebarCollapsed = !_isSidebarCollapsed;
-        ApplyResponsiveLayout(ActualWidth, ActualHeight);
-    }
-
-    private async void OnBackClick(object sender, RoutedEventArgs e)
-    {
-        if (PlatformServices is not null)
+        if (PlatformServices is not null && FindActiveTab(_currentViewModel)?.CanGoBack == true)
         {
             await PlatformServices.WebViewHost.GoBackAsync();
         }
     }
 
+    private async void OnBackButtonRightTapped(object sender, RightTappedRoutedEventArgs e)
+    {
+        e.Handled = true;
+        var show = !_backHoldConsumed || e.PointerDeviceType == PointerDeviceType.Mouse;
+        _backHoldConsumed = false;
+        if (show) await ShowBackHistoryMenu();
+    }
+
+    private async void OnBackButtonHolding(object sender, HoldingRoutedEventArgs e)
+    {
+        if (e.HoldingState != HoldingState.Started) return;
+        e.Handled = true;
+        _backHoldConsumed = true;
+        await ShowBackHistoryMenu();
+    }
+
     private async void OnForwardClick(object sender, RoutedEventArgs e)
     {
-        if (PlatformServices is not null)
+        if (PlatformServices is not null && FindActiveTab(_currentViewModel)?.CanGoForward == true)
         {
             await PlatformServices.WebViewHost.GoForwardAsync();
         }
@@ -1130,107 +1473,44 @@ public sealed partial class MainPage : Page
         }
     }
 
-    private async void OnNewTabClick(object sender, RoutedEventArgs e)
+    private void OnExposedPageScrimPressed(object sender, PointerRoutedEventArgs e)
     {
-        await OpenNewTabAsync("https://example.com");
+        if (_motion.IsLiftedPanelOpen)
+        {
+            _motion.SetPanelOpen(false);
+            e.Handled = true;
+        }
     }
 
-    private void OnCapsuleTabCountClick(object sender, RoutedEventArgs e)
+    private void OnPanelGrabHandleTapped(object sender, TappedRoutedEventArgs e)
     {
-        _motion.SetDrawerOpen(!_motion.IsDrawerOpen);
+        if (_motion.IsLiftedPanelOpen)
+        {
+            _motion.SetPanelOpen(false);
+            e.Handled = true;
+        }
     }
 
-    private void OnDrawerScrimPointerPressed(object sender, PointerRoutedEventArgs e)
+    private void OnEdgeGripTapped(object sender, TappedRoutedEventArgs e)
     {
-        _motion.SetDrawerOpen(false);
+        _motion.ToggleOrDockSidebar();
         e.Handled = true;
     }
 
-    private void OnAdblockShieldClick(object sender, RoutedEventArgs e)
+    private void OnEdgeGripPointerEntered(object sender, PointerRoutedEventArgs e)
     {
-        if (sender is not FrameworkElement anchor)
-        {
-            return;
-        }
-
-        var vm = _currentViewModel;
-        var activeTab = FindActiveTab(vm);
-        var host = activeTab is not null &&
-                   Uri.TryCreate(activeTab.Url, UriKind.Absolute, out var uri) &&
-                   !uri.IsFile
-            ? uri.Host
-            : string.Empty;
-
-        var panel = new StackPanel { Width = 260, Spacing = 10 };
-        panel.Children.Add(new TextBlock
-        {
-            Text = "Wedged Shield",
-            FontSize = 14,
-            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
-        });
-        panel.Children.Add(new TextBlock
-        {
-            Text = $"{vm.Adblock.TotalBlockedCount} requests blocked · {vm.Adblock.RuleCount} rules",
-            FontSize = 12,
-            Opacity = 0.78,
-        });
-
-        var globalToggle = new ToggleSwitch
-        {
-            Header = "Block Ads & Trackers",
-            IsOn = vm.Adblock.Enabled,
-        };
-        globalToggle.Toggled += (_, _) => CoreService.SetAdblockEnabled(globalToggle.IsOn);
-        panel.Children.Add(globalToggle);
-
-        if (!string.IsNullOrEmpty(host))
-        {
-            var siteToggle = new ToggleSwitch
-            {
-                Header = $"Shield {host}",
-                IsOn = !vm.Adblock.CurrentSiteAllowlisted,
-            };
-            siteToggle.Toggled += (_, _) => CoreService.ToggleSiteAllowlist(host);
-            panel.Children.Add(siteToggle);
-        }
-
-        var flyout = new Flyout
-        {
-            Placement = _isNarrowMode ? FlyoutPlacementMode.TopEdgeAlignedLeft : FlyoutPlacementMode.RightEdgeAlignedTop,
-            Content = panel,
-        };
-        flyout.ShowAt(anchor);
+        _gripHovered = true;
+        ProtectedCursor = _resizeCursor;
+        SidebarEdgeGripPill.Height = 52;
+        SidebarEdgeGripPill.Opacity = 0.75;
     }
 
-    private void OnExtensionsClick(object sender, RoutedEventArgs e)
+    private void OnEdgeGripPointerExited(object sender, PointerRoutedEventArgs e)
     {
-        if (sender is FrameworkElement anchor)
-        {
-            ShowExtensionsFlyoutAt(anchor);
-        }
-    }
-
-    private void OnExtensionsFromMenuClick(object sender, RoutedEventArgs e)
-    {
-        ShowExtensionsFlyoutAt(AddressBar.Surface);
-    }
-
-    private void ShowExtensionsFlyoutAt(FrameworkElement anchor)
-    {
-        var content = new ExtensionsFlyout();
-        content.Configure(CoreService, PlatformServices, _hostWindow);
-
-        var flyout = new Flyout
-        {
-            Placement = _isNarrowMode ? FlyoutPlacementMode.Top : FlyoutPlacementMode.TopEdgeAlignedLeft,
-            Content = content,
-        };
-        flyout.ShowAt(anchor);
-    }
-
-    private async void OnToggleDevToolsClick(object sender, RoutedEventArgs e)
-    {
-        await ToggleDevToolsAsync();
+        _gripHovered = false;
+        ProtectedCursor = null;
+        SidebarEdgeGripPill.Height = 40;
+        SidebarEdgeGripPill.Opacity = _motion.LastFrame.WebViewportBounds.X < 12 ? 0.28 : 0;
     }
 
     private void OnToggleDevToolsDockClick(object sender, RoutedEventArgs e)
@@ -1245,50 +1525,6 @@ public sealed partial class MainPage : Page
         {
             await ToggleDevToolsAsync();
         }
-    }
-
-    private async void OnOpenLocalFolderClick(object sender, RoutedEventArgs e)
-    {
-        if (PlatformServices is not null && _hostWindow is not null)
-        {
-            var project = await PlatformServices.LocalProjects.PickAndOpenFolderAsync(_hostWindow);
-            if (project is not null)
-            {
-                await OpenNewTabAsync(project.EntryUrl);
-            }
-        }
-        else
-        {
-            var demo = CoreService.RegisterLocalProject(@"C:\WedgedPreview\LocalSite", "index.html");
-            await OpenNewTabAsync(demo.EntryUrl);
-        }
-    }
-
-    private async void OnAuthorizeParentFolderClick(object sender, RoutedEventArgs e)
-    {
-        var path = _pendingLocalHtmlPath;
-        LocalResourceBanner.Visibility = Visibility.Collapsed;
-        _pendingLocalHtmlPath = null;
-
-        if (string.IsNullOrEmpty(path))
-        {
-            return;
-        }
-
-        if (PlatformServices is not null)
-        {
-            var project = await PlatformServices.LocalProjects.AuthorizeParentFolderAndOpenAsync(path);
-            if (project is not null)
-            {
-                await OpenNewTabAsync(project.EntryUrl);
-            }
-        }
-    }
-
-    private void OnDismissLocalBannerClick(object sender, RoutedEventArgs e)
-    {
-        LocalResourceBanner.Visibility = Visibility.Collapsed;
-        _pendingLocalHtmlPath = null;
     }
 
     private async void OnInstallPwaClick(object sender, RoutedEventArgs e)
@@ -1313,7 +1549,7 @@ public sealed partial class MainPage : Page
             activeTab?.Title ?? "Wedged Web App",
             activeTab?.Url ?? "https://example.com",
             activeTab?.Url ?? "https://example.com",
-            "#4CC2FF",
+            "#3B82F6",
             null,
             null);
         CoreService.PreparePwaInstall(candidate, "pwa-icons");
@@ -1324,17 +1560,9 @@ public sealed partial class MainPage : Page
         PwaHintBanner.Visibility = Visibility.Collapsed;
     }
 
-    private async void OnOpenSettingsClick(object sender, RoutedEventArgs e)
-    {
-        await OpenSettingsDialogAsync();
-    }
-
     private async Task OpenSettingsDialogAsync()
     {
-        if (_settingsDialogOpen || XamlRoot is null)
-        {
-            return;
-        }
+        if (_settingsDialogOpen || XamlRoot is null) return;
 
         AddressBar.Close();
         _settingsDialogOpen = true;
@@ -1345,13 +1573,23 @@ public sealed partial class MainPage : Page
             {
                 XamlRoot = XamlRoot,
             };
+            dialog.AddressPreferencesChanged += RefreshAddressBarPreferences;
             await dialog.ShowAsync();
         }
         finally
         {
             _settingsDialogOpen = false;
+            RefreshAddressBarPreferences();
             ScheduleNonClientRegionUpdate();
         }
+    }
+
+    private void RefreshAddressBarPreferences()
+    {
+        var settings = CoreService.GetSettings();
+        (_addressStyle, _addressPosition) = AddressBarSettings.ReadFrom(settings);
+        _motion.SetSidebarCollapsible(settings.FirstOrDefault(s => s.Key == "ux.sidebarCollapsible")?.BoolValue ?? true);
+        _motion.SetPreferences(_addressStyle, _addressPosition);
     }
 
     private async void OnPageKeyDown(object sender, KeyRoutedEventArgs e)
@@ -1365,43 +1603,86 @@ public sealed partial class MainPage : Page
         }
     }
 
-    private void OnFocusOmniBarAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    private async void OnBrowserAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
-        FocusAddressBar();
         args.Handled = true;
+        await HandleBrowserShortcutAsync(sender.Key);
     }
 
-    private async void OnNewTabAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    private async void OnWebViewAccelerator(VirtualKey key, bool ctrl, bool shift, bool alt)
     {
-        args.Handled = true;
-        await OpenNewTabAsync("https://example.com");
-    }
-
-    private async void OnCloseTabAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
-    {
-        args.Handled = true;
-        var active = FindActiveTab(_currentViewModel);
-        if (active is not null)
+        if (_settingsDialogOpen) return;
+        switch (key)
         {
-            if (PlatformServices is not null)
-            {
-                await PlatformServices.WebViewHost.CloseTabAsync(active.Id);
-            }
-            var vm = CoreService.CloseTab(active.Id);
-            await SyncActiveTabToWebViewAsync(vm);
+            case VirtualKey.N when ctrl && !alt:
+                App.LaunchBrowserWindow(isPrivate: shift);
+                break;
+            case (VirtualKey)188 when ctrl && !shift && !alt:
+                await OpenSettingsDialogAsync();
+                break;
+            case VirtualKey.Left when alt && !ctrl && !shift:
+                OnBackClick(this, new RoutedEventArgs());
+                break;
+            case VirtualKey.Right when alt && !ctrl && !shift:
+                OnForwardClick(this, new RoutedEventArgs());
+                break;
+            case VirtualKey.R when ctrl && !shift && !alt:
+            case VirtualKey.F5 when !ctrl && !shift && !alt:
+                if (PlatformServices?.WebViewHost is { } host) await host.ReloadAsync();
+                break;
+            default:
+                await HandleBrowserShortcutAsync(key);
+                break;
         }
     }
 
-    private void OnToggleSidebarAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    private async Task HandleBrowserShortcutAsync(VirtualKey key)
     {
-        OnToggleSidebarClick(this, new RoutedEventArgs());
+        if (_settingsDialogOpen) return;
+        switch (key)
+        {
+            case VirtualKey.L:
+                FocusAddressBar();
+                break;
+            case VirtualKey.T:
+                await OpenBlankTabAsync();
+                break;
+            case VirtualKey.P:
+                if (_currentViewModel.ActiveTabId is { } pinId) CoreService.TogglePinTab(pinId);
+                break;
+            case VirtualKey.W:
+                if (_currentViewModel.ActiveTabId is { } closeId) await CloseTabByIdAsync(closeId);
+                break;
+            case VirtualKey.S:
+                _motion.TogglePanel();
+                break;
+            case VirtualKey.F:
+                AddressBar.Close();
+                FindBar.Open();
+                break;
+            case VirtualKey.H:
+                ShowHistoryFlyoutAt(MoreButton);
+                break;
+            case VirtualKey.J:
+                if (PlatformServices is not null) PlatformServices.WebViewHost.OpenDownloadsUi();
+                else OpenUserDownloadsFolderFallback();
+                break;
+            case VirtualKey.F12:
+                await ToggleDevToolsAsync();
+                break;
+        }
+    }
+
+    private void OnNewWindowAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    {
+        App.LaunchBrowserWindow(isPrivate: false);
         args.Handled = true;
     }
 
-    private async void OnToggleDevToolsAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
+    private void OnPrivateWindowAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
+        App.LaunchBrowserWindow(isPrivate: true);
         args.Handled = true;
-        await ToggleDevToolsAsync();
     }
 
     private void OnReloadAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
@@ -1424,14 +1705,19 @@ public sealed partial class MainPage : Page
 
     private void OnEscapeAccelerator(KeyboardAccelerator sender, KeyboardAcceleratorInvokedEventArgs args)
     {
-        if (AddressBar.IsOpen)
+        if (FindBar.IsOpen)
+        {
+            FindBar.Close();
+            args.Handled = true;
+        }
+        else if (AddressBar.IsOpen)
         {
             AddressBar.Close();
             args.Handled = true;
         }
-        else if (_motion.IsDrawerOpen)
+        else if (_motion.IsLiftedPanelOpen)
         {
-            _motion.SetDrawerOpen(false);
+            _motion.SetPanelOpen(false);
             args.Handled = true;
         }
     }

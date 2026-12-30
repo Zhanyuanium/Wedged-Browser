@@ -3,125 +3,229 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
+    <!--
+        07 — Windows 11 Fluent Design 2 Visual Standard:
+        - Mica for the panel (transparent over Window.SystemBackdrop in wide mode; crisp tonal/Acrylic sheet in narrow mode).
+        - Acrylic for floating chrome (address bar when floating/editing, floating toolbar buttons, menus, caption island).
+        - Standard Fluent list selection with left accent indicator bar (no custom colored glow/stroke cards).
+        - Address bar is a rounded rectangle (CornerRadius = 8; 4 when merged into a tab row) in EVERY state — NEVER a capsule.
+    -->
     <ResourceDictionary.ThemeDictionaries>
         <ResourceDictionary x:Key="Dark">
+            <!-- Floating Chrome In-App Acrylic (Floating Address Bar, Floating Toolbar Buttons, Caption Island, Flyouts) -->
+            <AcrylicBrush
+                x:Key="WedgedFloatingAcrylicBrush"
+                TintColor="#24272E"
+                TintOpacity="0.76"
+                TintLuminosityOpacity="0.84"
+                FallbackColor="#F024272E" />
+            <!-- Narrow Mode Sliding Panel Sheet Acrylic (Sits above WebView2 while echoing Mica) -->
+            <AcrylicBrush
+                x:Key="WedgedPanelSheetAcrylicBrush"
+                TintColor="#1E2026"
+                TintOpacity="0.86"
+                TintLuminosityOpacity="0.90"
+                FallbackColor="#F61E2026" />
             <AcrylicBrush
                 x:Key="WedgedCapsuleAcrylicBrush"
-                TintColor="#1E2026"
-                TintOpacity="0.68"
-                TintLuminosityOpacity="0.72"
-                FallbackColor="#EE1E2026" />
-            <AcrylicBrush
-                x:Key="WedgedDrawerAcrylicBrush"
-                TintColor="#191B20"
-                TintOpacity="0.78"
-                TintLuminosityOpacity="0.82"
-                FallbackColor="#F4191B20" />
-            <AcrylicBrush
-                x:Key="WedgedOverlayAcrylicBrush"
-                TintColor="#1E2028"
-                TintOpacity="0.82"
-                TintLuminosityOpacity="0.86"
-                FallbackColor="#F61E2028" />
+                TintColor="#24272E"
+                TintOpacity="0.76"
+                TintLuminosityOpacity="0.84"
+                FallbackColor="#F024272E" />
 
-            <!-- Unified Tri-State Address Pill Tokens -->
-            <SolidColorBrush x:Key="WedgedAddressPillFillBrush" Color="#16FFFFFF" />
-            <SolidColorBrush x:Key="WedgedAddressPillStrokeBrush" Color="#2CFFFFFF" />
-            <SolidColorBrush x:Key="WedgedParallaxBackdropBrush" Color="#FF0E1015" />
+            <!-- Fluent Surface & Control Fills -->
+            <SolidColorBrush x:Key="WedgedPanelDockedRestFillBrush" Color="#0FFFFFFF" />
+            <SolidColorBrush x:Key="WedgedPanelDockedStrokeBrush" Color="#18FFFFFF" />
+            <SolidColorBrush x:Key="WedgedFloatingStrokeBrush" Color="#26FFFFFF" />
+            <SolidColorBrush x:Key="WedgedControlHoverOverlayBrush" Color="#14FFFFFF" />
+            <SolidColorBrush x:Key="WedgedControlPressedOverlayBrush" Color="#20FFFFFF" />
 
-            <SolidColorBrush x:Key="WedgedSidebarSurfaceBrush" Color="#0EFFFFFF" />
-            <SolidColorBrush x:Key="WedgedCardFillBrush" Color="#10FFFFFF" />
-            <SolidColorBrush x:Key="WedgedCardHoverBrush" Color="#1AFFFFFF" />
-            <SolidColorBrush x:Key="WedgedCardPressedBrush" Color="#24FFFFFF" />
-            <SolidColorBrush x:Key="WedgedActiveTabFillBrush" Color="#22FFFFFF" />
-            <SolidColorBrush x:Key="WedgedHairlineBrush" Color="#1FFFFFFF" />
-            <SolidColorBrush x:Key="WedgedViewportFrameStrokeBrush" Color="#22FFFFFF" />
-            <SolidColorBrush x:Key="WedgedCapsuleStrokeBrush" Color="#32FFFFFF" />
-            <SolidColorBrush x:Key="WedgedScrimBrush" Color="#88000000" />
-            <SolidColorBrush x:Key="WedgedPreviewCanvasBrush" Color="#FF13151A" />
-            <SolidColorBrush x:Key="WedgedPreviewCardBrush" Color="#FF1B1E26" />
-            <SolidColorBrush x:Key="WedgedPrimaryTextBrush" Color="#FFF5F7FA" />
-            <SolidColorBrush x:Key="WedgedSecondaryTextBrush" Color="#FFA6AEBC" />
-            <SolidColorBrush x:Key="WedgedTertiaryTextBrush" Color="#FF788190" />
-            <SolidColorBrush x:Key="WedgedShieldActiveBrush" Color="#FF34D399" />
-            <SolidColorBrush x:Key="WedgedShieldMutedBrush" Color="#FF8E96A4" />
-            <SolidColorBrush x:Key="WedgedSuspendedDotBrush" Color="#FFFBBF24" />
-            <SolidColorBrush x:Key="WedgedDisposedDotBrush" Color="#FF64748B" />
-            <SolidColorBrush x:Key="WedgedBannerFillBrush" Color="#EE1F2430" />
-            <SolidColorBrush x:Key="WedgedDevToolsSurfaceBrush" Color="#FF14171E" />
-            <SolidColorBrush x:Key="WedgedCaptionCloseHoverBrush" Color="#E6C42B1C" />
+            <!-- Standard Fluent List Selection & Subtle Fills -->
+            <SolidColorBrush x:Key="WedgedRowSelectedBrush" Color="#16FFFFFF" />
+            <SolidColorBrush x:Key="WedgedMergedActiveRowFillBrush" Color="#1AFFFFFF" />
+            <SolidColorBrush x:Key="WedgedMergedActiveRowStrokeBrush" Color="#24FFFFFF" />
+            <SolidColorBrush x:Key="WedgedPinnedTileFillBrush" Color="#10FFFFFF" />
+            <SolidColorBrush x:Key="WedgedPinnedTileSelectedBrush" Color="#24FFFFFF" />
+            <SolidColorBrush x:Key="WedgedVerticalColumnTintBrush" Color="#08FFFFFF" />
+
+            <SolidColorBrush x:Key="WedgedParallaxBackdropBrush" Color="#FF14161B" />
+            <SolidColorBrush x:Key="WedgedCardFillBrush" Color="#0FFFFFFF" />
+            <SolidColorBrush x:Key="WedgedActiveTabFillBrush" Color="#16FFFFFF" />
+            <SolidColorBrush x:Key="WedgedHairlineBrush" Color="#18FFFFFF" />
+            <SolidColorBrush x:Key="WedgedViewportFrameStrokeBrush" Color="#1AFFFFFF" />
+            <SolidColorBrush x:Key="WedgedCapsuleStrokeBrush" Color="#24FFFFFF" />
+            <SolidColorBrush x:Key="WedgedScrimBrush" Color="#66000000" />
+            <SolidColorBrush x:Key="WedgedPageDimBrush" Color="#38000000" />
+            <SolidColorBrush x:Key="WedgedPreviewCanvasBrush" Color="#FF191B20" />
+            <SolidColorBrush x:Key="WedgedPreviewCardBrush" Color="#FF22252C" />
+
+            <!-- Fluent Typography & Semantic Status -->
+            <SolidColorBrush x:Key="WedgedPrimaryTextBrush" Color="#FFF5F6F8" />
+            <SolidColorBrush x:Key="WedgedSecondaryTextBrush" Color="#FFB4BAC5" />
+            <SolidColorBrush x:Key="WedgedTertiaryTextBrush" Color="#FF848B98" />
+            <SolidColorBrush x:Key="WedgedInsecureTextBrush" Color="#FFFF99A4" />
+            <SolidColorBrush x:Key="WedgedInsecureIconBrush" Color="#FFFF99A4" />
+            <SolidColorBrush x:Key="WedgedShieldActiveBrush" Color="#FF6CCB5F" />
+            <SolidColorBrush x:Key="WedgedSuspendedDotBrush" Color="#FFFCE100" />
+            <SolidColorBrush x:Key="WedgedDevToolsSurfaceBrush" Color="#FF191B20" />
+            <SolidColorBrush x:Key="WedgedCaptionCloseHoverBrush" Color="#FFC42B1C" />
         </ResourceDictionary>
 
         <ResourceDictionary x:Key="Light">
+            <!-- Floating Chrome In-App Acrylic -->
+            <AcrylicBrush
+                x:Key="WedgedFloatingAcrylicBrush"
+                TintColor="#F9FAFC"
+                TintOpacity="0.78"
+                TintLuminosityOpacity="0.88"
+                FallbackColor="#F4F9FAFC" />
+            <!-- Narrow Mode Sliding Panel Sheet Acrylic -->
+            <AcrylicBrush
+                x:Key="WedgedPanelSheetAcrylicBrush"
+                TintColor="#F3F5F8"
+                TintOpacity="0.88"
+                TintLuminosityOpacity="0.92"
+                FallbackColor="#F8F3F5F8" />
             <AcrylicBrush
                 x:Key="WedgedCapsuleAcrylicBrush"
-                TintColor="#F7F8FA"
-                TintOpacity="0.72"
-                TintLuminosityOpacity="0.80"
-                FallbackColor="#F2F7F8FA" />
-            <AcrylicBrush
-                x:Key="WedgedDrawerAcrylicBrush"
-                TintColor="#F4F6F9"
-                TintOpacity="0.82"
+                TintColor="#F9FAFC"
+                TintOpacity="0.78"
                 TintLuminosityOpacity="0.88"
-                FallbackColor="#F8F4F6F9" />
-            <AcrylicBrush
-                x:Key="WedgedOverlayAcrylicBrush"
-                TintColor="#FFFFFF"
-                TintOpacity="0.86"
-                TintLuminosityOpacity="0.90"
-                FallbackColor="#FAFFFFFF" />
+                FallbackColor="#F4F9FAFC" />
 
-            <!-- Unified Tri-State Address Pill Tokens -->
-            <SolidColorBrush x:Key="WedgedAddressPillFillBrush" Color="#80FFFFFF" />
-            <SolidColorBrush x:Key="WedgedAddressPillStrokeBrush" Color="#24000000" />
-            <SolidColorBrush x:Key="WedgedParallaxBackdropBrush" Color="#FFE8EDF5" />
+            <!-- Fluent Surface & Control Fills -->
+            <SolidColorBrush x:Key="WedgedPanelDockedRestFillBrush" Color="#78FFFFFF" />
+            <SolidColorBrush x:Key="WedgedPanelDockedStrokeBrush" Color="#14000000" />
+            <SolidColorBrush x:Key="WedgedFloatingStrokeBrush" Color="#1E000000" />
+            <SolidColorBrush x:Key="WedgedControlHoverOverlayBrush" Color="#0E000000" />
+            <SolidColorBrush x:Key="WedgedControlPressedOverlayBrush" Color="#18000000" />
 
-            <SolidColorBrush x:Key="WedgedSidebarSurfaceBrush" Color="#50FFFFFF" />
-            <SolidColorBrush x:Key="WedgedCardFillBrush" Color="#72FFFFFF" />
-            <SolidColorBrush x:Key="WedgedCardHoverBrush" Color="#AAFFFFFF" />
-            <SolidColorBrush x:Key="WedgedCardPressedBrush" Color="#CCFFFFFF" />
-            <SolidColorBrush x:Key="WedgedActiveTabFillBrush" Color="#D8FFFFFF" />
-            <SolidColorBrush x:Key="WedgedHairlineBrush" Color="#18000000" />
-            <SolidColorBrush x:Key="WedgedViewportFrameStrokeBrush" Color="#1E000000" />
-            <SolidColorBrush x:Key="WedgedCapsuleStrokeBrush" Color="#28000000" />
-            <SolidColorBrush x:Key="WedgedScrimBrush" Color="#52000000" />
-            <SolidColorBrush x:Key="WedgedPreviewCanvasBrush" Color="#FFF7F9FC" />
+            <!-- Standard Fluent List Selection & Subtle Fills -->
+            <SolidColorBrush x:Key="WedgedRowSelectedBrush" Color="#11000000" />
+            <SolidColorBrush x:Key="WedgedMergedActiveRowFillBrush" Color="#B8FFFFFF" />
+            <SolidColorBrush x:Key="WedgedMergedActiveRowStrokeBrush" Color="#1C000000" />
+            <SolidColorBrush x:Key="WedgedPinnedTileFillBrush" Color="#0C000000" />
+            <SolidColorBrush x:Key="WedgedPinnedTileSelectedBrush" Color="#1D000000" />
+            <SolidColorBrush x:Key="WedgedVerticalColumnTintBrush" Color="#06000000" />
+
+            <SolidColorBrush x:Key="WedgedParallaxBackdropBrush" Color="#FFECEFF4" />
+            <SolidColorBrush x:Key="WedgedCardFillBrush" Color="#78FFFFFF" />
+            <SolidColorBrush x:Key="WedgedActiveTabFillBrush" Color="#11000000" />
+            <SolidColorBrush x:Key="WedgedHairlineBrush" Color="#14000000" />
+            <SolidColorBrush x:Key="WedgedViewportFrameStrokeBrush" Color="#16000000" />
+            <SolidColorBrush x:Key="WedgedCapsuleStrokeBrush" Color="#1E000000" />
+            <SolidColorBrush x:Key="WedgedScrimBrush" Color="#44000000" />
+            <SolidColorBrush x:Key="WedgedPageDimBrush" Color="#26000000" />
+            <SolidColorBrush x:Key="WedgedPreviewCanvasBrush" Color="#FFF8F9FB" />
             <SolidColorBrush x:Key="WedgedPreviewCardBrush" Color="#FFFFFFFF" />
-            <SolidColorBrush x:Key="WedgedPrimaryTextBrush" Color="#FF12151C" />
-            <SolidColorBrush x:Key="WedgedSecondaryTextBrush" Color="#FF4D5666" />
-            <SolidColorBrush x:Key="WedgedTertiaryTextBrush" Color="#FF7A8394" />
-            <SolidColorBrush x:Key="WedgedShieldActiveBrush" Color="#FF059669" />
-            <SolidColorBrush x:Key="WedgedShieldMutedBrush" Color="#FF64748B" />
-            <SolidColorBrush x:Key="WedgedSuspendedDotBrush" Color="#FFD97706" />
-            <SolidColorBrush x:Key="WedgedDisposedDotBrush" Color="#FF94A3B8" />
-            <SolidColorBrush x:Key="WedgedBannerFillBrush" Color="#F2FFFFFF" />
-            <SolidColorBrush x:Key="WedgedDevToolsSurfaceBrush" Color="#FFF1F4F9" />
-            <SolidColorBrush x:Key="WedgedCaptionCloseHoverBrush" Color="#E6C42B1C" />
+
+            <!-- Fluent Typography & Semantic Status -->
+            <SolidColorBrush x:Key="WedgedPrimaryTextBrush" Color="#FF1A1C1E" />
+            <SolidColorBrush x:Key="WedgedSecondaryTextBrush" Color="#FF5C616B" />
+            <SolidColorBrush x:Key="WedgedTertiaryTextBrush" Color="#FF858B97" />
+            <SolidColorBrush x:Key="WedgedInsecureTextBrush" Color="#FFC42B1C" />
+            <SolidColorBrush x:Key="WedgedInsecureIconBrush" Color="#FFC42B1C" />
+            <SolidColorBrush x:Key="WedgedShieldActiveBrush" Color="#FF0F7B0F" />
+            <SolidColorBrush x:Key="WedgedSuspendedDotBrush" Color="#FF9D5D00" />
+            <SolidColorBrush x:Key="WedgedDevToolsSurfaceBrush" Color="#FFF3F5F8" />
+            <SolidColorBrush x:Key="WedgedCaptionCloseHoverBrush" Color="#FFC42B1C" />
         </ResourceDictionary>
     </ResourceDictionary.ThemeDictionaries>
 
-    <!-- Corner Geometry Tokens (Unified Across Tri-State Address Bars & Chrome) -->
-    <CornerRadius x:Key="WedgedCornerSmall">8</CornerRadius>
-    <CornerRadius x:Key="WedgedCornerMedium">12</CornerRadius>
-    <CornerRadius x:Key="WedgedCornerViewport">10</CornerRadius>
-    <CornerRadius x:Key="WedgedCornerCapsule">26</CornerRadius>
-    <CornerRadius x:Key="WedgedAddressPillCornerWide">10</CornerRadius>
-    <CornerRadius x:Key="WedgedAddressPillCornerOmni">14</CornerRadius>
-    <CornerRadius x:Key="WedgedAddressPillCornerCapsule">26</CornerRadius>
-    <x:Double x:Key="WedgedAddressPillFontSize">13</x:Double>
-    <x:Double x:Key="WedgedAddressPillSecurityGlyphSize">11</x:Double>
+    <!-- Fluent Toolbar Action Button (42x42 Rounded Rectangle, CornerRadius = 8) -->
+    <Style x:Key="WedgedToolbarButtonStyle" TargetType="Button">
+        <Setter Property="Background" Value="{ThemeResource WedgedFloatingAcrylicBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource WedgedFloatingStrokeBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="Foreground" Value="{ThemeResource WedgedPrimaryTextBrush}" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="Width" Value="42" />
+        <Setter Property="Height" Value="42" />
+        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="UseSystemFocusVisuals" Value="True" />
+        <Setter Property="Template">
+            <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                    <Grid>
+                        <VisualStateManager.VisualStateGroups>
+                            <VisualStateGroup x:Name="CommonStates">
+                                <VisualState x:Name="Normal" />
+                                <VisualState x:Name="PointerOver">
+                                    <VisualState.Setters>
+                                        <Setter Target="StateOverlay.Background" Value="{ThemeResource WedgedControlHoverOverlayBrush}" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="Pressed">
+                                    <VisualState.Setters>
+                                        <Setter Target="StateOverlay.Background" Value="{ThemeResource WedgedControlPressedOverlayBrush}" />
+                                        <Setter Target="ContentPresenter.Opacity" Value="0.8" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                                <VisualState x:Name="Disabled">
+                                    <VisualState.Setters>
+                                        <Setter Target="ContentPresenter.Opacity" Value="0.38" />
+                                    </VisualState.Setters>
+                                </VisualState>
+                            </VisualStateGroup>
+                        </VisualStateManager.VisualStateGroups>
+                        <Border x:Name="BaseSurface"
+                                Background="{TemplateBinding Background}"
+                                BorderBrush="{TemplateBinding BorderBrush}"
+                                BorderThickness="{TemplateBinding BorderThickness}"
+                                CornerRadius="{TemplateBinding CornerRadius}" />
+                        <Border x:Name="StateOverlay" IsHitTestVisible="False"
+                                CornerRadius="{TemplateBinding CornerRadius}" />
+                        <ContentPresenter x:Name="ContentPresenter"
+                                          Content="{TemplateBinding Content}"
+                                          ContentTemplate="{TemplateBinding ContentTemplate}"
+                                          ContentTransitions="{TemplateBinding ContentTransitions}"
+                                          Foreground="{TemplateBinding Foreground}"
+                                          Padding="{TemplateBinding Padding}"
+                                          HorizontalContentAlignment="{TemplateBinding HorizontalContentAlignment}"
+                                          VerticalContentAlignment="{TemplateBinding VerticalContentAlignment}"
+                                          AutomationProperties.AccessibilityView="Raw" />
+                    </Grid>
+                </ControlTemplate>
+            </Setter.Value>
+        </Setter>
+    </Style>
 
-    <!-- Subtle Fluent 2 Ghost Icon Button -->
+    <Style x:Key="WedgedCleanFlyoutPresenterStyle" TargetType="FlyoutPresenter">
+        <Setter Property="Background" Value="{ThemeResource WedgedFloatingAcrylicBrush}" />
+        <Setter Property="BorderBrush" Value="{ThemeResource WedgedFloatingStrokeBrush}" />
+        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="CornerRadius" Value="12" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="MinWidth" Value="240" />
+        <Setter Property="MaxWidth" Value="440" />
+    </Style>
+
+    <!-- Inline Subtle Icon Button (Inside Address Bar / Tab Rows, CornerRadius = 4) -->
+    <Style x:Key="WedgedInlineIconButtonStyle" TargetType="Button">
+        <Setter Property="Background" Value="Transparent" />
+        <Setter Property="BorderBrush" Value="Transparent" />
+        <Setter Property="BorderThickness" Value="0" />
+        <Setter Property="Foreground" Value="{ThemeResource WedgedSecondaryTextBrush}" />
+        <Setter Property="Padding" Value="0" />
+        <Setter Property="Width" Value="32" />
+        <Setter Property="Height" Value="32" />
+        <Setter Property="CornerRadius" Value="4" />
+        <Setter Property="HorizontalContentAlignment" Value="Center" />
+        <Setter Property="VerticalContentAlignment" Value="Center" />
+        <Setter Property="UseSystemFocusVisuals" Value="True" />
+    </Style>
+
     <Style x:Key="WedgedIconButtonStyle" TargetType="Button">
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="BorderBrush" Value="Transparent" />
-        <Setter Property="BorderThickness" Value="1" />
+        <Setter Property="BorderThickness" Value="0" />
         <Setter Property="Foreground" Value="{ThemeResource WedgedSecondaryTextBrush}" />
         <Setter Property="Padding" Value="0" />
-        <Setter Property="Width" Value="30" />
-        <Setter Property="Height" Value="30" />
-        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="Width" Value="32" />
+        <Setter Property="Height" Value="32" />
+        <Setter Property="CornerRadius" Value="4" />
         <Setter Property="HorizontalContentAlignment" Value="Center" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="UseSystemFocusVisuals" Value="True" />
@@ -133,23 +237,23 @@
         <Setter Property="BorderThickness" Value="0" />
         <Setter Property="Foreground" Value="{ThemeResource WedgedSecondaryTextBrush}" />
         <Setter Property="Padding" Value="0" />
-        <Setter Property="Width" Value="26" />
-        <Setter Property="Height" Value="26" />
-        <Setter Property="CornerRadius" Value="6" />
+        <Setter Property="Width" Value="28" />
+        <Setter Property="Height" Value="28" />
+        <Setter Property="CornerRadius" Value="4" />
         <Setter Property="HorizontalContentAlignment" Value="Center" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
     </Style>
 
-    <!-- Auto-Revealing Frameless Window Caption Pill Buttons -->
+    <!-- Auto-Revealing Frameless Window Caption Island Buttons (Fluent Rounded Rectangle) -->
     <Style x:Key="WedgedCaptionButtonStyle" TargetType="Button">
         <Setter Property="Background" Value="Transparent" />
         <Setter Property="BorderBrush" Value="Transparent" />
         <Setter Property="BorderThickness" Value="0" />
         <Setter Property="Foreground" Value="{ThemeResource WedgedPrimaryTextBrush}" />
         <Setter Property="Padding" Value="0" />
-        <Setter Property="Width" Value="32" />
+        <Setter Property="Width" Value="36" />
         <Setter Property="Height" Value="28" />
-        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="CornerRadius" Value="6" />
         <Setter Property="HorizontalContentAlignment" Value="Center" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
     </Style>
@@ -160,9 +264,9 @@
         <Setter Property="BorderThickness" Value="0" />
         <Setter Property="Foreground" Value="{ThemeResource WedgedPrimaryTextBrush}" />
         <Setter Property="Padding" Value="0" />
-        <Setter Property="Width" Value="32" />
+        <Setter Property="Width" Value="36" />
         <Setter Property="Height" Value="28" />
-        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="CornerRadius" Value="6" />
         <Setter Property="HorizontalContentAlignment" Value="Center" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="Template">
@@ -201,37 +305,12 @@
         </Setter>
     </Style>
 
-    <Style x:Key="WedgedCapsuleIconButtonStyle" TargetType="Button">
-        <Setter Property="Background" Value="Transparent" />
-        <Setter Property="BorderBrush" Value="Transparent" />
-        <Setter Property="BorderThickness" Value="0" />
-        <Setter Property="Foreground" Value="{ThemeResource WedgedPrimaryTextBrush}" />
-        <Setter Property="Padding" Value="0" />
-        <Setter Property="Width" Value="34" />
-        <Setter Property="Height" Value="34" />
-        <Setter Property="CornerRadius" Value="17" />
-        <Setter Property="HorizontalContentAlignment" Value="Center" />
-        <Setter Property="VerticalContentAlignment" Value="Center" />
-    </Style>
-
-    <Style x:Key="WedgedPillTriggerButtonStyle" TargetType="Button">
-        <Setter Property="Background" Value="{ThemeResource WedgedAddressPillFillBrush}" />
-        <Setter Property="BorderBrush" Value="{ThemeResource WedgedAddressPillStrokeBrush}" />
-        <Setter Property="BorderThickness" Value="1" />
-        <Setter Property="Foreground" Value="{ThemeResource WedgedPrimaryTextBrush}" />
-        <Setter Property="Padding" Value="10,7" />
-        <Setter Property="CornerRadius" Value="{StaticResource WedgedAddressPillCornerWide}" />
-        <Setter Property="HorizontalAlignment" Value="Stretch" />
-        <Setter Property="HorizontalContentAlignment" Value="Stretch" />
-        <Setter Property="VerticalContentAlignment" Value="Center" />
-    </Style>
-
     <Style x:Key="WedgedSubtleListViewItemStyle" TargetType="ListViewItem">
         <Setter Property="HorizontalContentAlignment" Value="Stretch" />
         <Setter Property="VerticalContentAlignment" Value="Center" />
         <Setter Property="Padding" Value="0" />
         <Setter Property="Margin" Value="0,1" />
-        <Setter Property="MinHeight" Value="34" />
-        <Setter Property="CornerRadius" Value="8" />
+        <Setter Property="MinHeight" Value="36" />
+        <Setter Property="CornerRadius" Value="4" />
     </Style>
 </ResourceDictionary>

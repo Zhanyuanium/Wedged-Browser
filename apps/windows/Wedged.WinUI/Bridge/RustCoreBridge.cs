@@ -25,6 +25,9 @@ public sealed class RustCoreBridge : IWedgedCoreService
     private readonly Dictionary<string, LocalFileTabOverlay> _localFileTabs = new();
     private readonly Dictionary<string, NavigationHistorySnapshot> _localFileSnapshots = new();
     private readonly List<NavigationHistoryEntry> _localFileHistory = [];
+    private string? _uiPrefsPath;
+    private string _fallbackAddressBarStyle = AddressBarSettings.StyleIndependent;
+    private string _fallbackAddressBarPosition = AddressBarSettings.PositionBottom;
 
     public RustCoreBridge(string? dbPath = null, string? deviceNodeId = null)
     {
@@ -34,6 +37,19 @@ public sealed class RustCoreBridge : IWedgedCoreService
         {
             dbPath = Path.GetFullPath(dbPath);
             Directory.CreateDirectory(Path.GetDirectoryName(dbPath)!);
+            _uiPrefsPath = dbPath + ".ui-prefs";
+            try
+            {
+                if (File.Exists(_uiPrefsPath) && File.ReadAllLines(_uiPrefsPath) is [var style, var position])
+                {
+                    _fallbackAddressBarStyle = AddressBarSettings.NormalizeValue(AddressBarSettings.StyleKey, style);
+                    _fallbackAddressBarPosition = AddressBarSettings.NormalizeValue(AddressBarSettings.PositionKey, position);
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                Trace.TraceWarning("Cannot read UI preferences. {0}", ex.Message);
+            }
         }
         _engine = WedgedEngine.Open(dbPath, deviceNodeId);
     }
@@ -427,10 +443,108 @@ public sealed class RustCoreBridge : IWedgedCoreService
             .ToList();
     }
 
-    public IReadOnlyList<SettingDescriptor> GetSettings() =>
-        Read(_engine.GetSettings(), Json.IReadOnlyListSettingDescriptor);
+    public IReadOnlyList<SettingDescriptor> GetSettings()
+    {
+        var list = Read(_engine.GetSettings(), Json.IReadOnlyListSettingDescriptor);
+        var hasStyle = false;
+        var hasPos = false;
+        for (var i = 0; i < list.Count; i++)
+        {
+            if (string.Equals(list[i].Key, AddressBarSettings.StyleKey, StringComparison.Ordinal))
+            {
+                hasStyle = true;
+            }
+            else if (string.Equals(list[i].Key, AddressBarSettings.PositionKey, StringComparison.Ordinal))
+            {
+                hasPos = true;
+            }
+        }
 
-    public BrowserViewModel UpdateSetting(string key, string value) => Publish(_engine.UpdateSetting(key, value));
+        if (hasStyle && hasPos)
+        {
+            lock (_localGate) _uiPrefsPath = null;
+            return list;
+        }
+
+        string styleVal;
+        string posVal;
+        lock (_localGate)
+        {
+            styleVal = _fallbackAddressBarStyle;
+            posVal = _fallbackAddressBarPosition;
+        }
+
+        var augmented = new List<SettingDescriptor>(list.Count + 2);
+        if (!hasStyle)
+        {
+            augmented.Add(new SettingDescriptor(
+                AddressBarSettings.StyleKey,
+                "Interface",
+                "Address bar style",
+                "Keep the address bar separate or merge it into the active tab row.",
+                SettingItemKind.Choice,
+                false,
+                styleVal,
+                new[] { AddressBarSettings.StyleIndependent, AddressBarSettings.StyleIntegrated }));
+        }
+        if (!hasPos)
+        {
+            augmented.Add(new SettingDescriptor(
+                AddressBarSettings.PositionKey,
+                "Interface",
+                "Address bar position",
+                "Place the address bar at the bottom or top while keeping the horizontal toolbar at the bottom.",
+                SettingItemKind.Choice,
+                false,
+                posVal,
+                new[] { AddressBarSettings.PositionBottom, AddressBarSettings.PositionTop }));
+        }
+        augmented.AddRange(list);
+        return augmented;
+    }
+
+    public BrowserViewModel UpdateSetting(string key, string value)
+    {
+        var normalized = AddressBarSettings.NormalizeValue(key, value);
+        var isAddressPref = string.Equals(key, AddressBarSettings.StyleKey, StringComparison.Ordinal) ||
+                            string.Equals(key, AddressBarSettings.PositionKey, StringComparison.Ordinal);
+        if (isAddressPref)
+        {
+            lock (_localGate)
+            {
+                if (string.Equals(key, AddressBarSettings.StyleKey, StringComparison.Ordinal))
+                {
+                    _fallbackAddressBarStyle = normalized;
+                }
+                else
+                {
+                    _fallbackAddressBarPosition = normalized;
+                }
+                if (_uiPrefsPath is not null)
+                {
+                    try
+                    {
+                        File.WriteAllLines(_uiPrefsPath, new[] { _fallbackAddressBarStyle, _fallbackAddressBarPosition });
+                    }
+                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                    {
+                        Trace.TraceWarning("Cannot save UI preferences. {0}", ex.Message);
+                    }
+                }
+            }
+        }
+
+        try
+        {
+            return Publish(_engine.UpdateSetting(key, normalized));
+        }
+        catch (WedgedFfiException.Core) when (isAddressPref)
+        {
+            var projected = GetViewModel();
+            StateChanged?.Invoke(projected);
+            return projected;
+        }
+    }
 
     public IReadOnlyList<ContextMenuItem> GetTabContextMenu(string tabId) =>
         Read(_engine.GetTabContextMenu(tabId), Json.IReadOnlyListContextMenuItem);

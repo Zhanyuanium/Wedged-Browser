@@ -28,8 +28,53 @@ internal sealed partial class WebView2HostService
 
     private (Mouse Kind, ulong Time, Point Point) _click;
 
+    internal event Action<VirtualKey>? BrowserShortcutRequested;
+    internal delegate void AcceleratorHandler(VirtualKey key, bool ctrl, bool shift, bool alt);
+    internal event AcceleratorHandler? AcceleratorRequested;
+
+    private void RequestShortcut(VirtualKey key, bool ctrl, bool shift, bool alt)
+    {
+        AcceleratorRequested?.Invoke(key, ctrl, shift, alt);
+        BrowserShortcutRequested?.Invoke(key);
+    }
+
+    private static bool KeyDown(VirtualKey key) =>
+        (InputKeyboardSource.GetKeyStateForCurrentThread(key) & global::Windows.UI.Core.CoreVirtualKeyStates.Down) != 0;
+
+    private static bool IsBrowserShortcut(VirtualKey key, bool ctrl, bool shift, bool alt) => key switch
+    {
+        VirtualKey.Left or VirtualKey.Right => alt && !ctrl && !shift,
+        VirtualKey.F5 or VirtualKey.F12 => !ctrl && !shift && !alt,
+        VirtualKey.N => ctrl && !alt,
+        VirtualKey.P => ctrl && shift && !alt,
+        VirtualKey.L or VirtualKey.T or VirtualKey.W or VirtualKey.S or VirtualKey.F or
+            VirtualKey.H or VirtualKey.J or VirtualKey.R or (VirtualKey)188 => ctrl && !shift && !alt,
+        _ => false,
+    };
+
     private void WireFocus(CoreWebView2CompositionController controller)
     {
+        controller.AcceleratorKeyPressed += (_, args) =>
+        {
+            if (args.KeyEventKind is not (CoreWebView2KeyEventKind.KeyDown or CoreWebView2KeyEventKind.SystemKeyDown) ||
+                _active?.Controller != controller || _active.IsComposing || !_foreground ||
+                KeyDown(VirtualKey.LeftWindows) || KeyDown(VirtualKey.RightWindows)) return;
+
+            var key = (VirtualKey)args.VirtualKey;
+            var ctrl = KeyDown(VirtualKey.Control);
+            var shift = KeyDown(VirtualKey.Shift);
+            var alt = KeyDown(VirtualKey.Menu);
+            if (!IsBrowserShortcut(key, ctrl, shift, alt)) return;
+            args.Handled = true;
+            if (args.PhysicalKeyStatus.WasKeyDown != 0) return;
+
+            // Leave the synchronous accelerator callback before invoking WebView2 again.
+            _viewport.DispatcherQueue.TryEnqueue(() =>
+            {
+                if (!_disposed && _active?.Controller == controller && _foreground)
+                    RequestShortcut(key, ctrl, shift, alt);
+            });
+        };
         controller.CursorChanged += (_, _) =>
         {
             if (_active?.Controller == controller) _viewport.SetCursor(controller);

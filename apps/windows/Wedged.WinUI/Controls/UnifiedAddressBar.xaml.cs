@@ -1,4 +1,5 @@
 using System.Numerics;
+using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -7,6 +8,7 @@ using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Wedged.WinUI.Contracts;
 using Wedged.WinUI.Motion;
+using Windows.Foundation;
 using Windows.System;
 using Windows.UI;
 using Windows.UI.ViewManagement;
@@ -15,255 +17,266 @@ namespace Wedged.WinUI.Controls;
 
 public sealed partial class UnifiedAddressBar : UserControl
 {
-    private readonly List<OmniBarDisplayItem> _items = new();
-    private Func<string, IReadOnlyList<OmniBarSuggestion>>? _queryProvider;
-    private FrameworkElement? _slot;
-    private bool _narrow;
-    private bool _compact;
-    private bool _placed;
-    private float _keyboardHeight;
-    private InputPane? _pane;
-    private AddressBarMorphAnchor _from, _current, _target;
-    private Spring _flight;
-    private AddressBarVisualState _state;
-    private readonly SolidColorBrush _hitBrush = new(Microsoft.UI.Colors.Transparent);
-    private readonly Microsoft.UI.Composition.Visual _trackVisual;
+    private const double Gap = 8;
+    private readonly List<OmniBarDisplayItem> _items = [];
+    private readonly List<TabNodeSnapshot?> _sequence = [];
+    private readonly TextBlock _measure = new() { FontSize = 14 };
     private readonly Microsoft.UI.Composition.Visual _resultsVisual;
+    private readonly Microsoft.UI.Composition.Visual _gestureVisual;
+    private Func<string, IReadOnlyList<OmniBarSuggestion>>? _queryProvider;
+    private InputPane? _pane;
+    private AddressBarLayoutFrame _frame;
+    private (MergedRowScroll Scroll, float X)? _scrollBinding;
+    private float _embeddedBlend;
+    private Color _accent;
+    private string _initial = string.Empty;
     private string? _lastQuery;
-    private float _pagingProgress;
-    private bool _paging;
+    private bool _held;
 
-    internal float PagingStride { get; private set; }
-    internal Canvas InputRegion => GestureRegion;
-    internal void HoldGestureRegion(bool hold) => GestureRegion.Background = hold ? _hitBrush : null;
+    public Canvas InputRegion => GestureRegion;
+    public FrameworkElement Surface => Slot;
+    public bool IsOpen { get; private set; }
+    public int ActiveIndex { get; private set; }
+    public int SwipeCount => _sequence.Count;
+    public double KeyboardHeightDip { get; private set; }
+    public float DesiredSuggestionsHeight => _items.Count == 0 ? 0f : Math.Min(264f, _items.Count * 48f + 12f);
 
+    public event Action? EditRequested;
+    public event Action? ReloadOrStopRequested;
+    public event Action? ActiveTabCloseRequested;
+    public event Action<FrameworkElement, Point?>? PageMenuRequested;
+    public event Action<double>? KeyboardHeightChanged;
+    public event Action? SuggestionsChanged;
     public event Action<OmniBarSuggestion>? SuggestionCommitted;
     public event Action<string>? RawInputCommitted;
     public event Action? Dismissed;
 
-    internal CapsuleFace Chrome => Face;
-    internal Border Surface => CurrentCapsule;
-    internal Border Hero => CapsuleMorphTabContent;
-    internal HardwareRoundedClipHandle? ClipHandle { get; private set; }
-    internal bool CanManipulateCapsule => _narrow && !IsOpen;
-    public bool IsOpen { get; private set; }
-
     public UnifiedAddressBar()
     {
         InitializeComponent();
-        ElementCompositionPreview.SetIsTranslationEnabled(CapsulePagingTrack, true);
-        _trackVisual = ElementCompositionPreview.GetElementVisual(CapsulePagingTrack);
+        ScrollEdges.Attach(SuggestionsList, SuggestionEdges);
+        foreach (var face in new[] { EvenFace, OddFace })
+        {
+            face.ReloadRequested += () => ReloadOrStopRequested?.Invoke();
+            face.CloseRequested += () => ActiveTabCloseRequested?.Invoke();
+        }
+        ElementCompositionPreview.SetIsTranslationEnabled(GestureRegion, true);
+        _gestureVisual = ElementCompositionPreview.GetElementVisual(GestureRegion);
         ElementCompositionPreview.SetIsTranslationEnabled(Results, true);
         _resultsVisual = ElementCompositionPreview.GetElementVisual(Results);
-        Results.SizeChanged += (_, _) => PositionResults();
-        SizeChanged += (_, _) => Retarget();
+        OmniBarInput.PlaceholderText = WedgedStrings.SearchOrEnterAddress;
+        AutomationProperties.SetName(OmniBarInput, WedgedStrings.SearchOrEnterAddress);
+        AutomationProperties.SetName(ClearOrCancel, WedgedStrings.ClearOrCancel);
+        ToolTipService.SetToolTip(ClearOrCancel, WedgedStrings.ClearOrCancel);
+        OmniBarInput.Loaded += (_, _) =>
+        {
+            // Keep the native IME/text template but reserve the single trailing
+            // action for our clear/cancel button in both focus states.
+            if (VisualTreeHelper.GetChildrenCount(OmniBarInput) > 0 &&
+                VisualTreeHelper.GetChild(OmniBarInput, 0) is FrameworkElement root &&
+                root.FindName("DeleteButton") is Button delete)
+                delete.MaxWidth = 0;
+        };
         Unloaded += (_, _) =>
         {
-            CompositionTarget.Rendering -= Render;
-            ClipHandle?.Dispose();
-            ClipHandle = null;
-            if (_pane != null)
-            {
-                _pane.Showing -= OnKeyboardShowing;
-                _pane.Hiding -= OnKeyboardHiding;
-            }
+            DetachPane();
+            StopFollowingRow();
         };
     }
 
-    internal void Attach(Window? window, Func<string, IReadOnlyList<OmniBarSuggestion>> query)
+    public void Attach(Window? window, Func<string, IReadOnlyList<OmniBarSuggestion>> query)
     {
         _queryProvider = query;
-        ClipHandle = ResponsiveMotionController.ApplyHardwareRoundedClip(CurrentCapsule, _current.Radius);
-        if (window == null) return;
+        DetachPane();
+        if (window is null) return;
         _pane = InputPaneInterop.GetForWindow(WinRT.Interop.WindowNative.GetWindowHandle(window));
         _pane.Showing += OnKeyboardShowing;
         _pane.Hiding += OnKeyboardHiding;
+        SetKeyboardHeight(_pane.OccludedRect.Height);
+    }
+
+    private void DetachPane()
+    {
+        if (_pane is null) return;
+        _pane.Showing -= OnKeyboardShowing;
+        _pane.Hiding -= OnKeyboardHiding;
+        _pane = null;
     }
 
     private void OnKeyboardShowing(InputPane sender, InputPaneVisibilityEventArgs args)
     {
-        _keyboardHeight = (float)args.OccludedRect.Height;
-        if (IsOpen && _narrow)
+        if (IsOpen && KeyboardHeightChanged is not null) args.EnsuredFocusedElementInView = true;
+        SetKeyboardHeight(args.OccludedRect.Height);
+    }
+
+    private void OnKeyboardHiding(InputPane sender, InputPaneVisibilityEventArgs args) => SetKeyboardHeight(0);
+
+    private void SetKeyboardHeight(double height)
+    {
+        if (KeyboardHeightDip == height) return;
+        KeyboardHeightDip = height;
+        KeyboardHeightChanged?.Invoke(height);
+    }
+
+    /// <summary>Normalize once per snapshot. Only the active pin precedes the ordered tree.</summary>
+    public void BindSwipeSequence(SpaceSnapshot? space, string? activeId, Color spaceAccent)
+    {
+        _accent = spaceAccent;
+        _sequence.Clear();
+        if (space is not null)
         {
-            args.EnsuredFocusedElementInView = true;
-            Retarget();
+            var pin = space.PinnedTabs.FirstOrDefault(t => t.Id == activeId);
+            if (pin is not null) _sequence.Add(pin);
+            _sequence.AddRange(space.TreeTabs);
         }
+        _sequence.Add(null);
+        ActiveIndex = FindSwipeIndex(activeId);
+        if (ActiveIndex < 0) ActiveIndex = _sequence.Count - 1;
+        _measure.Text = CapsuleFace.DisplayAddress(_sequence[ActiveIndex]);
+        AutomationProperties.SetName(GestureRegion, _measure.Text);
     }
 
-    private void OnKeyboardHiding(InputPane sender, InputPaneVisibilityEventArgs args)
+    internal TabNodeSnapshot? SwipeTabAt(int index) =>
+        (uint)index < _sequence.Count ? _sequence[index] : null;
+
+    internal int FindSwipeIndex(string? id) => _sequence.FindIndex(t => t?.Id == id);
+
+    public float MeasureCurrentAddressTextWidth()
     {
-        _keyboardHeight = 0;
-        Retarget();
+        _measure.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        return (float)Math.Ceiling(_measure.DesiredSize.Width);
     }
 
-    internal void UpdateLayoutMode(bool narrow, bool compact, FrameworkElement slot)
+    internal void MoveMergedRow(Rect row, MergedRowScroll? scroll)
     {
-        if (_slot == slot && _narrow == narrow && _compact == (compact && !narrow)) return;
-        _slot = slot;
-        _narrow = narrow;
-        _compact = compact && !narrow;
-        Face.SetAutomation(narrow, _compact);
-        AutomationProperties.SetAutomationId(Face, narrow ? "FloatingCapsule" : "WideAddressBar");
-        AutomationProperties.SetName(Face, narrow ? "Floating Navigation Capsule" : "Address Bar");
-        Retarget();
+        _frame = _frame with { SlotBounds = row };
+        PositionGestureRegion((float)row.X, (float)row.Y, scroll);
     }
 
-    internal void Retarget()
+    private void StopFollowingRow()
     {
-        if (_slot == null || ActualWidth <= 1 || ActualHeight <= 1) return;
-        var state = _narrow
-            ? IsOpen ? AddressBarVisualState.NarrowFocused : AddressBarVisualState.NarrowCapsule
-            : IsOpen ? AddressBarVisualState.WideFocused : AddressBarVisualState.WideDocked;
-        if (state == AddressBarVisualState.WideDocked && (_slot.ActualWidth <= 1 || _slot.ActualHeight <= 1)) return;
+        if (_scrollBinding is null) return;
+        _gestureVisual.StopAnimation("Translation");
+        _scrollBinding = null;
+    }
 
-        var target = state == AddressBarVisualState.WideDocked
-            ? AddressBarMorphAnchor.Dock(_slot, this, _compact)
-            : AddressBarMorphAnchor.Floating(state, (float)ActualWidth, (float)ActualHeight, _keyboardHeight);
-        if (_placed && state == _state && target == _target) return;
-        if (_flight.Active && state == _state)
+    private void PositionGestureRegion(float x, float y, MergedRowScroll? scroll)
+    {
+        if (scroll is not { } row)
         {
-            // Follow the window edge without restarting the breakpoint transition.
-            _target = target;
+            StopFollowingRow();
+            _gestureVisual.Properties.InsertVector3("Translation", new Vector3(x, y, 0));
             return;
         }
+        if (_scrollBinding == (row, x)) return;
 
-        var animate = _placed && (state != _state || target.Visible != _target.Visible ||
-            (state == AddressBarVisualState.NarrowFocused && target.Bounds.Y != _target.Bounds.Y));
-        _state = state;
-        _placed = true;
-        _target = target;
-        if (!animate)
-        {
-            Place(target);
-            return;
-        }
-
-        _from = _current;
-        if (!_flight.Active) CompositionTarget.Rendering += Render;
-        // A focused crossing travels nearly the entire window height. Give
-        // that long stroke more time than the short dock and edit morphs.
-        var crossing = IsOpen && _from.Edit == 1 && _from.Narrow != target.Narrow;
-        _flight = new Spring(0, 1, 0, crossing ? 15f : Spring.Omega);
+        using var follow = _gestureVisual.Compositor.CreateExpressionAnimation(
+            "Vector3(barX, Clamp(viewportTop + gravity + rowTop + scroller.Translation.Y, " +
+            "viewportTop, viewportTop + maxLocalY), 0)");
+        follow.SetReferenceParameter("scroller", row.Scroller);
+        follow.SetScalarParameter("barX", x);
+        follow.SetScalarParameter("viewportTop", (float)row.ViewportTopInStage);
+        follow.SetScalarParameter("gravity", (float)row.Gravity);
+        follow.SetScalarParameter("rowTop", (float)row.RowContentY);
+        follow.SetScalarParameter("maxLocalY", (float)Math.Max(0, row.ViewportHeight - row.RowHeight));
+        _gestureVisual.StartAnimation("Translation", follow);
+        _scrollBinding = (row, x);
     }
 
-    private void Render(object? sender, object e)
+    /// <summary>tabSwipeProgress is an absolute fractional index, increasing towards New Tab.</summary>
+    internal void ApplyLayoutFrame(in AddressBarLayoutFrame frame, float tabSwipeProgress, ChromeInputMode inputMode,
+        MergedRowScroll? scroll, float embeddedBlend)
     {
-        var t = _flight.Step(0.0005f);
-        Place(_flight.Active ? AddressBarMorphAnchor.Lerp(_from, _target, t) : _target);
-        if (!_flight.Active) CompositionTarget.Rendering -= Render;
-    }
+        _embeddedBlend = embeddedBlend;
+        _frame = frame;
+        // Keep the capture surface alive throughout an address-bar drag.
+        Slot.Opacity = frame.IsVisible ? 1 : 0;
+        Slot.IsHitTestVisible = frame.IsVisible;
+        var bounds = frame.SlotBounds;
+        var width = Math.Max(0, bounds.Width);
+        var height = Math.Max(0, bounds.Height);
+        var extra = Math.Max(0, 42 - height);
+        var upwards = bounds.Y + height / 2 >= ActualHeight / 2 ? extra : 0;
+        PositionGestureRegion((float)bounds.X, (float)(bounds.Y - upwards), scroll);
+        GestureRegion.Width = Slot.Width = Editor.Width = width;
+        GestureRegion.Height = height + extra;
+        Canvas.SetTop(Slot, upwards);
+        Slot.Height = Editor.Height = height;
+        SlotClip.Rect = new Rect(0, 0, width, height);
 
-    private void Place(AddressBarMorphAnchor frame)
-    {
-        _current = frame;
-        var b = frame.Bounds;
-        var (x, y, w, h) = (b.X, b.Y, b.Z, b.W);
-        Canvas.SetLeft(GestureRegion, x);
-        Canvas.SetTop(GestureRegion, y);
-        GestureRegion.Width = CapsulePagingTrack.Width = CurrentCapsule.Width = w;
-        GestureRegion.Height = CapsulePagingTrack.Height = CurrentCapsule.Height = h;
-        CurrentCapsule.CornerRadius = new CornerRadius(frame.Radius);
-        ClipHandle?.UpdateCornerRadius(frame.Radius);
-        CapsulePagingTrack.Opacity = frame.Visible;
-        CapsulePagingTrack.Visibility = frame.Visible > 0 || IsOpen ? Visibility.Visible : Visibility.Collapsed;
+        // With a positive gap, at most two adjacent indices have non-zero
+        // intersection. Parity keeps each face stable across integer crossings.
+        var x = float.IsFinite(tabSwipeProgress)
+            ? Math.Clamp((double)tabSwipeProgress, 0, Math.Max(0, _sequence.Count - 1))
+            : ActiveIndex;
+        var first = (int)Math.Floor(x);
+        PlaceFace(first, x, inputMode);
+        PlaceFace(first + 1, x, inputMode);
 
-        if (frame.Edit < 1) Face.SetNarrowAmount(frame.Narrow);
-        Face.Opacity = Math.Clamp(1 - frame.Edit * 2.4f, 0, 1);
-        Face.Visibility = frame.Edit < 1 ? Visibility.Visible : Visibility.Collapsed;
-        Face.IsHitTestVisible = !IsOpen && !_compact;
-        Editor.Visibility = IsOpen || frame.Edit > 0 ? Visibility.Visible : Visibility.Collapsed;
-        Editor.Opacity = Math.Clamp((frame.Edit - 0.4f) / 0.6f, 0, 1);
+        var edit = Math.Clamp(frame.EditBlend, 0, 1);
+        Editor.Visibility = IsOpen || edit > 0 ? Visibility.Visible : Visibility.Collapsed;
         Editor.IsHitTestVisible = IsOpen;
-        ScrimBackdrop.Opacity = frame.Edit;
+        Editor.Opacity = ScrimBackdrop.Opacity = edit;
         ScrimBackdrop.Visibility = Editor.Visibility;
         ScrimBackdrop.IsHitTestVisible = IsOpen;
         PositionResults();
+    }
 
-        PagingStride = ParallaxViewportStage.Stride((float)ActualWidth);
-        PrevCapsule.Width = NextCapsule.Width = w;
-        Canvas.SetLeft(PrevCapsule, -PagingStride);
-        Canvas.SetLeft(NextCapsule, PagingStride);
-        if (_paging) PageTo(_pagingProgress);
+    private void PlaceFace(int index, double x, ChromeInputMode mode)
+    {
+        var face = (index & 1) == 0 ? EvenFace : OddFace;
+        var w = Math.Max(0, _frame.SlotBounds.Width);
+        var d = index - x;
+        var a = Math.Clamp(d * (w + Gap), 0, w);
+        var b = Math.Clamp(d * (w + Gap) + w, 0, w);
+        var vw = Math.Max(0, b - a);
+        if (index >= _sequence.Count || Math.Abs(d) >= 1.02 || vw <= 0 || _frame.SlotBounds.Height <= 0)
+        {
+            face.Visibility = Visibility.Collapsed;
+            return;
+        }
+        face.Bind(_sequence[index], _accent);
+        face.Place(_frame, a, vw, _frame.IsVisible && !IsOpen && index == ActiveIndex && Math.Abs(d) < 0.001, mode, _embeddedBlend);
+        face.Visibility = Visibility.Visible;
     }
 
     private void PositionResults()
     {
-        if (_items.Count == 0 || (!IsOpen && _current.Edit == 0))
+        var bounds = _frame.SuggestionsBounds;
+        var reveal = Math.Clamp(_frame.EditBlend, 0, 1);
+        if (_items.Count == 0 || reveal == 0 || bounds.Width <= 0 || bounds.Height <= 0)
         {
             Results.Visibility = Visibility.Collapsed;
             return;
         }
 
-        // Keep the list measured, even through the invisible side change.
-        // Only the final available space constrains the virtualizing panel.
-        var above = _current.Narrow > 0.5f;
-        var b = _current.Bounds;
-        var layout = IsOpen ? _target : _from;
-        var target = layout.Bounds;
-        var space = layout.Narrow > 0.5f ? target.Y : ActualHeight - target.Y - target.W;
-        var maxHeight = Math.Clamp(space - 18, 0, 342);
-        if (Results.MaxHeight != maxHeight) Results.MaxHeight = maxHeight;
-        if (Results.Width != target.Z) Results.Width = target.Z;
+        // Freeze the virtualized list's measure during the flight. Change its
+        // actual constraint on first reveal and when the geometry settles.
+        if (Results.Visibility != Visibility.Visible || reveal == 1)
+        {
+            if (Results.Width != bounds.Width) Results.Width = bounds.Width;
+            if (Results.Height != bounds.Height) Results.Height = bounds.Height;
+        }
         Results.Visibility = Visibility.Visible;
-
-        var reveal = Math.Clamp((_current.Edit - 0.45f) / 0.55f, 0, 1);
-        reveal *= Math.Clamp(Math.Abs(_current.Narrow - 0.5f) * 3 - 0.5f, 0, 1);
         Results.IsHitTestVisible = IsOpen && reveal > 0.9f;
-        var edge = above ? (float)Results.ActualHeight : 0;
-        var anchor = above ? b.Y - 6 : b.Y + b.W + 6;
-        var top = (above ? target.Y - 6 : target.Y + target.W + 6) - edge;
-        if (Canvas.GetLeft(Results) != target.X) Canvas.SetLeft(Results, target.X);
-        if (Canvas.GetTop(Results) != top) Canvas.SetTop(Results, top);
-        _resultsVisual.CenterPoint = new Vector3(0, edge, 0);
+        var pivot = _frame.SuggestionsAbove ? (float)Results.Height : 0;
+        var top = _frame.SuggestionsAbove ? bounds.Bottom - pivot : bounds.Y;
+        _resultsVisual.CenterPoint = new Vector3(0, pivot, 0);
         _resultsVisual.Opacity = reveal;
-        _resultsVisual.Scale = new Vector3(b.Z / target.Z, 0.65f + 0.35f * reveal, 1);
-        _resultsVisual.Properties.InsertVector3("Translation", new Vector3(
-            b.X - target.X, anchor - top - edge, 0));
+        _resultsVisual.Scale = new Vector3((float)(bounds.Width / Results.Width),
+            (float)(bounds.Height / Results.Height) * (0.88f + 0.12f * reveal), 1);
+        _resultsVisual.Properties.InsertVector3("Translation", new Vector3((float)bounds.X, (float)top, 0));
     }
 
-    internal void Bind(TabNodeSnapshot? tab, SpaceSnapshot? space, AdblockSummary adblock)
+    public void Open(string? url)
     {
-        Face.Bind(tab, space == null ? 0 : space.PinnedTabs.Count + space.TreeTabs.Count, adblock);
-        CapsuleMorphTitleText.Text = string.IsNullOrWhiteSpace(tab?.Title) ? WedgedUiHelpers.ExtractDisplayHost(tab?.Url) : tab.Title;
-        CapsuleMorphMonogramText.Text = WedgedUiHelpers.ExtractMonogram(tab?.Title, tab?.Url);
-        var accent = WedgedUiHelpers.ParseHexColor(space?.AccentHex, Color.FromArgb(255, 76, 194, 255));
-        Hero.Background = new SolidColorBrush(WedgedUiHelpers.WithAlpha(accent, 42));
-        Hero.BorderBrush = new SolidColorBrush(WedgedUiHelpers.WithAlpha(accent, 210));
-    }
-
-    internal void PreparePaging(TabNodeSnapshot? prev, TabNodeSnapshot? next, int count, AdblockSummary adblock)
-    {
-        _paging = true;
-        PrevFace.Bind(prev, count, adblock);
-        NextFace.Bind(next, count, adblock);
-        PrevCapsule.Visibility = prev == null ? Visibility.Collapsed : Visibility.Visible;
-        NextCapsule.Visibility = next == null ? Visibility.Collapsed : Visibility.Visible;
-    }
-
-    internal void PageTo(float progress)
-    {
-        _pagingProgress = progress;
-        // Also center the track if a grab interrupts the dock-to-capsule morph.
-        var bounds = _current.Bounds;
-        var correction = _paging ? ((float)ActualWidth - bounds.Z) / 2 - bounds.X : 0;
-        _trackVisual.Properties.InsertVector3("Translation", new Vector3(progress * PagingStride + correction, 0, 0));
-    }
-
-    internal void EndPaging()
-    {
-        _paging = false;
-        PageTo(0);
-        PrevCapsule.Visibility = NextCapsule.Visibility = Visibility.Collapsed;
-    }
-
-    internal void Open(string? url)
-    {
+        _initial = WedgedUiHelpers.IsBlankOrNewTabUrl(url) ? string.Empty : url!;
         IsOpen = true;
         _lastQuery = null;
-        Retarget();
-        Place(_current);
-        OmniBarInput.Text = url ?? "";
-        RefreshSuggestions(OmniBarInput.Text);
+        Editor.Visibility = ScrimBackdrop.Visibility = Visibility.Visible;
+        Editor.IsHitTestVisible = ScrimBackdrop.IsHitTestVisible = true;
+        OmniBarInput.Text = _initial;
+        RefreshSuggestions(_initial);
         DispatcherQueue.TryEnqueue(() =>
         {
             if (!IsOpen) return;
@@ -272,15 +285,51 @@ public sealed partial class UnifiedAddressBar : UserControl
         });
     }
 
-    internal void Close()
+    public void Close()
     {
         if (!IsOpen) return;
         IsOpen = false;
-        Retarget();
+        Editor.IsHitTestVisible = ScrimBackdrop.IsHitTestVisible = Results.IsHitTestVisible = false;
         Dismissed?.Invoke();
     }
 
-    private void OnDismissClick(object sender, RoutedEventArgs e) => Close();
+    private void OnClearOrCancel(object sender, RoutedEventArgs e)
+    {
+        var text = OmniBarInput.Text;
+        if (text.Length == 0 || text == _initial || OmniBarInput.SelectionLength == text.Length)
+        {
+            Close();
+            return;
+        }
+        OmniBarInput.Text = string.Empty;
+        OmniBarInput.Focus(FocusState.Programmatic);
+    }
+
+    private void OnTappedAddress(object sender, TappedRoutedEventArgs e)
+    {
+        if (IsOpen) return;
+        for (var node = e.OriginalSource as DependencyObject; node != null && node != GestureRegion;
+            node = VisualTreeHelper.GetParent(node))
+            if (node is Button) return;
+        e.Handled = true;
+        EditRequested?.Invoke();
+    }
+
+    private void OnRightTappedAddress(object sender, RightTappedRoutedEventArgs e)
+    {
+        if (IsOpen) return;
+        e.Handled = true;
+        if (!_held || e.PointerDeviceType == PointerDeviceType.Mouse)
+            PageMenuRequested?.Invoke(GestureRegion, e.GetPosition(GestureRegion));
+        _held = false;
+    }
+
+    private void OnHoldingAddress(object sender, HoldingRoutedEventArgs e)
+    {
+        if (IsOpen || e.HoldingState != HoldingState.Started) return;
+        e.Handled = _held = true;
+        PageMenuRequested?.Invoke(GestureRegion, e.GetPosition(GestureRegion));
+    }
 
     private void OnScrimPointerPressed(object sender, PointerRoutedEventArgs e)
     {
@@ -312,6 +361,7 @@ public sealed partial class UnifiedAddressBar : UserControl
         SuggestionsList.ItemsSource = snapshot;
 
         SuggestionsList.SelectedIndex = snapshot.Count > 0 ? 0 : -1;
+        SuggestionsChanged?.Invoke();
         PositionResults();
     }
 

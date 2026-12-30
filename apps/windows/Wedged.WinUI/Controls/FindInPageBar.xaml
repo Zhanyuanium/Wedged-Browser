@@ -1,0 +1,31 @@
+<UserControl
+    x:Class="Wedged.WinUI.Controls.FindInPageBar"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Visibility="Collapsed" MaxWidth="408" HorizontalAlignment="Stretch" VerticalAlignment="Top"
+    AutomationProperties.AutomationId="FindInPageBar" PreviewKeyDown="OnPreviewKey">
+    <Grid Background="{ThemeResource WedgedFloatingAcrylicBrush}" CornerRadius="8"
+          BorderBrush="{ThemeResource WedgedFloatingStrokeBrush}" BorderThickness="1"
+          Padding="6" ColumnSpacing="4">
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="*" />
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="Auto" />
+            <ColumnDefinition Width="Auto" />
+        </Grid.ColumnDefinitions>
+        <TextBox x:Name="QueryBox" MinWidth="0" IsSpellCheckEnabled="False" TextChanged="OnQueryChanged" />
+        <TextBlock x:Name="CountLabel" Grid.Column="1" VerticalAlignment="Center" Margin="4,0"
+                   AutomationProperties.LiveSetting="Polite" FontSize="12"
+                   Foreground="{ThemeResource WedgedSecondaryTextBrush}" />
+        <Button x:Name="PreviousButton" Grid.Column="2" Style="{StaticResource WedgedIconButtonStyle}" Click="OnPrevious">
+            <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE70E;" FontSize="14" />
+        </Button>
+        <Button x:Name="NextButton" Grid.Column="3" Style="{StaticResource WedgedIconButtonStyle}" Click="OnNext">
+            <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE70D;" FontSize="14" />
+        </Button>
+        <Button x:Name="DismissButton" Grid.Column="4" Style="{StaticResource WedgedIconButtonStyle}" Click="OnDismiss">
+            <FontIcon FontFamily="Segoe Fluent Icons" Glyph="&#xE711;" FontSize="14" />
+        </Button>
+    </Grid>
+</UserControl>

@@ -42,6 +42,10 @@ internal static partial class ActivationRouter
         return Convert.ToHexString(hash)[..16].ToLowerInvariant();
     }
 
+    internal static bool IsIndependentWindowInvocation(IReadOnlyList<string> args) =>
+        args.Contains("--new-window", StringComparer.OrdinalIgnoreCase) ||
+        args.Contains("--private", StringComparer.OrdinalIgnoreCase);
+
     internal static bool IsStandalonePwaInvocation(IReadOnlyList<string> args)
     {
         foreach (var arg in args)

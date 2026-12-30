@@ -29,6 +29,81 @@ public enum SettingItemKind
     Action = 4,
 }
 
+public enum AddressBarStyle
+{
+    Independent = 0,
+    Integrated = 1,
+}
+
+public enum AddressBarPosition
+{
+    Bottom = 0,
+    Top = 1,
+}
+
+public static class AddressBarSettings
+{
+    public const string StyleKey = "address_bar.style";
+    public const string PositionKey = "address_bar.position";
+
+    public const string StyleIndependent = "independent";
+    public const string StyleIntegrated = "integrated";
+
+    public const string PositionBottom = "bottom";
+    public const string PositionTop = "top";
+
+    public static AddressBarStyle ParseStyle(string? value) =>
+        string.Equals(value, StyleIntegrated, StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(value, "merged", StringComparison.OrdinalIgnoreCase)
+            ? AddressBarStyle.Integrated
+            : AddressBarStyle.Independent;
+
+    public static AddressBarPosition ParsePosition(string? value) =>
+        string.Equals(value, PositionTop, StringComparison.OrdinalIgnoreCase)
+            ? AddressBarPosition.Top
+            : AddressBarPosition.Bottom;
+
+    public static string ToValue(AddressBarStyle style) =>
+        style == AddressBarStyle.Integrated ? StyleIntegrated : StyleIndependent;
+
+    public static string ToValue(AddressBarPosition position) =>
+        position == AddressBarPosition.Top ? PositionTop : PositionBottom;
+
+    public static string NormalizeValue(string key, string? value)
+    {
+        if (string.Equals(key, StyleKey, StringComparison.Ordinal))
+        {
+            return ToValue(ParseStyle(value));
+        }
+
+        if (string.Equals(key, PositionKey, StringComparison.Ordinal))
+        {
+            return ToValue(ParsePosition(value));
+        }
+
+        return value ?? string.Empty;
+    }
+
+    public static (AddressBarStyle Style, AddressBarPosition Position) ReadFrom(IReadOnlyList<SettingDescriptor> settings)
+    {
+        var style = AddressBarStyle.Independent;
+        var position = AddressBarPosition.Bottom;
+        for (var i = 0; i < settings.Count; i++)
+        {
+            var item = settings[i];
+            if (string.Equals(item.Key, StyleKey, StringComparison.Ordinal))
+            {
+                style = ParseStyle(item.StringValue);
+            }
+            else if (string.Equals(item.Key, PositionKey, StringComparison.Ordinal))
+            {
+                position = ParsePosition(item.StringValue);
+            }
+        }
+        return (style, position);
+    }
+}
+
 public sealed record NavigationHistoryEntry(
     string Url,
     string Title

@@ -4,84 +4,56 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
 
-    <!--
-        Auto-revealing frameless top-right window controls pill.
-        Completely hidden at rest (Opacity = 0, slid slightly up, hit-test disabled).
-        Reveals on:
-          1. Pointer entering top-right edge hover sensor (Height=14, Width=220).
-          2. Touch/pen downward swipe (>= 16dip) from top edge strip (Height=18).
-    -->
-    <Grid VerticalAlignment="Top" Background="{x:Null}">
-
-        <!-- Full-width thin top edge touch/pen swipe-down strip (18dip) -->
-        <Border
-            x:Name="TopEdgeTouchStrip"
-            Height="18"
-            HorizontalAlignment="Stretch"
-            VerticalAlignment="Top"
-            Background="Transparent"
-            ManipulationDelta="OnTopStripManipulationDelta"
-            ManipulationMode="TranslateY"
-            ManipulationStarted="OnTopStripManipulationStarted"
-            PointerPressed="OnTopStripPointerPressed" />
-
-        <!-- Top-right pointer hover sensor (14dip x 220dip) -->
-        <Border
-            x:Name="TopRightHoverSensor"
-            Width="220"
-            Height="14"
-            HorizontalAlignment="Right"
-            VerticalAlignment="Top"
-            Background="Transparent"
-            PointerEntered="OnHotzonePointerEntered"
-            PointerExited="OnHotzonePointerExited" />
-
-        <!-- Translucent Floating Fluent 2 Acrylic Caption Pill -->
+    <Grid VerticalAlignment="Top">
+        <Border x:Name="TopRightHoverSensor" Height="14"
+                HorizontalAlignment="Right" VerticalAlignment="Top" Background="Transparent"
+                PointerEntered="OnHotzonePointerEntered" PointerExited="OnHotzonePointerExited" />
         <Border
             x:Name="CaptionPillBorder"
+            UseLayoutRounding="False"
             Margin="0,8,10,0"
             Padding="4"
             HorizontalAlignment="Right"
             VerticalAlignment="Top"
             AutomationProperties.AutomationId="WindowCaptionOverlay"
             AutomationProperties.Name="Window Controls"
-            Background="{ThemeResource WedgedCapsuleAcrylicBrush}"
-            BorderBrush="{ThemeResource WedgedCapsuleStrokeBrush}"
+            Background="{ThemeResource WedgedFloatingAcrylicBrush}"
+            BorderBrush="{ThemeResource WedgedFloatingStrokeBrush}"
             BorderThickness="1"
-            CornerRadius="12"
+            CornerRadius="8"
             IsHitTestVisible="False"
             Opacity="0"
             PointerEntered="OnPillPointerEntered"
             PointerExited="OnPillPointerExited">
             <StackPanel Orientation="Horizontal" Spacing="2">
-                <Button
+                <Button CornerRadius="4"
                     x:Name="MinimizeButton"
                     AutomationProperties.AutomationId="WindowMinimizeButton"
                     AutomationProperties.Name="Minimize"
                     Click="OnMinimizeClick"
                     Style="{StaticResource WedgedCaptionButtonStyle}"
                     ToolTipService.ToolTip="Minimize">
-                    <FontIcon FontSize="10" Glyph="&#xE921;" />
+                    <FontIcon FontFamily="Segoe Fluent Icons" FontSize="10" Glyph="&#xE921;" />
                 </Button>
 
-                <Button
+                <Button CornerRadius="4"
                     x:Name="MaximizeButton"
                     AutomationProperties.AutomationId="WindowMaximizeButton"
                     AutomationProperties.Name="Maximize"
                     Click="OnMaximizeRestoreClick"
                     Style="{StaticResource WedgedCaptionButtonStyle}"
                     ToolTipService.ToolTip="Maximize">
-                    <FontIcon x:Name="MaximizeIcon" FontSize="10" Glyph="&#xE922;" />
+                    <FontIcon FontFamily="Segoe Fluent Icons" x:Name="MaximizeIcon" FontSize="10" Glyph="&#xE922;" />
                 </Button>
 
-                <Button
+                <Button CornerRadius="4"
                     x:Name="CloseButton"
                     AutomationProperties.AutomationId="WindowCloseButton"
                     AutomationProperties.Name="Close"
                     Click="OnCloseClick"
                     Style="{StaticResource WedgedCaptionCloseButtonStyle}"
                     ToolTipService.ToolTip="Close">
-                    <FontIcon FontSize="10" Glyph="&#xE8BB;" />
+                    <FontIcon FontFamily="Segoe Fluent Icons" FontSize="10" Glyph="&#xE8BB;" />
                 </Button>
             </StackPanel>
         </Border>

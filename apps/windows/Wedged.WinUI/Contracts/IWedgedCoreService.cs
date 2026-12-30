@@ -57,7 +57,7 @@ public interface IWedgedCoreService : IDisposable
     BrowserViewModel SetExtensionEnabled(string extensionId, bool enabled);
     BrowserViewModel RemoveExtension(string extensionId);
 
-    // Local Projects (CORS-free folder-hash virtual origins)
+    // Virtual origins for local files
     LocalProjectInfo RegisterLocalProject(string folderPath, string entryRelativePath = "index.html");
 
     // PWA Manifest & Icon Synthesis
@@ -67,6 +67,12 @@ public interface IWedgedCoreService : IDisposable
 
     // Sync Diagnostics
     string GetSyncStatusJson();
+}
+
+public static class WedgedCoreServiceSettingsExtensions
+{
+    public static (AddressBarStyle Style, AddressBarPosition Position) GetAddressBarPreferences(this IWedgedCoreService service) =>
+        AddressBarSettings.ReadFrom(service.GetSettings());
 }
 
 /// <summary>
@@ -233,6 +239,8 @@ public sealed class InMemoryFallbackCoreService : IWedgedCoreService
     private readonly List<NavigationHistoryEntry> _history = [];
     private readonly Dictionary<string, string> _settings = new()
     {
+        [AddressBarSettings.StyleKey] = AddressBarSettings.StyleIndependent,
+        [AddressBarSettings.PositionKey] = AddressBarSettings.PositionBottom,
         ["adblock.enabled"] = "true",
         ["memory.suspendAfterSeconds"] = "300",
         ["memory.disposeAfterSeconds"] = "1800",
@@ -251,17 +259,24 @@ public sealed class InMemoryFallbackCoreService : IWedgedCoreService
 
     public InMemoryFallbackCoreService()
     {
-        var mainSpace = new SpaceMutable(Guid.NewGuid().ToString("D"), "Personal", "\uE774", "#4CC2FF", "a0");
-        var workSpace = new SpaceMutable(Guid.NewGuid().ToString("D"), "Work", "\uE821", "#A855F7", "a1");
-        var devSpace = new SpaceMutable(Guid.NewGuid().ToString("D"), "Labs", "\uE943", "#10B981", "a2");
+        var mainSpace = new SpaceMutable(Guid.NewGuid().ToString("D"), "Personal", "\uE774", "#3B82F6", "a0");
+        var workSpace = new SpaceMutable(Guid.NewGuid().ToString("D"), "Work", "\uE821", "#10B981", "a1");
+        var devSpace = new SpaceMutable(Guid.NewGuid().ToString("D"), "Research", "\uE943", "#D97706", "a2");
+        var readSpace = new SpaceMutable(Guid.NewGuid().ToString("D"), "Reading", "\uE736", "#8B5CF6", "a3");
         _spaces.Add(mainSpace);
         _spaces.Add(workSpace);
         _spaces.Add(devSpace);
+        _spaces.Add(readSpace);
         _activeSpaceId = mainSpace.Id;
 
-        var first = CreateTabInternal(mainSpace, "https://example.com", "Example Domain", null, true, false);
         CreateTabInternal(mainSpace, "https://www.bing.com", "Bing", null, false, true);
-        CreateTabInternal(workSpace, "https://github.com", "GitHub", null, false, false);
+        CreateTabInternal(mainSpace, "https://github.com", "GitHub", null, false, true);
+        var first = CreateTabInternal(mainSpace, "https://example.com", "Example Domain", null, true, false);
+        CreateTabInternal(mainSpace, "https://learn.microsoft.com/en-us/windows/apps/design/", "Fluent Design System", first.Id, false, false);
+        CreateTabInternal(mainSpace, "http://neverssl.com", "NeverSSL (Not Secure)", null, false, false);
+        CreateTabInternal(workSpace, "https://github.com/microsoft/microsoft-ui-xaml", "WinUI 3 Repository", null, false, false);
+        CreateTabInternal(devSpace, "https://www.rust-lang.org", "Rust Programming Language", null, false, false);
+        CreateTabInternal(readSpace, "https://en.wikipedia.org", "Wikipedia", null, false, false);
         _activeTabId = first.Id;
     }
 
@@ -281,6 +296,7 @@ public sealed class InMemoryFallbackCoreService : IWedgedCoreService
             var space = new SpaceMutable(Guid.NewGuid().ToString("D"), name, iconGlyph, accentHex, $"a{_spaces.Count}");
             _spaces.Add(space);
             _activeSpaceId = space.Id;
+            _activeTabId = null;
             _opCounter++;
             vm = BuildViewModelLocked();
         }
@@ -297,7 +313,7 @@ public sealed class InMemoryFallbackCoreService : IWedgedCoreService
             if (space is not null)
             {
                 _activeSpaceId = space.Id;
-                var candidate = space.Tabs.FirstOrDefault(t => t.Id == _activeTabId) ?? space.Tabs.FirstOrDefault();
+                var candidate = space.Tabs.FirstOrDefault(t => t.Id == space.LastActiveId) ?? space.Tabs.MaxBy(t => t.LastActiveUnixMs);
                 _activeTabId = candidate?.Id;
                 _opCounter++;
             }
@@ -425,23 +441,16 @@ public sealed class InMemoryFallbackCoreService : IWedgedCoreService
         BrowserViewModel vm;
         lock (_gate)
         {
-            TabMutable? moving = null;
-            foreach (var s in _spaces)
-            {
-                var idx = s.Tabs.FindIndex(t => t.Id == tabId);
-                if (idx >= 0)
-                {
-                    moving = s.Tabs[idx];
-                    s.Tabs.RemoveAt(idx);
-                    break;
-                }
-            }
             var dest = _spaces.FirstOrDefault(s => s.Id == targetSpaceId);
-            if (moving is not null && dest is not null)
+            var source = _spaces.FirstOrDefault(s => s.Tabs.Any(t => t.Id == tabId));
+            if (dest is not null && source is not null)
             {
+                var moving = source.Tabs.First(t => t.Id == tabId);
+                source.Tabs.Remove(moving);
                 moving.SpaceId = dest.Id;
                 moving.ParentTabId = newParentTabId;
                 dest.Tabs.Insert(Math.Clamp(targetIndex, 0, dest.Tabs.Count), moving);
+                if (_activeTabId == tabId) _activeSpaceId = dest.Id;
                 _opCounter++;
             }
             vm = BuildViewModelLocked();
@@ -568,11 +577,15 @@ public sealed class InMemoryFallbackCoreService : IWedgedCoreService
     {
         lock (_gate)
         {
+            var styleVal = _settings.GetValueOrDefault(AddressBarSettings.StyleKey, AddressBarSettings.StyleIndependent);
+            var posVal = _settings.GetValueOrDefault(AddressBarSettings.PositionKey, AddressBarSettings.PositionBottom);
             return new SettingDescriptor[]
             {
+                new(AddressBarSettings.StyleKey, "Interface", "Address bar style", "Keep the address bar separate or merge it into the active tab row.", SettingItemKind.Choice, false, styleVal, new[] { AddressBarSettings.StyleIndependent, AddressBarSettings.StyleIntegrated }),
+                new(AddressBarSettings.PositionKey, "Interface", "Address bar position", "Place the address bar at the bottom or top while keeping the horizontal toolbar at the bottom.", SettingItemKind.Choice, false, posVal, new[] { AddressBarSettings.PositionBottom, AddressBarSettings.PositionTop }),
+                new("ux.sidebarCollapsible", "Interface", "Auto-hide wide sidebar", "Allow collapsing the left sidebar to maximize web canvas.", SettingItemKind.Toggle, _settings["ux.sidebarCollapsible"] == "true", _settings["ux.sidebarCollapsible"], Array.Empty<string>()),
                 new("adblock.enabled", "Privacy & Shield", "Built-in Ad & Tracker Blocker", "Native adblock-rust filtering with zero JS overhead.", SettingItemKind.Toggle, _settings["adblock.enabled"] == "true", _settings["adblock.enabled"], Array.Empty<string>()),
                 new("memory.suspendAfterSeconds", "Memory Squeeze", "Suspend idle tabs (seconds)", "Move background WebView2 tabs into low-memory suspended state.", SettingItemKind.Choice, false, _settings["memory.suspendAfterSeconds"], new[] { "60", "300", "900", "1800" }),
-                new("ux.sidebarCollapsible", "Interface", "Auto-hide wide sidebar", "Allow collapsing the left sidebar to maximize web canvas.", SettingItemKind.Toggle, _settings["ux.sidebarCollapsible"] == "true", _settings["ux.sidebarCollapsible"], Array.Empty<string>()),
                 new("sync.enabled", "Sync (E2EE Ready)", "Real-time encrypted sync", "CRDT OpLog & UUIDv7 HLC storage is active locally; relay sync ready.", SettingItemKind.Toggle, _settings["sync.enabled"] == "true", _settings["sync.enabled"], Array.Empty<string>()),
             };
         }
@@ -583,7 +596,7 @@ public sealed class InMemoryFallbackCoreService : IWedgedCoreService
         BrowserViewModel vm;
         lock (_gate)
         {
-            _settings[key] = value;
+            _settings[key] = AddressBarSettings.NormalizeValue(key, value);
             _opCounter++;
             vm = BuildViewModelLocked();
         }
@@ -594,12 +607,24 @@ public sealed class InMemoryFallbackCoreService : IWedgedCoreService
     public IReadOnlyList<ContextMenuItem> GetTabContextMenu(string tabId) => new ContextMenuItem[]
     {
         new("tab.pin", "Pin / Unpin Tab", "Ctrl+Shift+P", "\uE718", true, false, false, Array.Empty<ContextMenuItem>()),
+        new("tab.move", "Move to Space", null, null, true, false, false, GetMoveTargets(tabId)),
         new("tab.duplicate", "Duplicate Tab", null, "\uE8C8", true, false, false, Array.Empty<ContextMenuItem>()),
         new("tab.suspend", "Suspend Tab Now (Free RAM)", null, "\uE708", true, false, false, Array.Empty<ContextMenuItem>()),
         new("sep1", "", null, null, false, false, true, Array.Empty<ContextMenuItem>()),
         new("tab.devtools", "Inspect in Split DevTools", "F12", "\uEC7A", true, false, false, Array.Empty<ContextMenuItem>()),
         new("tab.close", "Close Tab", "Ctrl+W", "\uE711", true, false, false, Array.Empty<ContextMenuItem>()),
     };
+
+    private ContextMenuItem[] GetMoveTargets(string tabId)
+    {
+        lock (_gate)
+        {
+            return _spaces.Where(s => s.Tabs.All(t => t.Id != tabId))
+                .Select(s => new ContextMenuItem($"tab.move:{s.Id}", s.Name, null, s.IconGlyph,
+                    true, false, false, Array.Empty<ContextMenuItem>()))
+                .ToArray();
+        }
+    }
 
     public AdblockCheckResult CheckAdblockUrl(string requestUrl, string sourceUrl, string resourceType) => new(false, null, null);
     public CosmeticFilterResult GetCosmeticFilters(string pageUrl) => new([], string.Empty);
@@ -742,6 +767,7 @@ public sealed class InMemoryFallbackCoreService : IWedgedCoreService
         var activeHost = activeTab is not null && Uri.TryCreate(activeTab.Url, UriKind.Absolute, out var u) ? u.Host : string.Empty;
         var spaces = _spaces.Select(s =>
         {
+            if (s.Id == _activeSpaceId) s.LastActiveId = _activeTabId;
             var pinned = s.Tabs.Where(t => t.IsPinned).Select(t => ToSnap(t, 0)).ToList();
             var tree = s.Tabs.Where(t => !t.IsPinned).Select(t => ToSnap(t, t.ParentTabId is null ? 0 : 1)).ToList();
             return new SpaceSnapshot(s.Id, s.Name, s.IconGlyph, s.AccentHex, s.OrderKey, pinned, tree);
@@ -786,6 +812,7 @@ public sealed class InMemoryFallbackCoreService : IWedgedCoreService
     private sealed record SpaceMutable(string Id, string Name, string IconGlyph, string AccentHex, string OrderKey)
     {
         public List<TabMutable> Tabs { get; } = [];
+        public string? LastActiveId { get; set; }
     }
 
     private sealed class TabMutable

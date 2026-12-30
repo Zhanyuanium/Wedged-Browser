@@ -27,7 +27,7 @@ public static class Program
         }
         InitialActivationArgs = activated;
 
-        if (!ActivationRouter.IsStandalonePwaInvocation(args))
+        if (!ActivationRouter.IsStandalonePwaInvocation(args) && !ActivationRouter.IsIndependentWindowInvocation(args))
         {
             AppInstance? primary = null;
             try

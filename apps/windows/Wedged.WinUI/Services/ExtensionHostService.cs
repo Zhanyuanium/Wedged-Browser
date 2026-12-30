@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -7,7 +8,8 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.Web.WebView2.Core;
 using Wedged.WinUI.Contracts;
-using Windows.Storage.Pickers;
+using Wedged.WinUI.Bridge;
+using Wedged.WinUI.Controls;
 
 namespace Wedged.WinUI.Services;
 
@@ -50,30 +52,143 @@ internal sealed partial class ExtensionHostService : IExtensionHostService
         _native[real] = id;
     }
 
-    public async Task<InstalledExtensionInfo?> PickAndInstallExtensionAsync(Window hostWindow)
+    public Task<InstalledExtensionInfo?> PickAndInstallExtensionAsync(Window hostWindow) =>
+        PickAndInstallAsync(hostWindow, folder: false);
+
+    public Task<InstalledExtensionInfo?> PickAndInstallExtensionFolderAsync(Window hostWindow) =>
+        PickAndInstallAsync(hostWindow, folder: true);
+
+    private async Task<InstalledExtensionInfo?> PickAndInstallAsync(Window hostWindow, bool folder)
     {
-        var picker = new FileOpenPicker();
-        picker.FileTypeFilter.Add(".crx");
-        picker.FileTypeFilter.Add(".zip");
-        WinRT.Interop.InitializeWithWindow.Initialize(picker, WinRT.Interop.WindowNative.GetWindowHandle(hostWindow));
-        var file = await picker.PickSingleFileAsync();
-        return file == null ? null : await InstallExtensionFromPathAsync(file.Path);
+        var path = PickPath(WinRT.Interop.WindowNative.GetWindowHandle(hostWindow), folder);
+        return path == null ? null : await InstallExtensionFromPathAsync(path);
+    }
+
+    [LibraryImport("ole32.dll")]
+    private static partial int CoCreateInstance(in Guid clsid, nint outer, uint context, in Guid iid, out nint instance);
+
+    // IFileOpenDialog inherits IModalWindow and IFileDialog. Use the COM ABI
+    // on the owning STA without a runtime-generated RCW under Native AOT.
+    private static unsafe string? PickPath(nint owner, bool folder)
+    {
+        var clsid = new Guid("dc1c5a9c-e88a-4dde-a5a1-60f82a20aef7");
+        var iid = new Guid("d57c7288-d4ad-4768-be02-9d969532d960");
+        const uint FOS_PICKFOLDERS = 0x20, FOS_FORCEFILESYSTEM = 0x40, FOS_FILEMUSTEXIST = 0x1000;
+        const uint SIGDN_FILESYSPATH = 0x80058000;
+        const int Cancelled = unchecked((int)0x800704C7);
+        Marshal.ThrowExceptionForHR(CoCreateInstance(clsid, 0, 1, iid, out var dialog));
+        try
+        {
+            var slots = *(nint**)dialog;
+            var getOptions = (delegate* unmanaged[Stdcall]<nint, uint*, int>)slots[10];
+            var setOptions = (delegate* unmanaged[Stdcall]<nint, uint, int>)slots[9];
+            uint options;
+            Marshal.ThrowExceptionForHR(getOptions(dialog, &options));
+            Marshal.ThrowExceptionForHR(setOptions(dialog, options | FOS_FORCEFILESYSTEM |
+                (folder ? FOS_PICKFOLDERS : FOS_FILEMUSTEXIST)));
+            if (!folder)
+            {
+                var setFileTypes = (delegate* unmanaged[Stdcall]<nint, uint, char**, int>)slots[4];
+                fixed (char* label = WedgedStrings.Pick("扩展包 (*.crx, *.zip)", "Extension packages (*.crx, *.zip)"),
+                    pattern = "*.crx;*.zip")
+                {
+                    char** filter = stackalloc char*[2] { label, pattern }; // COMDLG_FILTERSPEC
+                    Marshal.ThrowExceptionForHR(setFileTypes(dialog, 1, filter));
+                }
+            }
+            var show = (delegate* unmanaged[Stdcall]<nint, nint, int>)slots[3];
+            var result = show(dialog, owner);
+            if (result == Cancelled) return null;
+            Marshal.ThrowExceptionForHR(result);
+            var getResult = (delegate* unmanaged[Stdcall]<nint, nint*, int>)slots[20];
+            nint item;
+            Marshal.ThrowExceptionForHR(getResult(dialog, &item));
+            try
+            {
+                var getDisplayName = (delegate* unmanaged[Stdcall]<nint, uint, nint*, int>)(*(nint**)item)[5];
+                nint path;
+                Marshal.ThrowExceptionForHR(getDisplayName(item, SIGDN_FILESYSPATH, &path));
+                try { return Marshal.PtrToStringUni(path); }
+                finally { Marshal.FreeCoTaskMem(path); }
+            }
+            finally { Marshal.Release(item); }
+        }
+        finally { Marshal.Release(dialog); }
+    }
+
+    private string ExtensionsRoot => Path.Combine(_host.UserDataFolder, "Extensions");
+
+    private static bool IsExtensionId(string id) =>
+        id.Length == 32 && id.All(c => c is >= 'a' and <= 'p');
+
+    private string OwnedDirectory(InstalledExtensionInfo info)
+    {
+        var root = ExtensionsRoot;
+        var directory = Path.TrimEndingDirectorySeparator(Path.GetFullPath(info.UnpackedDir));
+        var expected = Path.Combine(root, info.ExtensionId);
+        // Older MSIX builds persisted the virtual AppData spelling.
+        var legacy = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "Wedged", "UserData", "Extensions", info.ExtensionId);
+        if (!IsExtensionId(info.ExtensionId) ||
+            (!directory.Equals(expected, StringComparison.OrdinalIgnoreCase) &&
+             (_host.CustomUserDataFolder != null || !directory.Equals(legacy, StringComparison.OrdinalIgnoreCase))) ||
+            new DirectoryInfo(root).LinkTarget != null || new DirectoryInfo(expected).LinkTarget != null)
+            throw new InvalidDataException("Invalid extension directory.");
+        return expected;
+    }
+
+    private void CleanMatchingOrphan(string source)
+    {
+        var root = Directory.CreateDirectory(ExtensionsRoot);
+        if (root.LinkTarget != null) throw new InvalidDataException("Invalid extensions root.");
+        var installed = _core.GetViewModel().Extensions.Select(e => e.ExtensionId).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        if (!root.EnumerateDirectories().Any(d => IsExtensionId(d.Name) && !installed.Contains(d.Name))) return;
+
+        // Rust alone knows the CRX, manifest-key and keyless content identity rules.
+        // Validate in isolation before touching a single matching orphan.
+        var stage = root.CreateSubdirectory($".check-{Guid.NewGuid():N}");
+        InstalledExtensionInfo candidate;
+        try
+        {
+            using var check = new RustCoreBridge(":memory:");
+            candidate = check.InstallExtensionPackage(source, stage.FullName);
+        }
+        finally { stage.Delete(recursive: true); }
+        if (installed.Contains(candidate.ExtensionId)) return;
+        var path = OwnedDirectory(candidate with { UnpackedDir = Path.Combine(root.FullName, candidate.ExtensionId) });
+        var input = Path.TrimEndingDirectorySeparator(Path.GetFullPath(source));
+        if (Directory.Exists(path) && !input.Equals(path, StringComparison.OrdinalIgnoreCase) &&
+            !input.StartsWith(path + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase))
+            Directory.Delete(path, recursive: true);
+    }
+
+    private void RemovePackage(InstalledExtensionInfo info)
+    {
+        var directory = OwnedDirectory(info);
+        _core.RemoveExtension(info.ExtensionId);
+        if (Directory.Exists(directory)) Directory.Delete(directory, recursive: true);
     }
 
     public async Task<InstalledExtensionInfo> InstallExtensionFromPathAsync(string packageOrFolderPath)
     {
-        var root = Directory.CreateDirectory(Path.Combine(_host.UserDataFolder, "Extensions"));
-        var info = _core.InstallExtensionPackage(packageOrFolderPath, root.FullName);
+        if (_core is InMemoryFallbackCoreService)
+            throw new InvalidOperationException(WedgedStrings.Pick("扩展安装需要 Rust 核心，请检查 wedged_ffi.dll。",
+                "Extension installation requires the Rust core. Check wedged_ffi.dll."));
+        var profile = await _host.GetProfileAsync();
+        await EnsureInitializedAsync(profile);
+        CleanMatchingOrphan(packageOrFolderPath);
+        var info = _core.InstallExtensionPackage(packageOrFolderPath, ExtensionsRoot);
         try
         {
-            await RegisterAsync(_host.Profile, info);
-            return info;
+            await RegisterAsync(profile, info);
         }
         catch
         {
-            _core.RemoveExtension(info.ExtensionId);
+            RemovePackage(info);
             throw;
         }
+        _host.RefreshActivePageForExtensions();
+        return info;
     }
 
     // Chromium derives the ID of an unpacked extension without a manifest key
@@ -94,35 +209,46 @@ internal sealed partial class ExtensionHostService : IExtensionHostService
     private async Task RegisterAsync(CoreWebView2Profile profile, InstalledExtensionInfo info,
         IReadOnlyDictionary<string, CoreWebView2BrowserExtension>? existing = null)
     {
-        // Older packages stored the virtual AppData spelling in the profile.
-        var previous = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-            "Wedged", "UserData", "Extensions");
-        if (_host.CustomUserDataFolder == null && Path.GetDirectoryName(info.UnpackedDir) == previous)
-            info = info with { UnpackedDir = Path.Combine(_host.UserDataFolder, "Extensions", Path.GetFileName(info.UnpackedDir)) };
+        info = info with { UnpackedDir = OwnedDirectory(info) };
         var extension = existing?.GetValueOrDefault(info.ExtensionId) ?? existing?.GetValueOrDefault(UnpackedId(info.UnpackedDir));
+        var added = extension == null;
         if (extension == null)
         {
             await NormalizePreludeNamesAsync(info);
             extension = await profile.AddBrowserExtensionAsync(info.UnpackedDir);
         }
-        if (extension.IsEnabled != info.Enabled) await extension.EnableAsync(info.Enabled);
+        try
+        {
+            if (extension.IsEnabled != info.Enabled) await extension.EnableAsync(info.Enabled);
+        }
+        catch
+        {
+            if (added) await extension.RemoveAsync();
+            throw;
+        }
         _installed[info.ExtensionId] = extension;
     }
 
     // WebView2 rejects reserved "_" asset names with E_ACCESSDENIED. Only
     // adjust generated Rust artifacts inside our own unpack directory.
-    private async Task NormalizePreludeNamesAsync(InstalledExtensionInfo info)
+    private static async Task NormalizePreludeNamesAsync(InstalledExtensionInfo info)
     {
-        var root = Path.GetFullPath(info.UnpackedDir) + Path.DirectorySeparatorChar;
-        var owned = Path.Combine(_host.UserDataFolder, "Extensions") + Path.DirectorySeparatorChar;
-        if (!root.StartsWith(owned, StringComparison.OrdinalIgnoreCase)) return;
+        var root = info.UnpackedDir + Path.DirectorySeparatorChar;
+        foreach (var reserved in new[] { "_metadata", "__MACOSX" })
+        {
+            var path = Path.Combine(root, reserved);
+            if (Directory.Exists(path)) Directory.Delete(path, recursive: true);
+        }
         string[] names = ["_wedged_wv2_shim_bg.js", "_wedged_wv2_shim_ui.js", "_wedged_wv2_probe.js"];
-        if (!names.All(n => File.Exists(Path.Combine(root, n)))) return;
+        var pending = names.Where(name => File.Exists(Path.Combine(root, name))).ToArray();
+        if (pending.Length == 0) return;
         var manifest = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(root, "manifest.json")))!;
         var background = manifest["background"];
-        string?[] sources = ["manifest.json", info.DefaultPopupPath, (string?)background?["service_worker"],
-            (string?)background?["page"], names[0], names[1]];
-        foreach (var source in sources.OfType<string>().Distinct())
+        List<string?> sources = ["manifest.json", info.DefaultPopupPath, (string?)background?["service_worker"],
+            (string?)background?["page"], .. pending];
+        if (background?["scripts"] is JsonArray scripts)
+            sources.AddRange(scripts.Select(script => (string?)script));
+        foreach (var source in sources.OfType<string>().Distinct(StringComparer.OrdinalIgnoreCase))
         {
             var path = Path.GetFullPath(source.TrimStart('/'), root);
             if (!path.StartsWith(root, StringComparison.OrdinalIgnoreCase)) throw new InvalidDataException("Invalid shim path.");
@@ -131,21 +257,48 @@ internal sealed partial class ExtensionHostService : IExtensionHostService
             foreach (var name in names) text = text.Replace(name, name[1..], StringComparison.Ordinal);
             if (text != original) await File.WriteAllTextAsync(path, text);
         }
-        foreach (var name in names) File.Move(Path.Combine(root, name), Path.Combine(root, name[1..]));
+        foreach (var name in pending) File.Move(Path.Combine(root, name), Path.Combine(root, name[1..]));
     }
 
     public async Task SetExtensionEnabledAsync(string extensionId, bool enabled)
     {
-        await _installed[extensionId].EnableAsync(enabled);
-        _core.SetExtensionEnabled(extensionId, enabled);
+        await EnsureInitializedAsync(await _host.GetProfileAsync());
+        if (!_installed.TryGetValue(extensionId, out var extension))
+        {
+            // Preserve the preference for the next successful runtime registration.
+            _core.SetExtensionEnabled(extensionId, enabled);
+            return;
+        }
+        var previous = extension.IsEnabled;
+        await extension.EnableAsync(enabled);
+        try { _core.SetExtensionEnabled(extensionId, enabled); }
+        catch
+        {
+            await extension.EnableAsync(previous);
+            throw;
+        }
+        _host.RefreshActivePageForExtensions();
     }
 
     public async Task RemoveExtensionAsync(string extensionId)
     {
-        await _installed[extensionId].RemoveAsync();
-        _installed.Remove(extensionId);
+        await EnsureInitializedAsync(await _host.GetProfileAsync());
+        var info = _core.GetViewModel().Extensions.FirstOrDefault(e => e.ExtensionId == extensionId);
+        // A failed restore can leave a record without a WebView2 registration.
+        if (_installed.TryGetValue(extensionId, out var extension))
+        {
+            await extension.RemoveAsync();
+            _installed.Remove(extensionId);
+        }
         foreach (var key in _actions.Keys.Where(k => k.Extension == extensionId).ToArray()) _actions.Remove(key);
-        _core.RemoveExtension(extensionId);
+        if (info != null) RemovePackage(info);
+        _host.RefreshActivePageForExtensions();
+    }
+
+    private Task<string> EnsureInitializedAsync(CoreWebView2Profile profile)
+    {
+        if (_probeId is { IsFaulted: true } or { IsCanceled: true }) _probeId = null;
+        return _probeId ??= InitializeExtensionsAsync(profile);
     }
 
     private async Task<string> InitializeExtensionsAsync(CoreWebView2Profile profile)
@@ -167,7 +320,7 @@ internal sealed partial class ExtensionHostService : IExtensionHostService
                 """chrome.tabs.getCurrent(t=>chrome.webview.postMessage({kind:"wedged.probe",tabId:t.id}));""");
             probe = await profile.AddBrowserExtensionAsync(root);
         }
-        foreach (var info in apps) _ = RestoreExtensionAsync(profile, info, existing);
+        await Task.WhenAll(apps.Select(info => RestoreExtensionAsync(profile, info, existing)));
         return probe.Id;
     }
 
@@ -183,9 +336,7 @@ internal sealed partial class ExtensionHostService : IExtensionHostService
         _views.Add(page, id);
         try
         {
-            if (_probeId is { IsFaulted: true } or { IsCanceled: true }) _probeId = null;
-            _probeId ??= InitializeExtensionsAsync(page.Profile);
-            var probeId = await _probeId.WaitAsync(TimeSpan.FromMilliseconds(400));
+            var probeId = await EnsureInitializedAsync(page.Profile).WaitAsync(TimeSpan.FromMilliseconds(2500));
             if (!_views.ContainsKey(page)) return;
             var url = $"chrome-extension://{probeId}/probe.html";
             var probe = new TaskCompletionSource<int>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -200,7 +351,7 @@ internal sealed partial class ExtensionHostService : IExtensionHostService
             try
             {
                 page.Navigate(url);
-                Map(page, await probe.Task.WaitAsync(TimeSpan.FromMilliseconds(400)));
+                Map(page, await probe.Task.WaitAsync(TimeSpan.FromMilliseconds(1000)));
             }
             finally { page.WebMessageReceived -= Receive; }
         }
@@ -212,6 +363,7 @@ internal sealed partial class ExtensionHostService : IExtensionHostService
 
     public async Task<UIElement?> CreateExtensionPopupElementAsync(string extensionId, double width = 380, double height = 520)
     {
+        await EnsureInitializedAsync(await _host.GetProfileAsync());
         var info = _core.GetViewModel().Extensions.SingleOrDefault(x => x.ExtensionId == extensionId);
         if (info is not { Enabled: true, DefaultPopupPath: { Length: > 0 } path } ||
             !_installed.TryGetValue(extensionId, out var extension)) return null;
@@ -276,6 +428,9 @@ internal sealed partial class ExtensionHostService : IExtensionHostService
                 contexts.Remove(id);
                 if (!Uri.TryCreate(context.GetProperty("origin").GetString(), UriKind.Absolute, out var origin) ||
                     origin.Scheme != "chrome-extension" || context.GetProperty("auxData").GetProperty("isDefault").GetBoolean()) return;
+                // A slow profile may finish restoring after the initial navigation deadline.
+                if (_probeId is { IsCompleted: false } restoring) await restoring;
+                if (!_views.ContainsKey(page)) return;
                 var extension = _installed.FirstOrDefault(pair => pair.Value.Id == origin.Host);
                 if (extension.Key == null) return;
                 contexts[id] = extension.Key;

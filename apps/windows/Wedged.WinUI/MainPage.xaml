@@ -5,239 +5,44 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:controls="using:Wedged.WinUI.Controls"
     xmlns:local="using:Wedged.WinUI"
-    KeyboardAcceleratorPlacementMode="Hidden"
     Background="Transparent"
+    KeyboardAcceleratorPlacementMode="Hidden"
     SizeChanged="OnPageSizeChanged">
 
-    <Page.Resources>
-        <MenuFlyout x:Key="CapsuleTools" Placement="TopEdgeAlignedRight">
-            <MenuFlyoutItem Click="OnBackClick" Text="Back">
-                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE72B;" /></MenuFlyoutItem.Icon>
-            </MenuFlyoutItem>
-            <MenuFlyoutItem Click="OnForwardClick" Text="Forward">
-                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE72A;" /></MenuFlyoutItem.Icon>
-            </MenuFlyoutItem>
-            <MenuFlyoutItem Click="OnReloadClick" Text="Reload">
-                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE72C;" /></MenuFlyoutItem.Icon>
-            </MenuFlyoutItem>
-            <MenuFlyoutSeparator />
-            <MenuFlyoutItem Click="OnExtensionsFromMenuClick" Text="Extensions">
-                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xEA86;" /></MenuFlyoutItem.Icon>
-            </MenuFlyoutItem>
-            <MenuFlyoutItem Click="OnToggleDevToolsClick" Text="Split DevTools (F12)">
-                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xEC7A;" /></MenuFlyoutItem.Icon>
-            </MenuFlyoutItem>
-            <MenuFlyoutItem Click="OnOpenLocalFolderClick" Text="Open Local Folder">
-                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE8B7;" /></MenuFlyoutItem.Icon>
-            </MenuFlyoutItem>
-            <MenuFlyoutItem Click="OnInstallPwaClick" Text="Install Web App (PWA)">
-                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE896;" /></MenuFlyoutItem.Icon>
-            </MenuFlyoutItem>
-            <MenuFlyoutSeparator />
-            <MenuFlyoutItem Click="OnOpenSettingsClick" Text="Settings (Ctrl+,)">
-                <MenuFlyoutItem.Icon><FontIcon Glyph="&#xE713;" /></MenuFlyoutItem.Icon>
-            </MenuFlyoutItem>
-        </MenuFlyout>
-    </Page.Resources>
-
     <Page.KeyboardAccelerators>
-        <KeyboardAccelerator Key="L" Modifiers="Control" Invoked="OnFocusOmniBarAccelerator" />
-        <KeyboardAccelerator Key="T" Modifiers="Control" Invoked="OnNewTabAccelerator" />
-        <KeyboardAccelerator Key="W" Modifiers="Control" Invoked="OnCloseTabAccelerator" />
-        <KeyboardAccelerator Key="S" Modifiers="Control" Invoked="OnToggleSidebarAccelerator" />
-        <KeyboardAccelerator Key="F12" Invoked="OnToggleDevToolsAccelerator" />
+        <KeyboardAccelerator Key="L" Modifiers="Control" Invoked="OnBrowserAccelerator" />
+        <KeyboardAccelerator Key="T" Modifiers="Control" Invoked="OnBrowserAccelerator" />
+        <KeyboardAccelerator Key="P" Modifiers="Control,Shift" Invoked="OnBrowserAccelerator" />
+        <KeyboardAccelerator Key="W" Modifiers="Control" Invoked="OnBrowserAccelerator" />
+        <KeyboardAccelerator Key="S" Modifiers="Control" Invoked="OnBrowserAccelerator" />
+        <KeyboardAccelerator Key="F" Modifiers="Control" Invoked="OnBrowserAccelerator" />
+        <KeyboardAccelerator Key="H" Modifiers="Control" Invoked="OnBrowserAccelerator" />
+        <KeyboardAccelerator Key="J" Modifiers="Control" Invoked="OnBrowserAccelerator" />
+        <KeyboardAccelerator Key="N" Modifiers="Control" Invoked="OnNewWindowAccelerator" />
+        <KeyboardAccelerator Key="N" Modifiers="Control,Shift" Invoked="OnPrivateWindowAccelerator" />
+        <KeyboardAccelerator Key="F12" Invoked="OnBrowserAccelerator" />
         <KeyboardAccelerator Key="R" Modifiers="Control" Invoked="OnReloadAccelerator" />
+        <KeyboardAccelerator Key="F5" Invoked="OnReloadAccelerator" />
         <KeyboardAccelerator Key="Left" Modifiers="Menu" Invoked="OnGoBackAccelerator" />
         <KeyboardAccelerator Key="Right" Modifiers="Menu" Invoked="OnGoForwardAccelerator" />
         <KeyboardAccelerator Key="Escape" Invoked="OnEscapeAccelerator" />
     </Page.KeyboardAccelerators>
 
+    <!--
+        07 — Interaction & Visual Design Standard (Windows 11 Fluent Design):
+        One panel, two poses, a single rounded-rectangle address bar and a transforming toolbar.
+    -->
     <Grid
         x:Name="ShellRootGrid"
         Background="Transparent"
-        PointerPressed="OnShellRootPointerPressed">
-        <Grid.ColumnDefinitions>
-            <ColumnDefinition x:Name="SidebarColumn" Width="264" />
-            <ColumnDefinition Width="*" />
-        </Grid.ColumnDefinitions>
+        IsTabStop="True"
+        UseSystemFocusVisuals="False">
 
         <!-- ================================================================== -->
-        <!-- WIDE MODE (>= 760dip): Zen / Arc Pure Left Sidebar                  -->
-        <!-- Entire blank space of this sidebar is NonClientRegionKind.Caption!  -->
-        <!-- Interactive children are punched out as Passthrough via WinAppSDK.  -->
+        <!-- 1. PERSISTENT MAIN WEB STAGE (Zero-Teardown WebView2 + DevTools)   -->
+        <!-- Flush to Y = 0 top window edge; never unmounted across breakpoints -->
         <!-- ================================================================== -->
-        <Grid
-            x:Name="WideSidebarHost"
-            Grid.Column="0"
-            Padding="10,10,10,10"
-            Background="Transparent"
-            RowSpacing="8">
-            <Grid.RowDefinitions>
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="Auto" />
-                <RowDefinition Height="*" />
-                <RowDefinition Height="Auto" />
-            </Grid.RowDefinitions>
-
-            <!-- Micro Navigation Controls + Sidebar Collapse Toggle (Empty middle column drags window) -->
-            <Grid Grid.Row="0" ColumnSpacing="2">
-                <Grid.ColumnDefinitions>
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="Auto" />
-                    <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
-                </Grid.ColumnDefinitions>
-
-                <Button
-                    x:Name="BackButton"
-                    Grid.Column="0"
-                    AutomationProperties.AutomationId="BackButton"
-                    AutomationProperties.Name="Back"
-                    Click="OnBackClick"
-                    Style="{StaticResource WedgedMicroIconButtonStyle}"
-                    ToolTipService.ToolTip="Back (Alt+Left)">
-                    <FontIcon FontSize="11" Glyph="&#xE72B;" />
-                </Button>
-
-                <Button
-                    x:Name="ForwardButton"
-                    Grid.Column="1"
-                    AutomationProperties.AutomationId="ForwardButton"
-                    AutomationProperties.Name="Forward"
-                    Click="OnForwardClick"
-                    Style="{StaticResource WedgedMicroIconButtonStyle}"
-                    ToolTipService.ToolTip="Forward (Alt+Right)">
-                    <FontIcon FontSize="11" Glyph="&#xE72A;" />
-                </Button>
-
-                <Button
-                    x:Name="ReloadButton"
-                    Grid.Column="2"
-                    AutomationProperties.AutomationId="ReloadButton"
-                    AutomationProperties.Name="Reload"
-                    Click="OnReloadClick"
-                    Style="{StaticResource WedgedMicroIconButtonStyle}"
-                    ToolTipService.ToolTip="Reload (Ctrl+R)">
-                    <FontIcon x:Name="ReloadButtonIcon" FontSize="11" Glyph="&#xE72C;" />
-                </Button>
-
-                <Button
-                    x:Name="WideSidebarCollapseButton"
-                    Grid.Column="4"
-                    AutomationProperties.AutomationId="SidebarToggleButton"
-                    AutomationProperties.Name="Toggle Sidebar"
-                    Click="OnToggleSidebarClick"
-                    Style="{StaticResource WedgedMicroIconButtonStyle}"
-                    ToolTipService.ToolTip="Collapse Sidebar (Ctrl+S)">
-                    <FontIcon FontSize="12" Glyph="&#xE8A0;" />
-                </Button>
-            </Grid>
-
-            <Border x:Name="WideAddressSlot" Grid.Row="1" Height="38" />
-
-            <!-- Isomorphic 3-Pane Workspace View (Pinned Grid + Vertical Tab Tree + Spaces Strip) -->
-            <controls:WorkspaceTabTreeView x:Name="WideWorkspaceView" Grid.Row="2" />
-
-            <!-- Minimal Utility Footer Strip -->
-            <Border
-                x:Name="UtilityFooterBorder"
-                Grid.Row="3"
-                Padding="4,3"
-                Background="{ThemeResource WedgedCardFillBrush}"
-                BorderBrush="{ThemeResource WedgedHairlineBrush}"
-                BorderThickness="1"
-                CornerRadius="10">
-                <Grid>
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-
-                    <Button
-                        x:Name="ExtensionsButton"
-                        Grid.Column="0"
-                        HorizontalAlignment="Center"
-                        AutomationProperties.AutomationId="ExtensionsButton"
-                        AutomationProperties.Name="Extensions"
-                        Click="OnExtensionsClick"
-                        Style="{StaticResource WedgedIconButtonStyle}"
-                        ToolTipService.ToolTip="Extensions">
-                        <FontIcon FontSize="13" Glyph="&#xEA86;" />
-                    </Button>
-
-                    <Button
-                        x:Name="DevToolsToggleButton"
-                        Grid.Column="1"
-                        HorizontalAlignment="Center"
-                        AutomationProperties.AutomationId="DevToolsToggleButton"
-                        AutomationProperties.Name="Toggle Split DevTools"
-                        Click="OnToggleDevToolsClick"
-                        Style="{StaticResource WedgedIconButtonStyle}"
-                        ToolTipService.ToolTip="Split DevTools (F12)">
-                        <FontIcon FontSize="13" Glyph="&#xEC7A;" />
-                    </Button>
-
-                    <Button
-                        x:Name="LocalFolderButton"
-                        Grid.Column="2"
-                        HorizontalAlignment="Center"
-                        AutomationProperties.AutomationId="LocalFolderButton"
-                        AutomationProperties.Name="Open Local Folder"
-                        Click="OnOpenLocalFolderClick"
-                        Style="{StaticResource WedgedIconButtonStyle}"
-                        ToolTipService.ToolTip="Open Local Web Project Folder">
-                        <FontIcon FontSize="13" Glyph="&#xE8B7;" />
-                    </Button>
-
-                    <Button
-                        x:Name="PwaInstallButton"
-                        Grid.Column="3"
-                        HorizontalAlignment="Center"
-                        AutomationProperties.AutomationId="PwaInstallButton"
-                        AutomationProperties.Name="Install Web App"
-                        Click="OnInstallPwaClick"
-                        Style="{StaticResource WedgedIconButtonStyle}"
-                        ToolTipService.ToolTip="Install Current Site as PWA">
-                        <Grid>
-                            <FontIcon FontSize="13" Glyph="&#xE896;" />
-                            <Ellipse
-                                x:Name="PwaAvailableDot"
-                                Width="6"
-                                Height="6"
-                                Margin="0,2,2,0"
-                                HorizontalAlignment="Right"
-                                VerticalAlignment="Top"
-                                Fill="{ThemeResource WedgedShieldActiveBrush}"
-                                Visibility="Collapsed" />
-                        </Grid>
-                    </Button>
-
-                    <Button
-                        x:Name="SettingsButton"
-                        Grid.Column="4"
-                        HorizontalAlignment="Center"
-                        AutomationProperties.AutomationId="SettingsButton"
-                        AutomationProperties.Name="Settings"
-                        Click="OnOpenSettingsClick"
-                        Style="{StaticResource WedgedIconButtonStyle}"
-                        ToolTipService.ToolTip="Settings (Ctrl+,)">
-                        <FontIcon FontSize="13" Glyph="&#xE713;" />
-                    </Button>
-                </Grid>
-            </Border>
-        </Grid>
-
-        <!-- ================================================================== -->
-        <!-- MAIN STAGE (Zero-Teardown Persistent WebView Host + Split DevTools) -->
-        <!-- Flush to Y = 0 top window edge — zero persistent titlebar chrome!   -->
-        <!-- ================================================================== -->
-        <Grid x:Name="MainStageGrid" Grid.Column="1" Background="Transparent">
-
-            <!-- Viewport + Optional Resizable Split DevTools -->
+        <Grid x:Name="MainStageGrid" Background="Transparent">
             <Grid x:Name="ViewportAndDevToolsGrid">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
@@ -250,42 +55,42 @@
                     <RowDefinition x:Name="DevToolsBottomPaneRow" Height="0" />
                 </Grid.RowDefinitions>
 
-                <!-- Persistent Viewport Frame: Flush to top Y=0; NEVER torn down across breakpoints -->
                 <Border
                     x:Name="ViewportFrameBorder"
                     Grid.Row="0"
                     Grid.Column="0"
-                    Margin="0"
                     Background="{ThemeResource WedgedPreviewCanvasBrush}"
                     BorderBrush="{ThemeResource WedgedViewportFrameStrokeBrush}"
-                    BorderThickness="1,0,0,0"
-                    CornerRadius="0">
+                    BorderThickness="0">
                     <Grid>
                         <controls:ParallaxViewportStage x:Name="ParallaxStage" />
                         <Grid x:Name="ViewportHostSlot">
-                            <Image x:Name="IncomingPreview" Stretch="UniformToFill"
-                                   HorizontalAlignment="Left" VerticalAlignment="Top" IsHitTestVisible="False" />
+                            <Image
+                                x:Name="IncomingPreview"
+                                HorizontalAlignment="Left"
+                                VerticalAlignment="Top"
+                                IsHitTestVisible="False"
+                                Stretch="UniformToFill" />
 
-                            <!-- Interactive Preview Canvas (Visible ONLY when PlatformServices == null) -->
+                            <!-- Fallback Interactive Preview Canvas (Visible ONLY when WebView2 is absent) -->
                             <ScrollViewer
                                 x:Name="PreviewCanvasScroll"
                                 HorizontalScrollBarVisibility="Disabled"
                                 VerticalScrollBarVisibility="Auto"
                                 ViewChanged="OnPreviewCanvasViewChanged">
                                 <StackPanel
-                                    MaxWidth="760"
-                                    Margin="32,48,32,120"
+                                    MaxWidth="720"
+                                    Margin="32,12,32,12"
                                     HorizontalAlignment="Stretch"
-                                    Spacing="18">
+                                    Spacing="16">
                                     <StackPanel Spacing="6">
                                         <StackPanel Orientation="Horizontal" Spacing="8">
                                             <Border
-                                                x:Name="PreviewSpaceBadge"
                                                 Padding="8,3"
                                                 Background="{ThemeResource WedgedCardFillBrush}"
                                                 BorderBrush="{ThemeResource WedgedHairlineBrush}"
                                                 BorderThickness="1"
-                                                CornerRadius="6">
+                                                CornerRadius="4">
                                                 <TextBlock
                                                     x:Name="PreviewSpaceText"
                                                     FontSize="11"
@@ -293,23 +98,11 @@
                                                     Foreground="{ThemeResource WedgedSecondaryTextBrush}"
                                                     Text="Personal" />
                                             </Border>
-                                            <Border
-                                                Padding="8,3"
-                                                Background="{ThemeResource WedgedCardFillBrush}"
-                                                BorderBrush="{ThemeResource WedgedHairlineBrush}"
-                                                BorderThickness="1"
-                                                CornerRadius="6">
-                                                <TextBlock
-                                                    x:Name="PreviewModeBadgeText"
-                                                    FontSize="11"
-                                                    Foreground="{ThemeResource WedgedTertiaryTextBrush}"
-                                                    Text="Preview Canvas" />
-                                            </Border>
                                         </StackPanel>
 
                                         <TextBlock
                                             x:Name="PreviewTitleText"
-                                            FontSize="28"
+                                            FontSize="26"
                                             FontWeight="SemiBold"
                                             Foreground="{ThemeResource WedgedPrimaryTextBrush}"
                                             Text="Example Domain"
@@ -330,81 +123,39 @@
                                         Background="{ThemeResource WedgedPreviewCardBrush}"
                                         BorderBrush="{ThemeResource WedgedHairlineBrush}"
                                         BorderThickness="1"
-                                        CornerRadius="12">
-                                        <StackPanel Spacing="10">
+                                        CornerRadius="8">
+                                        <StackPanel Spacing="8">
                                             <TextBlock
                                                 FontSize="14"
                                                 FontWeight="SemiBold"
                                                 Foreground="{ThemeResource WedgedPrimaryTextBrush}"
-                                                Text="Wedged Responsive Shell · Live Preview Viewport" />
+                                                Text="Wedged · Windows 11 Fluent Design Shell" />
                                             <TextBlock
                                                 FontSize="13"
                                                 Foreground="{ThemeResource WedgedSecondaryTextBrush}"
-                                                Text="Resize this window below 760dip to morph seamlessly into the floating bottom glass capsule without tearing down the viewport host. Scrub horizontally for dual-viewport parallax pan, or pull up to hero-morph the capsule into the active tab row."
-                                                TextWrapping="Wrap" />
-                                            <StackPanel Orientation="Horizontal" Spacing="8">
-                                                <Button
-                                                    Click="OnOpenOmniBarClick"
-                                                    Content="Open Omni-Bar (Ctrl+L)"
-                                                    CornerRadius="8" />
-                                                <Button
-                                                    Click="OnToggleDevToolsClick"
-                                                    Content="Toggle Split DevTools (F12)"
-                                                    CornerRadius="8" />
-                                            </StackPanel>
-                                        </StackPanel>
-                                    </Border>
-
-                                    <Border
-                                        Padding="18,16"
-                                        Background="{ThemeResource WedgedPreviewCardBrush}"
-                                        BorderBrush="{ThemeResource WedgedHairlineBrush}"
-                                        BorderThickness="1"
-                                        CornerRadius="12">
-                                        <StackPanel Spacing="6">
-                                            <TextBlock FontSize="13" FontWeight="SemiBold" Text="01 · 100% Frameless Zero-TitleBar + Auto-Reveal Controls" />
-                                            <TextBlock
-                                                FontSize="12"
-                                                Foreground="{ThemeResource WedgedSecondaryTextBrush}"
-                                                Text="Web viewport reaches flush to Y=0. Move pointer to the top-right corner or swipe down from the top edge on touchscreens to glide in translucent window controls."
+                                                Text="One Panel across wide and narrow widths, Mica panel surface, Acrylic floating controls, rounded-rectangle address bar, continuous horizontal-to-vertical toolbar transformation, and split Page / More menus."
                                                 TextWrapping="Wrap" />
                                         </StackPanel>
                                     </Border>
 
                                     <Border
+                                        Height="420"
                                         Padding="18,16"
                                         Background="{ThemeResource WedgedPreviewCardBrush}"
                                         BorderBrush="{ThemeResource WedgedHairlineBrush}"
                                         BorderThickness="1"
-                                        CornerRadius="12">
-                                        <StackPanel Spacing="6">
-                                            <TextBlock FontSize="13" FontWeight="SemiBold" Text="02 · Coordinated Dual-Viewport Parallax &amp; Hero Morph" />
-                                            <TextBlock
-                                                FontSize="12"
-                                                Foreground="{ThemeResource WedgedSecondaryTextBrush}"
-                                                Text="Horizontal capsule scrub translates live/cached page previews side-by-side with the capsule at 120Hz. Pulling up continuously morphs the capsule straight into the active tab row."
-                                                TextWrapping="Wrap" />
-                                        </StackPanel>
-                                    </Border>
-
-                                    <Border
-                                        Height="280"
-                                        Padding="18,16"
-                                        Background="{ThemeResource WedgedPreviewCardBrush}"
-                                        BorderBrush="{ThemeResource WedgedHairlineBrush}"
-                                        BorderThickness="1"
-                                        CornerRadius="12">
+                                        CornerRadius="8">
                                         <StackPanel VerticalAlignment="Center" Spacing="6">
                                             <TextBlock
                                                 HorizontalAlignment="Center"
                                                 FontSize="13"
                                                 FontWeight="SemiBold"
-                                                Text="Scroll Continuity Region" />
+                                                Text="Scrollable Webpage Surface" />
                                             <TextBlock
                                                 HorizontalAlignment="Center"
                                                 FontSize="12"
                                                 Foreground="{ThemeResource WedgedTertiaryTextBrush}"
-                                                Text="Keep scrolling down and back up in narrow mode to inspect GPU capsule scale &amp; opacity response."
+                                                Text="With the sidebar closed, scroll to minimize the address bar while keeping the same short address."
                                                 TextAlignment="Center"
                                                 TextWrapping="Wrap" />
                                         </StackPanel>
@@ -434,16 +185,14 @@
                         CornerRadius="1.5" />
                 </Border>
 
-                <!-- Split-Pane Embedded DevTools Container (Docked Right or Bottom) -->
+                <!-- Split-Pane Embedded DevTools Container -->
                 <Border
                     x:Name="DevToolsPaneBorder"
                     Grid.Row="0"
                     Grid.Column="2"
-                    Margin="0"
                     Background="{ThemeResource WedgedDevToolsSurfaceBrush}"
                     BorderBrush="{ThemeResource WedgedViewportFrameStrokeBrush}"
                     BorderThickness="1,0,0,0"
-                    CornerRadius="0"
                     Visibility="Collapsed">
                     <Grid>
                         <Grid.RowDefinitions>
@@ -451,7 +200,6 @@
                             <RowDefinition Height="*" />
                         </Grid.RowDefinitions>
 
-                        <!-- Compact DevTools Header Bar -->
                         <Grid
                             Grid.Row="0"
                             Padding="10,6"
@@ -471,48 +219,32 @@
                                 VerticalAlignment="Center"
                                 FontSize="12"
                                 FontWeight="SemiBold"
-                                Text="Split DevTools (Loopback CDP)" />
+                                x:Name="DevToolsTitle" />
 
                             <Button
                                 x:Name="DevToolsDockToggleButton"
                                 Grid.Column="2"
                                 Click="OnToggleDevToolsDockClick"
-                                Style="{StaticResource WedgedMicroIconButtonStyle}"
-                                ToolTipService.ToolTip="Switch Dock Right / Bottom">
+                                Style="{StaticResource WedgedMicroIconButtonStyle}">
                                 <FontIcon x:Name="DevToolsDockIcon" FontSize="11" Glyph="&#xE90D;" />
                             </Button>
 
                             <Button
+                                x:Name="DevToolsCloseButton"
                                 Grid.Column="3"
                                 Click="OnCloseDevToolsClick"
-                                Style="{StaticResource WedgedMicroIconButtonStyle}"
-                                ToolTipService.ToolTip="Close DevTools">
+                                Style="{StaticResource WedgedMicroIconButtonStyle}">
                                 <FontIcon FontSize="11" Glyph="&#xE711;" />
                             </Button>
                         </Grid>
 
-                        <!-- DevTools Host Slot -->
                         <Grid x:Name="DevToolsHostSlot" Grid.Row="1">
-                            <StackPanel
-                                x:Name="PreviewDevToolsPanel"
-                                Padding="16"
-                                Spacing="10">
-                                <TextBlock
-                                    FontSize="12"
-                                    FontWeight="SemiBold"
-                                    Foreground="{ThemeResource WedgedSecondaryTextBrush}"
-                                    Text="EMBEDDED INSPECTOR PREVIEW" />
+                            <StackPanel x:Name="PreviewDevToolsPanel" Padding="16" Spacing="8">
                                 <TextBlock
                                     x:Name="PreviewDevToolsTargetText"
                                     FontFamily="Cascadia Mono, Consolas"
                                     FontSize="12"
                                     Foreground="{ThemeResource WedgedPrimaryTextBrush}"
-                                    Text="Target: https://example.com"
-                                    TextWrapping="Wrap" />
-                                <TextBlock
-                                    FontSize="12"
-                                    Foreground="{ThemeResource WedgedTertiaryTextBrush}"
-                                    Text="When WebView2 platform services are attached, the dedicated loopback CDP DevTools frontend renders inside this split host without spawning external windows."
                                     TextWrapping="Wrap" />
                             </StackPanel>
                         </Grid>
@@ -520,115 +252,22 @@
                 </Border>
             </Grid>
 
-            <!-- Floating Collapsed Sidebar Re-Open Pill (Visible ONLY in Wide Mode when Sidebar is collapsed) -->
-            <Border
-                x:Name="CollapsedSidebarFloatingBar"
-                Margin="12,12,0,0"
-                Padding="4"
-                HorizontalAlignment="Left"
-                VerticalAlignment="Top"
-                Background="{ThemeResource WedgedCapsuleAcrylicBrush}"
-                BorderBrush="{ThemeResource WedgedCapsuleStrokeBrush}"
-                BorderThickness="1"
-                CornerRadius="10"
-                Visibility="Collapsed">
-                <StackPanel Orientation="Horizontal" Spacing="2">
-                    <Button
-                        x:Name="FloatingSidebarExpandButton"
-                        AutomationProperties.Name="Expand Sidebar"
-                        Click="OnToggleSidebarClick"
-                        Style="{StaticResource WedgedMicroIconButtonStyle}"
-                        ToolTipService.ToolTip="Expand Sidebar (Ctrl+S)">
-                        <FontIcon FontSize="12" Glyph="&#xE8A0;" />
-                    </Button>
-                    <Button
-                        x:Name="CollapsedOmniBarButton"
-                        AutomationProperties.Name="Open Omni-Bar"
-                        Click="OnOpenOmniBarClick"
-                        Style="{StaticResource WedgedMicroIconButtonStyle}"
-                        ToolTipService.ToolTip="Address &amp; Command Bar (Ctrl+L)">
-                        <FontIcon FontSize="11" Glyph="&#xE721;" />
-                    </Button>
-                </StackPanel>
-            </Border>
+            <!-- Page overlays share a single top clearance and stack when both are open. -->
+            <StackPanel x:Name="PageOverlays" VerticalAlignment="Top" Margin="16,58,16,0" Spacing="8">
+                <controls:FindInPageBar
+                    x:Name="FindBar"
+                    HorizontalAlignment="Right"
+                    Visibility="Collapsed" />
 
-            <!-- ============================================================== -->
-            <!-- NON-MODAL INFO BANNERS (Local Folder Permission & PWA Hint)     -->
-            <!-- ============================================================== -->
-            <StackPanel
-                MaxWidth="560"
-                Margin="20,12,20,0"
-                HorizontalAlignment="Center"
-                VerticalAlignment="Top"
-                Spacing="8">
-
-                <!-- Local Resource Permission Suggestion Banner -->
                 <Border
-                    x:Name="LocalResourceBanner"
-                    Padding="12,9"
-                    Background="{ThemeResource WedgedBannerFillBrush}"
-                    BorderBrush="{ThemeResource WedgedCapsuleStrokeBrush}"
-                    BorderThickness="1"
-                    CornerRadius="12"
-                    Visibility="Collapsed">
-                    <Grid ColumnSpacing="10">
-                        <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" />
-                        </Grid.ColumnDefinitions>
-
-                        <FontIcon
-                            Grid.Column="0"
-                            VerticalAlignment="Center"
-                            FontSize="15"
-                            Foreground="{ThemeResource WedgedSuspendedDotBrush}"
-                            Glyph="&#xE8B7;" />
-
-                        <StackPanel Grid.Column="1" VerticalAlignment="Center" Spacing="1">
-                            <TextBlock
-                                FontSize="12"
-                                FontWeight="SemiBold"
-                                Text="Local file missing sub-resources — Authorize Parent Folder"
-                                TextWrapping="Wrap" />
-                            <TextBlock
-                                x:Name="LocalResourceBannerDetail"
-                                FontSize="11"
-                                Foreground="{ThemeResource WedgedSecondaryTextBrush}"
-                                TextTrimming="CharacterEllipsis" />
-                        </StackPanel>
-
-                        <Button
-                            x:Name="AuthorizeFolderBannerButton"
-                            Grid.Column="2"
-                            Padding="10,5"
-                            VerticalAlignment="Center"
-                            AutomationProperties.AutomationId="AuthorizeFolderBannerButton"
-                            AutomationProperties.Name="Authorize Parent Folder"
-                            Click="OnAuthorizeParentFolderClick"
-                            Content="Authorize Folder"
-                            CornerRadius="7"
-                            Style="{StaticResource AccentButtonStyle}" />
-
-                        <Button
-                            Grid.Column="3"
-                            VerticalAlignment="Center"
-                            Click="OnDismissLocalBannerClick"
-                            Style="{StaticResource WedgedMicroIconButtonStyle}">
-                            <FontIcon FontSize="10" Glyph="&#xE711;" />
-                        </Button>
-                    </Grid>
-                </Border>
-
-                <!-- PWA Install Availability Hint Banner -->
-                <Border
+                    MaxWidth="540"
+                    HorizontalAlignment="Center"
                     x:Name="PwaHintBanner"
                     Padding="12,9"
-                    Background="{ThemeResource WedgedBannerFillBrush}"
-                    BorderBrush="{ThemeResource WedgedCapsuleStrokeBrush}"
+                    Background="{ThemeResource WedgedFloatingAcrylicBrush}"
+                    BorderBrush="{ThemeResource WedgedFloatingStrokeBrush}"
                     BorderThickness="1"
-                    CornerRadius="12"
+                    CornerRadius="8"
                     Visibility="Collapsed">
                     <Grid ColumnSpacing="10">
                         <Grid.ColumnDefinitions>
@@ -650,12 +289,11 @@
                                 x:Name="PwaBannerTitleText"
                                 FontSize="12"
                                 FontWeight="SemiBold"
-                                Text="Install as Standalone App" />
+                                TextTrimming="CharacterEllipsis" />
                             <TextBlock
                                 x:Name="PwaBannerSubtitleText"
                                 FontSize="11"
                                 Foreground="{ThemeResource WedgedSecondaryTextBrush}"
-                                Text="Create a dedicated Windows app shortcut with its own window."
                                 TextTrimming="CharacterEllipsis" />
                         </StackPanel>
 
@@ -665,15 +303,14 @@
                             Padding="10,5"
                             VerticalAlignment="Center"
                             AutomationProperties.AutomationId="PwaBannerInstallButton"
-                            AutomationProperties.Name="Install Web App Now"
                             Click="OnInstallPwaClick"
-                            Content="Install"
-                            CornerRadius="7"
+                            CornerRadius="4"
                             Style="{StaticResource AccentButtonStyle}" />
 
                         <Button
                             Grid.Column="3"
                             VerticalAlignment="Center"
+                            x:Name="PwaDismissButton"
                             Click="OnDismissPwaBannerClick"
                             Style="{StaticResource WedgedMicroIconButtonStyle}">
                             <FontIcon FontSize="10" Glyph="&#xE711;" />
@@ -681,42 +318,147 @@
                     </Grid>
                 </Border>
             </StackPanel>
-
-            <!-- ============================================================== -->
-            <!-- NARROW MODE (< 760dip): Continuous Hero Morph Overview & Pill   -->
-            <!-- Z-Order: DrawerScrim -> NarrowTabDrawer -> FloatingCapsule      -->
-            <!-- so the capsule rises and morphs straight into the active row!   -->
-            <!-- ============================================================== -->
-
-            <!-- Drawer Backdrop Scrim (Opacity driven by continuous drawerProgress) -->
-            <Border
-                x:Name="DrawerScrim"
-                Background="{ThemeResource WedgedScrimBrush}"
-                IsHitTestVisible="False"
-                Opacity="0"
-                PointerPressed="OnDrawerScrimPointerPressed" />
-
-            <!-- Narrow Mode Isomorphic Tab Overview Layer (Unfolds around morphing capsule) -->
-            <controls:IsomorphicTabDrawer
-                x:Name="NarrowTabDrawer"
-                Height="540"
-                MaxWidth="560"
-                HorizontalAlignment="Stretch"
-                VerticalAlignment="Bottom"
-                IsHitTestVisible="False"
-                Visibility="Collapsed" />
-
         </Grid>
 
-        <controls:UnifiedAddressBar x:Name="AddressBar" Grid.ColumnSpan="2" />
+        <!-- ================================================================== -->
+        <!-- 2. EXPOSED PAGE SCRIM WHILE LIFTED (Tap visible page to close!)  -->
+        <!-- ================================================================== -->
+        <Border
+            x:Name="PageDimScrim"
+            Background="{ThemeResource WedgedPageDimBrush}"
+            IsHitTestVisible="False"
+            Visibility="Collapsed"
+            PointerPressed="OnExposedPageScrimPressed" />
 
         <!-- ================================================================== -->
-        <!-- AUTO-REVEALING FRAMELESS TOP-RIGHT WINDOW CONTROLS PILL             -->
-        <!-- Hidden at rest; glides in on top-right hover or top-edge swipe down -->
+        <!-- 3. ONE PANEL, TWO POSES + CONTINUOUS TRANSFORMING CHROME CANVAS   -->
+        <!-- ================================================================== -->
+        <Canvas x:Name="ChromeStageCanvas">
+
+            <!-- THE SINGLE UNIFIED PANEL (Mica when docked, Fluent Sheet Acrylic when lifted) -->
+            <Border
+                x:Name="BrowserPanel"
+                Padding="0"
+                AutomationProperties.AutomationId="BrowserPanel"
+                Background="Transparent"
+                UseLayoutRounding="False">
+                <Grid>
+                    <Border x:Name="PanelSheet" Background="{ThemeResource WedgedPanelSheetAcrylicBrush}"
+                            BorderBrush="{ThemeResource WedgedViewportFrameStrokeBrush}"
+                            BorderThickness="1" IsHitTestVisible="False" />
+                    <Border x:Name="DockDivider" BorderBrush="{ThemeResource WedgedViewportFrameStrokeBrush}"
+                            BorderThickness="0,0,1,0" IsHitTestVisible="False" />
+                    <!-- Vertical Toolbar Partition Zone inside the continuous sidebar surface (07 §3) -->
+                    <Border
+                        x:Name="VerticalColumnSurface"
+                        Width="76"
+                        Margin="0"
+                        HorizontalAlignment="Left"
+                        VerticalAlignment="Stretch"
+                        Background="{ThemeResource WedgedVerticalColumnTintBrush}"
+                        BorderBrush="{ThemeResource WedgedHairlineBrush}"
+                        BorderThickness="0,0,1,0"
+                        IsHitTestVisible="False"
+                        Visibility="Collapsed" />
+
+                    <!-- Free-edge grab handle while lifted (Never requires starting at screen edge) -->
+                    <Grid
+                        x:Name="PanelGrabHandle"
+                        Height="22"
+                        Margin="0,4"
+                        HorizontalAlignment="Stretch"
+                        VerticalAlignment="Top"
+                        AutomationProperties.AutomationId="PanelGrabHandle"
+                        Background="Transparent"
+                        Tapped="OnPanelGrabHandleTapped"
+                        Visibility="Collapsed">
+                        <Border
+                            Width="36"
+                            Height="4"
+                            HorizontalAlignment="Center"
+                            VerticalAlignment="Center"
+                            Background="{ThemeResource WedgedTertiaryTextBrush}"
+                            CornerRadius="2"
+                            Opacity="0.6" />
+                    </Grid>
+
+                    <!-- Sole Isomorphic Workspace Content (Pinned Tiles + Merged Pin Slot + Tab Tree + New Tab Row) -->
+                    <controls:WorkspaceTabTreeView x:Name="WorkspaceView" />
+                </Grid>
+            </Border>
+
+            <!-- Wide Sidebar Edge Resize & Collapse/Expand Handle -->
+            <Grid
+                x:Name="SidebarEdgeGrip"
+                Width="24"
+                AutomationProperties.AutomationId="SidebarToggleButton"
+                Background="Transparent"
+                PointerEntered="OnEdgeGripPointerEntered"
+                PointerExited="OnEdgeGripPointerExited"
+                Tapped="OnEdgeGripTapped">
+                <Border
+                    x:Name="SidebarEdgeGripPill"
+                    Width="4"
+                    Height="40"
+                    HorizontalAlignment="Center"
+                    VerticalAlignment="Center"
+                    Background="{ThemeResource WedgedTertiaryTextBrush}"
+                    CornerRadius="2"
+                    Opacity="0.28" />
+            </Grid>
+
+            <!-- Continuous Transforming Toolbar Controls (07 §3: Back · [Forward] · Spaces · More) -->
+            <Button
+                x:Name="BackButton"
+                AutomationProperties.AutomationId="BackButton"
+                Click="OnBackClick"
+                IsHoldingEnabled="True"
+                Holding="OnBackButtonHolding"
+                RightTapped="OnBackButtonRightTapped"
+                Style="{StaticResource WedgedToolbarButtonStyle}">
+                <FontIcon FontSize="15" Glyph="&#xE72B;" />
+            </Button>
+
+            <Button
+                x:Name="ForwardButton"
+                AutomationProperties.AutomationId="ForwardButton"
+                Click="OnForwardClick"
+                Style="{StaticResource WedgedToolbarButtonStyle}"
+                Visibility="Collapsed">
+                <FontIcon FontSize="15" Glyph="&#xE72A;" />
+            </Button>
+
+            <controls:SpaceSwitcherStrip
+                x:Name="HorizontalSpaceStrip"
+                AutomationProperties.AutomationId="HorizontalSpaceStrip"
+                Orientation="Horizontal" />
+
+            <controls:SpaceSwitcherStrip
+                x:Name="VerticalSpaceStrip"
+                UseLayoutRounding="False"
+                AutomationProperties.AutomationId="VerticalSpaceStrip"
+                Orientation="Vertical"
+                Visibility="Collapsed" />
+
+            <Button
+                x:Name="MoreButton"
+                AutomationProperties.AutomationId="MoreMenuButton"
+                Click="OnMoreButtonClick"
+                Style="{StaticResource WedgedToolbarButtonStyle}">
+                <FontIcon FontSize="16" Glyph="&#xE712;" />
+            </Button>
+        </Canvas>
+
+        <!-- ================================================================== -->
+        <!-- 4. SINGLE UNIFIED ROUNDED-RECTANGLE ADDRESS BAR (All 4 Combinations)-->
+        <!-- ================================================================== -->
+        <controls:UnifiedAddressBar x:Name="AddressBar" />
+
+        <!-- ================================================================== -->
+        <!-- 5. AUTO-REVEALING TOP-RIGHT WINDOW CONTROLS ISLAND (03 §1 & 07 §7) -->
         <!-- ================================================================== -->
         <controls:WindowCaptionOverlay
             x:Name="WindowCaptionOverlayControl"
-            Grid.ColumnSpan="2"
             VerticalAlignment="Top" />
     </Grid>
 </Page>

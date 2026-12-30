@@ -7,6 +7,7 @@ using Wedged.WinUI.Bridge;
 using Wedged.WinUI.Contracts;
 using Wedged.WinUI.Services;
 using Wedged.WinUI.Windows;
+using Windows.ApplicationModel.DataTransfer;
 
 namespace Wedged.WinUI;
 
@@ -20,6 +21,84 @@ public partial class App : Application
     public IWedgedCoreService CoreService { get; private set; } = new InMemoryFallbackCoreService();
     public IPlatformServiceRegistry? PlatformServices { get; private set; }
     public Window? MainWindowInstance { get; private set; }
+    public bool IsPrivateWindow { get; private set; }
+
+    public static void LaunchBrowserWindow(bool isPrivate)
+    {
+        var executable = Environment.ProcessPath ?? throw new InvalidOperationException("Missing browser executable.");
+        using var child = Process.Start(new ProcessStartInfo(executable)
+        {
+            UseShellExecute = false,
+            ArgumentList = { isPrivate ? "--private" : "--new-window" }
+        });
+    }
+
+    private static DataTransferManager? _shareManager;
+    private static string _shareTitle = string.Empty;
+    private static Uri? _shareUri;
+
+    public static void ShowSystemShareUi(Window window, string title, string url)
+    {
+        var hwnd = WinRT.Interop.WindowNative.GetWindowHandle(window);
+        var uri = new Uri(url, UriKind.Absolute);
+        ClearShareRequest();
+        _shareManager = DataTransferManagerInterop.GetForWindow(hwnd);
+        _shareUri = uri;
+        _shareTitle = string.IsNullOrWhiteSpace(title) ? url : title;
+        _shareManager.DataRequested += OnDataRequested;
+        try { DataTransferManagerInterop.ShowShareUIForWindow(hwnd); }
+        catch
+        {
+            ClearShareRequest();
+            throw;
+        }
+    }
+
+    private static void OnDataRequested(DataTransferManager sender, DataRequestedEventArgs args)
+    {
+        try
+        {
+            if (_shareUri is not { } uri) return;
+            var data = args.Request.Data;
+            data.Properties.Title = _shareTitle;
+            data.SetText(uri.AbsoluteUri);
+            if (uri.Scheme is "https" or "http") data.SetWebLink(uri);
+        }
+        finally { ClearShareRequest(); }
+    }
+
+    private static void ClearShareRequest()
+    {
+        if (_shareManager != null) _shareManager.DataRequested -= OnDataRequested;
+        _shareManager = null;
+        _shareUri = null;
+        _shareTitle = string.Empty;
+    }
+
+    private static string CreatePrivateUserData()
+    {
+        var root = Directory.CreateTempSubdirectory("Wedged-Private-");
+        // WebView2 may keep files open briefly after controllers close. Run after
+        // the last window, including the watchdog's Environment.Exit path.
+        AppDomain.CurrentDomain.ProcessExit += (_, _) =>
+        {
+            for (var attempt = 0; attempt < 30; attempt++)
+            {
+                try
+                {
+                    root.Delete(recursive: true);
+                    return;
+                }
+                catch (DirectoryNotFoundException) { return; }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    if (attempt == 29) Debug.WriteLine(ex);
+                    else Thread.Sleep(100);
+                }
+            }
+        };
+        return Path.Combine(root.FullName, "UserData");
+    }
 
     private DispatcherQueue? _uiDispatcher;
     private bool _shellReady;
@@ -177,8 +256,9 @@ public partial class App : Application
     protected override async void OnLaunched(LaunchActivatedEventArgs args)
     {
         var arguments = Environment.GetCommandLineArgs().Skip(1).ToArray();
-        var userDataDir = ActivationRouter.FindOption(arguments, "user-data-dir");
-        var customDb = ActivationRouter.FindOption(arguments, "db-path");
+        IsPrivateWindow = arguments.Contains("--private", StringComparer.OrdinalIgnoreCase);
+        var userDataDir = IsPrivateWindow ? CreatePrivateUserData() : ActivationRouter.FindOption(arguments, "user-data-dir");
+        var customDb = IsPrivateWindow ? ":memory:" : ActivationRouter.FindOption(arguments, "db-path");
         PlatformServiceRegistry InitializeServices()
         {
             var dbPath = customDb ?? Path.Combine(userDataDir ?? AppPaths.DefaultProfile, "wedged.db");
@@ -189,7 +269,7 @@ public partial class App : Application
         }
 
         // Only a PWA launch needs the profile to pick and stamp its window.
-        var pwaId = ActivationRouter.FindOption(arguments, "pwa");
+        var pwaId = IsPrivateWindow ? null : ActivationRouter.FindOption(arguments, "pwa");
         var services = pwaId == null ? null : InitializeServices();
         Window window = services != null && CoreService.ListPwaApps().FirstOrDefault(p => p.Id == pwaId) is { } app
             ? ((PwaService)services.Pwa).CreateWindow(app)
@@ -250,6 +330,7 @@ public partial class App : Application
             e.Cancel = true;
             if (_closing) return;
             _closing = true;
+            ClearShareRequest();
             if (!pwas.HasWindows) ArmExitFallback(800);
             try
             {

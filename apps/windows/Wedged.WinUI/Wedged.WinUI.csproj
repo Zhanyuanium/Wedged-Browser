@@ -58,10 +58,15 @@
     <Manifest Include="$(ApplicationManifest)" />
   </ItemGroup>
 
-  <!-- Native Rust Core FFI DLL copied alongside the executable when built -->
-  <ItemGroup Condition="Exists('Native\wedged_ffi.dll')">
-    <Content Include="Native\wedged_ffi.dll" Link="wedged_ffi.dll" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  <ItemGroup>
+    <Content Include="Native\wedged_ffi.dll" Link="wedged_ffi.dll" TargetPath="wedged_ffi.dll"
+             CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
   </ItemGroup>
+
+  <Target Name="RequireWedgedCore" BeforeTargets="BeforeBuild"
+          Condition="'$(DesignTimeBuild)' != 'true' and !Exists('$(MSBuildProjectDirectory)\Native\wedged_ffi.dll')">
+    <Error Text="Missing Native\wedged_ffi.dll. Run scripts/build-rust-and-bindings.ps1 from the repository root before building Wedged.WinUI." />
+  </Target>
 
   <ItemGroup Condition="'$(DisableMsixProjectCapabilityAddedByProject)'!='true' and '$(EnableMsixTooling)'=='true'">
     <ProjectCapability Include="Msix" />
