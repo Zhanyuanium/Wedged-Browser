@@ -158,8 +158,8 @@ function chunk(type, data) {
   return Buffer.concat([header, data]);
 }
 
-function desktop(entry, folder) {
-  const source = entry.sources.desktop = "source/desktop/" + entry.id + ".svg";
+function desktop(entry, folder, macRender) {
+  const source = entry.sources.windows = "source/desktop/" + entry.id + ".svg";
   const windowsRender = windowsRenderer(source, entry.id);
   const win = "dist/windows/" + folder;
   entry.windows = [ico(win + "/AppIcon.ico", windowsRender, [16, 24, 32, 48, 64, 128, 256])];
@@ -173,7 +173,9 @@ function desktop(entry, folder) {
     "LockScreenLogo.scale-200": 48, "AppIcon-512": 512,
   })) entry.windows.push(save(win + "/" + name + ".png", windowsRender(size)));
 
-  const render = renderer(source);
+  // macOS 26/27 applies the system Liquid Glass squircle mask; feed the full-bleed opaque master.
+  entry.sources.macos = entry.sources.mobile;
+  const render = macRender;
   const mac = "dist/macos/" + folder;
   const iconset = mac + "/AppIcon.iconset";
   const appiconset = mac + "/AppIcon.appiconset";
@@ -201,8 +203,7 @@ function densitySet(root, type, name, dp, render) {
     save(`${root}/${type}-${density}/${name}.png`, render(dp * factors[i])));
 }
 
-function mobile(entry, folder, suffix, scale) {
-  const render = renderer(entry.sources.mobile);
+function mobile(entry, folder, suffix, scale, render = renderer(entry.sources.mobile)) {
   const ios = entry.ios = "dist/ios/AppIcon" + suffix + ".appiconset";
   const base = { idiom: "universal", platform: "ios", size: "1024x1024" };
   save(ios + "/any.png", render(1024));
@@ -256,8 +257,9 @@ try {
       mobile: "source/mobile/" + id + ".svg",
       monochrome: "source/monochrome/" + id + "-mono.svg",
     } };
-    if (id.endsWith("-classic")) desktop(entry, folder);
-    mobile(entry, folder, suffix, scale);
+    const fullBleed = renderer(entry.sources.mobile);
+    if (id.endsWith("-classic")) desktop(entry, folder, fullBleed);
+    mobile(entry, folder, suffix, scale, fullBleed);
     catalog.variants.push(entry);
   }
   for (const item of JSON.parse(readFileSync(catalog.monochromeManifest, "utf8"))) monochrome(item);

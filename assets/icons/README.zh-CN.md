@@ -16,7 +16,7 @@ Wedged（`app.doubao.wedged`）的标志取自一封夹在微启门扉间的信�
 
 每款图标都有对应的 `-mono` 单色版。Windows 和 macOS 菜单栏还提供系统字形 `wedged-glyph-mono`，共六款。[catalog.json](catalog.json) 中的路径均相对于本目录。
 
-Windows 的两款桌面图标都缩小了留白。计入光晕后，任务栏图标的宽高各约占画布的 93%，大磁贴约占 89%。macOS 保留 SVG 母稿的原始留白。
+Windows 的两款桌面图标基于 `source/desktop/` 自由轮廓母稿收紧了留白：计入光晕后，任务栏图标的宽高各约占画布的 93%，大磁贴约占 89%。macOS 应用图标遵循 macOS 26/27 Liquid Glass 统一圆角矩形（squircle）规范，与 iOS `any.png` 一致改用 `source/mobile/` 铺满画布的不透明 RGB 母稿，交由系统直接裁切圆角矩形，消除双重留白。
 
 ## 复现构建
 
@@ -30,8 +30,8 @@ bun assets/icons/scripts/build-icons.mjs
 
 ## 目录结构
 
-- `source/desktop/` 存放两份桌面母稿，`source/mobile/` 存放五份铺满画布的移动母稿，`source/monochrome/` 存放六份白色单色母稿及清单。
+- `source/desktop/` 存放两份供 Windows 使用的自由轮廓桌面母稿，`source/mobile/` 存放五份供 iOS、Android 及 macOS 应用图标使用的铺满画布不透明母稿，`source/monochrome/` 存放六份白色单色母稿及清单。
 - `dist/windows/` 提供内嵌 PNG 帧的 ICO 和 WinUI/MSIX 资源。`monochrome/` 下的 light 表示白色图形，dark 表示黑色图形，PNG 按像素尺寸分目录存放。
-- `dist/macos/` 提供 iconset、ICNS 和 Xcode 应用图标集。512 pt 的 @2x 槽位对应 1024 像素。菜单栏默认使用 `menubar/WedgedMenuBar.imageset`，同级目录提供五款主题模板。
+- `dist/macos/` 提供铺满画布的不透明 RGB iconset、ICNS 和 Xcode 应用图标集，由系统统一裁切圆角矩形。512 pt 的 @2x 槽位对应 1024 像素。菜单栏默认使用 `menubar/WedgedMenuBar.imageset`，同级目录提供五款主题模板。
 - `dist/ios/` 提供五套 iPhone 与 iPad 通用图标集。每套包含不透明 RGB 默认图和透明背景的白色 tinted 图，均为 1024 像素。
 - `dist/android/` 按款式提供启动器 mipmap 和 Play 商店图标。`monochrome/drawable-*` 使用 108 dp 画布，按各款轮廓将 SVG 居中缩放至 64%～68%，确保图形位于直径 66 dp 的安全圆内。共用的 `notification/` 采用 24 dp 系统字形。
