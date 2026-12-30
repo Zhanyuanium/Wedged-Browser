@@ -46,6 +46,7 @@ import app.doubao.wedged.core.*
 import app.doubao.wedged.devtools.AndroidDevToolsService
 import app.doubao.wedged.localfiles.DocumentSource
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 
 @Composable
 internal fun BrowserSession.Panels(
@@ -119,7 +120,7 @@ internal fun BrowserSession.Panels(
         val inspecting = panel == Panel.Inspector
         AnimatedVisibility(
             visible = inspecting,
-            modifier = Modifier.align(Alignment.BottomEnd),
+            modifier = Modifier.align(Alignment.BottomEnd).imePadding(),
             enter = if (stage.wide) slideInHorizontally(spatial) { it } else slideInVertically(spatial) { it },
             exit = if (stage.wide) slideOutHorizontally(spatial) { it } else slideOutVertically(spatial) { it },
         ) {
@@ -1290,6 +1291,7 @@ private fun BrowserSession.Inspector(stage: Stage) {
     val target = current()?.takeIf { it.owner.id == core.viewModel.value.activeTabId }
     var attempt by remember { mutableIntStateOf(0) }
     var openError by remember(target) { mutableStateOf<String?>(null) }
+    var opening by remember(target) { mutableStateOf(false) }
     if (panel == Panel.Inspector) {
         val lifecycle = (LocalActivity.current as? androidx.lifecycle.LifecycleOwner)?.lifecycle
         var resumed by remember(lifecycle) { mutableStateOf(lifecycle == null) }
@@ -1313,25 +1315,43 @@ private fun BrowserSession.Inspector(stage: Stage) {
                 return@LaunchedEffect
             }
             openError = null
+            opening = true
             try {
-                tools.open(target)
-            } catch (e: CancellationException) {
-                throw e
-            } catch (e: Exception) {
-                tools.close()
-                openError = e.message ?: "无法连接到当前页面"
+                for (retry in 0..2) {
+                    if (retry > 0) delay(250)
+                    if (panel != Panel.Inspector || !resumed || current()?.owner?.id != target.owner.id) {
+                        return@LaunchedEffect
+                    }
+                    try {
+                        tools.open(target)
+                        return@LaunchedEffect
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (e: Exception) {
+                        tools.close()
+                        if (retry == 2) openError = e.message ?: "无法连接到当前页面"
+                    }
+                }
+            } finally {
+                opening = false
             }
         }
     }
     var fraction by remember { mutableFloatStateOf(0.5f) }
     var dragging by remember { mutableStateOf(false) }
-    val settled by animateFloatAsState(fraction, MaterialTheme.motionScheme.defaultSpatialSpec())
     val wide = stage.wide
+    val density = LocalDensity.current
+    val imeOpen = WindowInsets.ime.getBottom(density) > stage.bottom + 24f * stage.density
+    val settled by animateFloatAsState(
+        if (!wide && imeOpen) maxOf(fraction, 0.86f) else fraction,
+        MaterialTheme.motionScheme.defaultSpatialSpec(),
+    )
     val width = if (wide) Modifier.fillMaxWidth(0.42f) else Modifier.fillMaxWidth()
     val visible = if (wide) 1f else (if (dragging) fraction else settled).coerceIn(0f, 1f)
+    val effectiveVisible = if (!wide && imeOpen) maxOf(visible, 0.86f) else visible
     Surface(
         modifier = width
-            .fillMaxHeight(visible)
+            .fillMaxHeight(effectiveVisible)
             .graphicsLayer {
                 if (wide) translationX = motion.backProgress * size.width
                 else translationY = motion.backProgress * size.height
@@ -1339,7 +1359,11 @@ private fun BrowserSession.Inspector(stage: Stage) {
         color = MaterialTheme.colorScheme.surfaceContainerLow,
         shadowElevation = 8.dp,
     ) {
-        Column(Modifier.safeDrawingPadding()) {
+        Column(
+            Modifier.windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal))
+                .then(if (wide || effectiveVisible > 0.88f) Modifier.statusBarsPadding() else Modifier)
+                .then(if (!imeOpen) Modifier.navigationBarsPadding() else Modifier),
+        ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1376,7 +1400,7 @@ private fun BrowserSession.Inspector(stage: Stage) {
                 }
             }
             val failure = errorMessage ?: openError
-            if (frontend == null && target != null && failure != null) {
+            if (!opening && frontend == null && target != null && failure != null) {
                 Column(
                     modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,

@@ -24,6 +24,7 @@ import app.doubao.wedged.core.*
 import app.doubao.wedged.localfiles.LocalDocument
 import app.doubao.wedged.motion.BrowserMotionController
 import app.doubao.wedged.motion.NEW_TAB_SENTINEL_ID
+import app.doubao.wedged.webview.AndroidWebViewHost
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -54,7 +55,8 @@ private class ViewportScroll(val motion: BrowserMotionController) : NestedScroll
 }
 
 @Composable
-private fun BrowserSession.BindSurface(host: WebViewHost) {
+private fun BrowserSession.BindSurface(host: WebViewHost): WebViewLease? {
+    val mounted = remember(this, host) { mutableStateMapOf<String, WebViewLease>() }
     val projects = services.localProjects
     if (projects != null) {
         LaunchedEffect(this, projects) {
@@ -66,7 +68,6 @@ private fun BrowserSession.BindSurface(host: WebViewHost) {
     // Keep document listeners alive with their pooled WebView. Replacing a listener on a
     // live document can crash Chromium when the old page posts its pagehide message.
     LaunchedEffect(this, host) {
-        val mounted = mutableMapOf<String, WebViewLease>()
         val mountedExternal = mutableMapOf<WebViewLease, String>()
         fun bindDocument(target: WebViewLease, document: LocalDocument, load: Boolean) {
             if (mountedExternal[target] == document.host) return
@@ -84,15 +85,15 @@ private fun BrowserSession.BindSurface(host: WebViewHost) {
             val activeId = model.activeTabId
             Triple(activeId, retry, activeId?.let { documents?.tabs?.get(it) })
         }.collectLatest { (id, _, document) ->
-            lease = null
+            val existing = mounted[id]?.takeIf(host::isCurrent)
+            lease = existing
             motion.resetScroll()
             val tab = model.tab ?: return@collectLatest
             if (id != tab.id) return@collectLatest
-            mounted[id]?.takeIf(host::isCurrent)?.let { existing ->
+            if (existing != null) {
                 if (document != null && tab.url == "about:blank") {
                     try { bindDocument(existing, document, load = true) } catch (e: Exception) { report(e) }
                 }
-                lease = existing
                 return@collectLatest
             }
             val owner = SurfaceOwner(profile, id, SurfaceRole.Tab)
@@ -181,6 +182,25 @@ private fun BrowserSession.BindSurface(host: WebViewHost) {
             }
         }
     }
+
+    // A tab switch can recompose before the snapshotFlow collector runs.
+    val active = mounted[model.activeTabId]?.takeIf(host::isCurrent)
+    val extensions = services.extensions
+    if (active != null && extensions != null) {
+        LaunchedEffect(host, active, extensions) {
+            host.leases.collect { live ->
+                // A popup can take and release the last slot within a single StateFlow emission.
+                if (live.size < WebViewHost.MAX_SLOTS && active in live && host.isCurrent(active) &&
+                    active.owner.id == core.viewModel.value.activeTabId &&
+                    live.none { it.owner.role == SurfaceRole.ExtensionBackground } &&
+                    core.viewModel.value.extensions.any { it.enabled && it.hasBackground }
+                ) {
+                    try { extensions.attach(active) } catch (e: Exception) { report(e) }
+                }
+            }
+        }
+    }
+    return active
 }
 
 @Composable
@@ -192,21 +212,28 @@ internal fun BrowserSession.Pages(
     inspecting: Boolean,
 ) {
     val host = services.webViewHost
-    if (host != null) BindSurface(host)
-    val target = current()
+    val target = if (host != null) BindSurface(host) else null
     val scroll = remember(target) { ViewportScroll(motion) }
     val density = LocalDensity.current
     val start = with(density) { maxOf(layout.webStartInsetPx, stage.safeLeftInsetPx).toDp() }
-    val inspectorWidth by animateFloatAsState(
-        targetValue = if (inspecting) 0.42f else 0f,
+    val wideSplit by animateFloatAsState(
+        targetValue = if (stage.wide && inspecting) 0.42f else 0f,
         animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
-        label = "Inspector split",
+        label = "Inspector width",
     )
-    val end = with(density) { (stage.safeRightInsetPx - inspectorWidth * stage.width).coerceAtLeast(0f).toDp() }
+    val narrowSplit by animateFloatAsState(
+        targetValue = if (!stage.wide && inspecting) 0.5f else 0f,
+        animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+        label = "Inspector height",
+    )
+    val end = with(density) { (stage.safeRightInsetPx - wideSplit * stage.width).coerceAtLeast(0f).toDp() }
+    LaunchedEffect(host, target, inspecting, stage.wide) {
+        if (target != null && host is AndroidWebViewHost) host.requestViewportLayout(target)
+    }
 
     val settled = motion.isMotionSettled
     val topClearanceDp = layout.settledTopClearanceDp
-    val bottomClearanceDp = layout.settledBottomClearanceDp
+    val bottomClearanceDp = if (!stage.wide && inspecting) 8 else layout.settledBottomClearanceDp
     LaunchedEffect(target, settled, topClearanceDp, bottomClearanceDp) {
         if (settled && target != null && host != null) {
             host.updateViewportClearance(target, topClearanceDp, bottomClearanceDp)
@@ -228,8 +255,8 @@ internal fun BrowserSession.Pages(
 
     Box(
         modifier = Modifier
-            .fillMaxWidth(1f - inspectorWidth.coerceIn(0f, 0.42f))
-            .fillMaxHeight()
+            .fillMaxWidth(1f - wideSplit.coerceIn(0f, 0.42f))
+            .fillMaxHeight(1f - narrowSplit.coerceIn(0f, 0.5f))
             .padding(start = start, end = end)
             .clipToBounds()
             .graphicsLayer {

@@ -9,6 +9,7 @@ import androidx.lifecycle.LifecycleObserver
 import androidx.lifecycle.LifecycleOwner
 import app.doubao.wedged.core.*
 import java.io.File
+import java.io.IOException
 import java.lang.reflect.Proxy
 import java.nio.file.Files
 import kotlinx.coroutines.CancellationException
@@ -100,6 +101,7 @@ class CdpTest {
         tabId: String = "tab-1",
         url: String = "https://site.example/app",
         title: String = "Target Tab",
+        isLoading: Boolean = false,
     ): BrowserViewModel {
         val tab = TabNode(
             id = tabId,
@@ -109,7 +111,7 @@ class CdpTest {
             url = url,
             isPinned = false,
             isActive = true,
-            isLoading = false,
+            isLoading = isLoading,
             canGoBack = false,
             canGoForward = false,
             isMuted = false,
@@ -234,6 +236,25 @@ class CdpTest {
         assertEquals("site", selectedTarget("[$hidden,$related]", page))
         assertEquals("moved", selectedTarget("[$active]", page))
         assertEquals("moved", selectedTarget("[$hidden,$attached,$active]", page))
+    }
+
+    @Test fun loadingFallbackRequiresOneUnattachedNonHiddenPage() {
+        val url = "https://site.example/start"
+        val blank = """{"id":"blank","type":"page","url":"about:blank","visible":true}"""
+        val other = """{"id":"other","type":"page","url":"https://other.example/","active":true}"""
+        val unknown = """{"id":"unknown","type":"page","url":"https://new.example/"}"""
+        val hidden = """{"id":"hidden","type":"page","url":"about:blank","description":"{\"visible\":false}"}"""
+        val attached = """{"id":"busy","type":"page","url":"about:blank","attached":true}"""
+        val inspector = """{"id":"self","type":"page","url":"https://devtools.wedged.local/"}"""
+        fun loading(json: String) = selectedTarget(json, url, allowSingleLoadingFallback = true)
+
+        assertThrows(IllegalStateException::class.java) { selectedTarget("[$blank]", url) }
+        assertEquals("blank", loading("[$blank,$hidden,$attached,$inspector]"))
+        assertEquals("unknown", loading("[$unknown]"))
+        for (targets in listOf("[$hidden,$attached]", "[$blank,$other]", "[$unknown,$other]")) {
+            val failure = assertThrows(IllegalStateException::class.java) { loading(targets) }
+            assertEquals("Selected page unavailable", failure.message)
+        }
     }
 
     @Test fun fallbackExcludesAuxiliaryPagesInvalidUrlsAndMalformedIds() {
@@ -403,6 +424,7 @@ class CdpTest {
             val owner = FakeLifecycleOwner()
             val debuggingCalls = mutableListOf<Boolean>()
             val releasedLeases = mutableListOf<WebViewLease>()
+            var discoveryAttempts = 0
 
             val service = AndroidDevToolsService(
                 root = dir,
@@ -412,12 +434,14 @@ class CdpTest {
                 profile = "Wedged",
                 mainDispatcher = Dispatchers.Unconfined,
                 ioDispatcher = Dispatchers.Unconfined,
+                discoveryRetryDelayMs = 0L,
                 setDebuggingEnabled = { debuggingCalls += it },
                 releaseLease = { releasedLeases += it },
                 transportFactory = {
                     object : DevToolsTransport {
                         override fun discover(path: String): String {
                             assertTrue(debuggingCalls.last())
+                            discoveryAttempts++
                             throw failureToThrow
                         }
                         override fun connect(id: String, listener: WebSocketListener): WebSocket =
@@ -432,6 +456,7 @@ class CdpTest {
             assertEquals(failureToThrow.javaClass, caught!!.javaClass)
             assertEquals(failureToThrow.message, caught.message)
             assertEquals(failureToThrow.message, service.errorMessage.value)
+            assertEquals(if (failureToThrow is IllegalStateException) 6 else 1, discoveryAttempts)
             assertFalse("Debugging must be disabled synchronously on ${failureToThrow.javaClass.simpleName}",
                 debuggingCalls.last())
             assertFalse(AndroidDevToolsService.isDebuggingActive)
@@ -439,6 +464,59 @@ class CdpTest {
             assertEquals(SurfaceRole.DevTools, releasedLeases.single().owner.role)
             assertNull(service.frontend.value)
         }
+    }
+
+    @Test fun discoveryRetriesCanceledAndMissingTargetsWithTheLatestLoadingState() = withTempDir { dir ->
+        val model = MutableStateFlow(sampleViewModel())
+        val host = FakeWebViewHost()
+        val tab = host.seed(SurfaceOwner("Wedged", "tab-1", SurfaceRole.Tab))
+        val owner = FakeLifecycleOwner()
+        val events = mutableListOf<String>()
+        var attempts = 0
+        val service = AndroidDevToolsService(
+            root = dir,
+            core = fakeCore(model),
+            host = host,
+            owner = owner,
+            profile = "Wedged",
+            mainDispatcher = Dispatchers.Unconfined,
+            ioDispatcher = Dispatchers.Unconfined,
+            discoveryRetryDelayMs = 0L,
+            setDebuggingEnabled = { events += "debug=$it" },
+            releaseLease = { events += "release" },
+            transportFactory = {
+                object : DevToolsTransport {
+                    override fun discover(path: String): String = when (path) {
+                        "/json/version" -> {
+                            if (++attempts == 1) throw IOException("Canceled")
+                            """{"Revision":"@${"a".repeat(40)}"}"""
+                        }
+                        "/json" -> {
+                            if (attempts == 3) model.value = sampleViewModel(isLoading = true)
+                            """[{"id":"loading","type":"page","url":"about:blank"}]"""
+                        }
+                        else -> error("Unexpected path: $path")
+                    }
+                    override fun connect(id: String, listener: WebSocketListener): WebSocket = error("Unexpected connect")
+                    override fun close() { events += "transport closed" }
+                }
+            },
+            attachFrontend = { _, _, id, _, _, _ ->
+                events += "bound=$id"
+                emptyList()
+            },
+        )
+        try {
+            runBlocking { service.open(tab) }
+            assertEquals(3, attempts)
+            assertNull(service.errorMessage.value)
+        } finally {
+            service.onDestroy(owner)
+        }
+        assertEquals(
+            listOf("debug=false", "debug=true", "bound=loading", "transport closed", "release", "debug=false"),
+            events,
+        )
     }
 
     @Test fun redirectDuringDiscoveryKeepsLeaseButVirtualNavigationAndPauseRevokeAccess() = withTempDir { dir ->

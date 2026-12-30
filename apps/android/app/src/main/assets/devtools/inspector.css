@@ -99,6 +99,7 @@ pre { white-space: pre-wrap; margin: 4px 10px 10px; }
 .match { text-decoration: underline; text-decoration-color: var(--primary); }
 form { border-top: 1px solid var(--border); color: var(--primary); }
 form input { color: var(--ink); }
+#repl { flex: none; }
 .log { padding: 5px 10px; border-bottom: 1px solid var(--border); white-space: pre-wrap; overflow-wrap: anywhere; }
 .log[data-level=Error], .failed { color: var(--error); }
 .log[data-level=Warn] { color: var(--warn); }

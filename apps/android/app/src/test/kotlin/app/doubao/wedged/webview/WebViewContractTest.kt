@@ -310,6 +310,71 @@ class WebViewContractTest {
         }
     }
 
+    @Test fun switchingTabsRefreshesOnlyTheSameProfileBackgroundBeforeDevToolsUsesLru() {
+        fun verify(backgroundProfile: String, protectBing: Boolean, expectedVictim: String) {
+            val pool = SurfacePool<SurfaceOwner>()
+            val evicted = mutableListOf<SurfaceOwner>()
+            fun acquire(id: String, role: SurfaceRole, profile: String = "personal") = checkNotNull(
+                pool.acquire(
+                    owner = SurfaceOwner(profile, id, role),
+                    protected = { it.id == "github" || (protectBing && it.id == "bing") },
+                    destroy = { evicted += it },
+                ) { lease, _ -> lease.owner },
+            )
+
+            val bing = acquire("bing", SurfaceRole.Tab)
+            val background = acquire("background", SurfaceRole.ExtensionBackground, backgroundProfile)
+            val github = acquire("github", SurfaceRole.Tab)
+            pool.touch(bing) // The background is now oldest, so touching GitHub alone would evict it.
+            touchLeaseWithExtensions(pool, github)
+            val inspector = acquire("inspector", SurfaceRole.DevTools)
+
+            assertEquals(expectedVictim, evicted.single().id)
+            assertTrue(pool.isCurrent(github))
+            assertTrue(pool.isCurrent(inspector))
+            assertEquals(expectedVictim != "bing", pool.isCurrent(bing))
+            assertEquals(expectedVictim != "background", pool.isCurrent(background))
+        }
+
+        verify("personal", protectBing = false, expectedVictim = "bing")
+        verify("personal", protectBing = true, expectedVictim = "background")
+        verify("work", protectBing = false, expectedVictim = "background")
+    }
+
+    @Test fun reloadMaskClearsOnCommitFallbackAndEveryMainFrameExit() {
+        val url = "https://example.org"
+        fun verify(finish: SurfaceLoadState.(Long) -> Unit) {
+            var visible = false
+            val state = SurfaceLoadState { visible = it }
+            val previous = state.onPageStarted()
+            state.beginReloadMask()
+            state.onVisualCommitComplete(previous)
+            state.onRestoreFallbackTimeout(previous)
+            assertTrue(visible)
+            val version = state.onPageStarted()
+            state.onReceivedError(false)
+            state.onReceivedHttpError(false)
+            assertTrue(state.reloadingMask)
+            assertFalse(state.restoring)
+            state.finish(version)
+            assertFalse(state.reloadingMask)
+            assertFalse(visible)
+        }
+
+        verify { onVisualCommitComplete(it) }
+        verify { onReceivedError(true) }
+        verify { onReceivedHttpError(true) }
+        verify { onDownloadIntercepted(url) }
+        verify { onStop() }
+        verify { onUnbind() }
+        verify { onExplicitLoadOrNavigate() }
+        verify {
+            assertTrue(onPageFinished(url, url, url))
+            assertTrue(reloadingMask)
+            onRestoreFallbackTimeout(it)
+        }
+    }
+
     @Test fun downloadStopsRestoreAndConsumesOnlyItsImmediateMainFrameAbort() {
         val state = SurfaceLoadState()
         val url = "https://example.org/file"

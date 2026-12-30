@@ -1,6 +1,7 @@
 package app.doubao.wedged.ui
 
 import androidx.compose.foundation.*
+import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -11,6 +12,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -19,25 +21,33 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.toAndroidRect
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.LayoutCoordinates
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
-import app.doubao.wedged.motion.BrowserMotionController
+import androidx.core.view.ViewCompat
 import app.doubao.wedged.core.*
+import app.doubao.wedged.motion.BrowserMotionController
+import app.doubao.wedged.motion.releaseVelocity
 import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.abs
+import kotlin.math.roundToInt
 
 private const val PIN_GRID_COLUMNS = 4
 
@@ -232,21 +242,94 @@ private fun PanelGrabber(
     }
 }
 
+internal data class WideSidebarHandleGeometry(
+    val touchLeftPx: Float,
+    val touchRightPx: Float,
+    val topPx: Float,
+    val heightPx: Float,
+    val indicatorStartInBoxPx: Float,
+    val exclusionBounds: IntRect?,
+) {
+    // Keep the pixel calculation independent of the Android framework on the JVM.
+    val exclusionRect: android.graphics.Rect?
+        get() = exclusionBounds?.toAndroidRect()
+}
+
+internal fun computeWideSidebarHandleGeometry(
+    webStartInsetPx: Float,
+    safeLeftInsetPx: Float,
+    systemGestureLeftPx: Float,
+    viewportHeightPx: Float,
+    density: Float,
+): WideSidebarHandleGeometry {
+    val heightPx = minOf(180f * density, viewportHeightPx).coerceAtLeast(1f)
+    val topPx = ((viewportHeightPx - heightPx) / 2f).coerceAtLeast(0f)
+    val nearEdge = webStartInsetPx <= maxOf(safeLeftInsetPx, systemGestureLeftPx) + 20f * density
+    val touchLeftPx = if (nearEdge) 0f else (webStartInsetPx - 16f * density).coerceAtLeast(0f)
+    val touchRightPx = if (nearEdge) {
+        maxOf(
+            webStartInsetPx + 16f * density,
+            safeLeftInsetPx + 32f * density,
+            systemGestureLeftPx + 16f * density,
+        )
+    } else {
+        webStartInsetPx + 16f * density
+    }
+    // Only the visible grip needs to clear the cutout. The hit target reaches the physical edge.
+    val indicatorCenterXPx = maxOf(webStartInsetPx, safeLeftInsetPx + 10f * density)
+    val exclusionBounds = if (touchLeftPx <= systemGestureLeftPx) {
+        val top = topPx.roundToInt()
+        IntRect(
+            left = 0,
+            top = top,
+            right = maxOf(touchRightPx, systemGestureLeftPx).roundToInt(),
+            bottom = minOf((topPx + heightPx).roundToInt(), top + (200f * density).toInt()),
+        )
+    } else null
+    return WideSidebarHandleGeometry(
+        touchLeftPx = touchLeftPx,
+        touchRightPx = touchRightPx,
+        topPx = topPx,
+        heightPx = heightPx,
+        indicatorStartInBoxPx = (indicatorCenterXPx - touchLeftPx - 2f * density).coerceAtLeast(0f),
+        exclusionBounds = exclusionBounds,
+    )
+}
+
 @Composable
 private fun BrowserSession.WideSidebarEdgeHandle(
     stage: Stage,
     webStartInsetPx: Float,
 ) {
-    val handleWidthDp = 32.dp
-    val handleLeft = (webStartInsetPx - 16f * stage.density).coerceAtLeast(stage.safeLeftInsetPx)
+    val hostView = LocalView.current
+    val density = LocalDensity.current
+    val geo = computeWideSidebarHandleGeometry(
+        webStartInsetPx = webStartInsetPx,
+        safeLeftInsetPx = stage.safeLeftInsetPx,
+        systemGestureLeftPx = WindowInsets.systemGestures.getLeft(density, LocalLayoutDirection.current).toFloat(),
+        viewportHeightPx = stage.height,
+        density = stage.density,
+    )
+    SideEffect {
+        ViewCompat.setSystemGestureExclusionRects(hostView, listOfNotNull(geo.exclusionRect))
+    }
+    DisposableEffect(hostView) {
+        onDispose { ViewCompat.setSystemGestureExclusionRects(hostView, emptyList()) }
+    }
     val currentStage by rememberUpdatedState(stage)
     val currentCollapsible by rememberUpdatedState(sidebarCollapsible)
 
-    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
+    Box(Modifier.fillMaxSize(), contentAlignment = AbsoluteAlignment.TopLeft) {
         Box(
             modifier = Modifier
-                .requiredSize(handleWidthDp, 180.dp)
-                .graphicsLayer { translationX = handleLeft }
+                .requiredSize(
+                    width = with(density) { (geo.touchRightPx - geo.touchLeftPx).toDp() },
+                    height = with(density) { geo.heightPx.toDp() },
+                )
+                .graphicsLayer {
+                    translationX = geo.touchLeftPx
+                    translationY = geo.topPx
+                }
                 .systemGestureExclusion()
                 .onGloballyPositioned { zones.sidebarHandle = it.boundsInRoot() }
                 .pointerInput(Unit) {
@@ -257,25 +340,48 @@ private fun BrowserSession.WideSidebarEdgeHandle(
                     )
                 }
                 .pointerInput(Unit) {
+                    val velocity = VelocityTracker()
+                    var downTimeMs = 0L
                     var startWidthPx = 0f
                     var dragAccumPx = 0f
                     var pendingCollapse = false
                     try {
                         detectDragGestures(
-                            onDragStart = {
+                            orientationLock = Orientation.Horizontal,
+                            shouldAwaitTouchSlop = { true },
+                            onDragStart = { down, trigger, overSlop ->
                                 motion.beginSidebarResize()
                                 startWidthPx = if (collapsed) currentStage.safeLeftInsetPx else currentStage.panelWidthPx
-                                dragAccumPx = 0f
+                                // The first drag callback only reports travel beyond touch slop.
+                                dragAccumPx = trigger.position.x - down.position.x - overSlop.x
                                 pendingCollapse = collapsed
+                                downTimeMs = down.uptimeMillis
+                                velocity.resetTracking()
+                                velocity.addPosition(downTimeMs, Offset.Zero)
                             },
                             onDrag = { change, dragAmount ->
                                 change.consume()
                                 dragAccumPx += dragAmount.x
-                                val rawWidthDp = ((startWidthPx + dragAccumPx - currentStage.safeLeftInsetPx).coerceAtLeast(0f)) / currentStage.density
+                                velocity.addPosition(change.uptimeMillis, Offset(dragAccumPx, 0f))
+                                val rawWidthDp = (startWidthPx + dragAccumPx - currentStage.safeLeftInsetPx)
+                                    .coerceAtLeast(0f) / currentStage.density
                                 pendingCollapse = motion.dragSidebarTo(rawWidthDp, currentCollapsible)
                                 if (!pendingCollapse && collapsed) collapsed = false
                             },
-                            onDragEnd = {
+                            onDragEnd = { up ->
+                                dragAccumPx += up.position.x - up.previousPosition.x
+                                if (collapsed && pendingCollapse && dragAccumPx > 0f) {
+                                    velocity.addPosition(up.uptimeMillis, Offset(dragAccumPx, 0f))
+                                    val speed = releaseVelocity(
+                                        tracked = velocity.calculateVelocity().x,
+                                        distance = dragAccumPx,
+                                        elapsedMs = up.uptimeMillis - downTimeMs,
+                                        released = true,
+                                    )
+                                    // Match the pager's 180 ms projection for short outward flicks.
+                                    val projectedPx = dragAccumPx + speed * 0.18f
+                                    pendingCollapse = projectedPx < COLLAPSE_DRAG_THRESHOLD_DP * currentStage.density
+                                }
                                 collapsed = pendingCollapse && currentCollapsible
                                 motion.endSidebarResize(collapsed)
                             },
@@ -287,11 +393,12 @@ private fun BrowserSession.WideSidebarEdgeHandle(
                         motion.endSidebarResize(collapsed)
                     }
                 },
-            contentAlignment = Alignment.Center,
+            contentAlignment = AbsoluteAlignment.CenterLeft,
         ) {
             Box(
                 modifier = Modifier
                     .size(width = 4.dp, height = 46.dp)
+                    .graphicsLayer { translationX = geo.indicatorStartInBoxPx }
                     .clip(CircleShape)
                     .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
             )

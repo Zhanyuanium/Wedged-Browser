@@ -74,6 +74,16 @@ export function consolePanel(call, on) {
     logs.scrollTop = logs.scrollHeight;
   }
 
+  function revealInput() {
+    requestAnimationFrame(() => {
+      if (byId("console").hidden || document.activeElement !== input) return;
+      scrollToEnd();
+      input.scrollIntoView({ block: "nearest" });
+    });
+  }
+  input.addEventListener("focus", revealInput);
+  window.visualViewport?.addEventListener("resize", revealInput);
+
   function filtered(row) {
     return level.value !== "All" && row.dataset.level !== level.value;
   }

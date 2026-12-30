@@ -29,6 +29,7 @@ import app.doubao.wedged.core.TabMemoryTier
 import app.doubao.wedged.core.WebViewLease
 import app.doubao.wedged.downloads.dispositionFileName
 import java.util.UUID
+import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -37,7 +38,9 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
@@ -63,21 +66,25 @@ internal fun isSurfaceProtected(
 }
 
 /**
- * Tracks `restoring`, `loading`, `pending`, and document generation so cancellation, error pages,
+ * Tracks the preview mask, loading, pending navigation, and document generation so cancellation, error pages,
  * intercepted navigations, or redirect / `replaceState` URL mismatches always reset state and
  * never leave a static preview covering a live WebView.
  */
 internal class SurfaceLoadState(
     initialLoading: Boolean = false,
-    private val onRestoringChanged: ((Boolean) -> Unit)? = null,
+    private val onPreviewMaskChanged: ((Boolean) -> Unit)? = null,
 ) {
-    var restoring: Boolean = false
-        private set(value) {
+    private enum class PreviewMask { Restore, Reload }
+
+    private var mask: PreviewMask? = null
+        set(value) {
             if (field != value) {
                 field = value
-                onRestoringChanged?.invoke(value)
+                onPreviewMaskChanged?.invoke(value != null)
             }
         }
+    val restoring get() = mask == PreviewMask.Restore
+    val reloadingMask get() = mask == PreviewMask.Reload
     var loading: Boolean = initialLoading
         private set
     var document: Long = 0L
@@ -93,25 +100,31 @@ internal class SurfaceLoadState(
 
     fun beginRestore(targetUrl: String?, currentViewUrl: String?): Boolean {
         if (pageUrl(targetUrl) == null || pageUrl(currentViewUrl) != null) {
-            restoring = false
+            onRestoreAborted()
             return false
         }
-        restoring = true
+        mask = PreviewMask.Restore
         return true
     }
 
+    fun beginReloadMask() {
+        // Invalidate callbacks from the previous load even before onPageStarted arrives.
+        document++
+        mask = PreviewMask.Reload
+    }
+
     fun onRestoreAborted() {
-        restoring = false
+        if (restoring) mask = null
     }
 
     fun onExplicitLoadOrNavigate() {
         downloadUrl = null
-        restoring = false
+        mask = null
     }
 
     fun onStop() {
         pending = null
-        restoring = false
+        mask = null
         loading = false
     }
 
@@ -119,9 +132,7 @@ internal class SurfaceLoadState(
         pending = action
         val address = url.toHttpUrlOrNull()
         if (address == null) {
-            pending = null
-            restoring = false
-            loading = false
+            abortPrepare()
             return null
         }
         return address
@@ -134,15 +145,11 @@ internal class SurfaceLoadState(
     }
 
     fun abortPrepare() {
-        pending = null
-        restoring = false
-        loading = false
+        onStop()
     }
 
     fun onMainFrameOverrideIntercepted() {
-        pending = null
-        restoring = false
-        loading = false
+        onStop()
     }
 
     fun onDownloadIntercepted(url: String, nowMillis: Long = System.nanoTime() / 1_000_000) {
@@ -171,21 +178,19 @@ internal class SurfaceLoadState(
 
     fun onVisualCommitComplete(requestId: Long) {
         if (requestId == document) {
-            restoring = false
+            mask = null
         }
     }
 
     fun onReceivedError(isForMainFrame: Boolean): Boolean {
         if (!isForMainFrame) return false
-        pending = null
-        restoring = false
-        loading = false
+        onStop()
         return true
     }
 
     fun onReceivedHttpError(isForMainFrame: Boolean): Boolean {
         if (!isForMainFrame) return false
-        restoring = false
+        mask = null
         loading = false
         return true
     }
@@ -194,22 +199,20 @@ internal class SurfaceLoadState(
         loading = false
         val matched = pageUrl(finishedUrl) != null && finishedUrl == sourceUrl && finishedUrl == viewUrl
         if (!matched) {
-            restoring = false
+            mask = null
         }
         return matched
     }
 
     fun onRestoreFallbackTimeout(version: Long) {
         if (version == document) {
-            restoring = false
+            mask = null
         }
     }
 
     fun onUnbind() {
         downloadUrl = null
-        pending = null
-        restoring = false
-        loading = false
+        onStop()
     }
 }
 
@@ -266,6 +269,18 @@ internal data class ViewportClearance private constructor(val top: Int, val bott
     """.trimIndent()
 }
 
+// Changing the page background here would interfere with Dark Reader's native dark theme detection.
+private const val DARK_READER_READY =
+    "!!(document.querySelector('style.darkreader') || document.documentElement?.hasAttribute('data-darkreader-scheme'))"
+
+internal suspend fun WebView.awaitVisualState(version: Long) = suspendCancellableCoroutine<Unit> { result ->
+    postVisualStateCallback(version, object : WebView.VisualStateCallback() {
+        override fun onComplete(requestId: Long) {
+            result.resume(Unit)
+        }
+    })
+}
+
 /** Per-acquisition callbacks. No callback follows a view into its next generation. */
 internal class BrowserSurface(
     val lease: WebViewLease,
@@ -291,13 +306,16 @@ internal class BrowserSurface(
     private var checkpoint: SavedPage? = null
     private var scroll: NavigationHistorySnapshot? = null
     private var cosmetic: AutoCloseable? = null
+    private val isDarkReaderActive get() = core.viewModel.value.extensions.any {
+        it.enabled && it.name.contains("Dark Reader", ignoreCase = true)
+    }
     private var prepare: Job? = null
     private var enabled = false
     private var muted = false
     private var navigation: Job? = null
-    var restoring by mutableStateOf(false)
+    var showingPreviewMask by mutableStateOf(false)
         private set
-    private val loadState = SurfaceLoadState { restoring = it }
+    private val loadState = SurfaceLoadState { showingPreviewMask = it }
     private val loading get() = loadState.loading
     private val document get() = loadState.document
     private val pending get() = loadState.pending
@@ -332,8 +350,8 @@ internal class BrowserSurface(
                 if (valid()) publish()
             }
         }
-        view.onSettled = { if (valid()) refreshPreview() }
-        view.beforeDetach = { if (valid()) refreshPreview() }
+        view.onSettled = { if (valid() && !showingPreviewMask) refreshPreview() }
+        view.beforeDetach = view.onSettled
         if (owner.role == SurfaceRole.Tab || owner.role == SurfaceRole.Pwa) {
             downloadService?.let(::bindDownloads)
             bindings.observeMedia {
@@ -562,7 +580,15 @@ internal class BrowserSurface(
         if (index !in 0 until list.size) return
         val url = pageUrl(list.getItemAtIndex(index)?.url) ?: return
         prepareDocument(url) {
-            if (offset == 0) view.reload() else view.goBackOrForward(offset)
+            if (action == Navigation.Reload) {
+                if (pageUrl(view.url) != null) {
+                    refreshPreview()
+                    loadState.beginReloadMask()
+                }
+                view.reload()
+            } else {
+                view.goBackOrForward(offset)
+            }
         }
     }
 
@@ -628,7 +654,7 @@ internal class BrowserSurface(
         applyViewportClearance()
     }
 
-    // The native viewport stays full size. Reapply the settled values once per new document.
+    // Reapply the settled values once per new document.
     private fun applyViewportClearance() {
         val target = clearance ?: return
         if (loading || appliedClearance == target || pageUrl(view.url) == null) return
@@ -768,13 +794,26 @@ internal class BrowserSurface(
         }
 
         override fun onPageCommitVisible(view: WebView, url: String?) {
-            if (restoring && valid() && (view.url == url || pageUrl(view.url) != null)) {
-                val expectedDocument = document
-                view.postVisualStateCallback(expectedDocument, object : WebView.VisualStateCallback() {
-                    override fun onComplete(requestId: Long) {
-                        if (valid()) loadState.onVisualCommitComplete(requestId)
+            if (!valid() || !showingPreviewMask || pageUrl(view.url) == null) return
+            val version = document
+            fun stillMasked() = valid() && document == version && showingPreviewMask
+            scope.launch {
+                view.awaitVisualState(version)
+                if (!stillMasked()) return@launch
+                if (isDarkReaderActive && requests.source?.toHttpUrlOrNull()?.host?.isVirtual() == false) {
+                    withTimeoutOrNull(900) {
+                        while (stillMasked()) {
+                            val ready = suspendCancellableCoroutine<Boolean> { result ->
+                                view.evaluateJavascript(DARK_READER_READY) { result.resume(it == "true") }
+                            }
+                            if (ready) break
+                            delay(16)
+                        }
                     }
-                })
+                    if (!stillMasked()) return@launch
+                    view.awaitVisualState(version)
+                }
+                if (stillMasked()) loadState.onVisualCommitComplete(version)
             }
         }
 
@@ -828,9 +867,9 @@ internal class BrowserSurface(
                 }
             }
             this@BrowserSurface.view.refreshAfterLayout()
-            if (restoring) {
+            if (showingPreviewMask) {
                 scope.launch {
-                    delay(500)
+                    delay(if (isDarkReaderActive) 1000L else 500L)
                     if (valid()) loadState.onRestoreFallbackTimeout(version)
                 }
             }

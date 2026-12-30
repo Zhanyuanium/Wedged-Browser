@@ -7,6 +7,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntRect
 import app.doubao.wedged.core.*
 import app.doubao.wedged.core.AddressAnchor.*
 import app.doubao.wedged.isExternalHtmlViewIntent
@@ -121,6 +123,58 @@ class ChromeTest {
                 }
             }
         }
+    }
+
+    @Test fun collapsedWideSidebarCoversPhysicalEdgeAndKeepsGripClearOfCutout() {
+        val density = 3f
+        val geo = computeWideSidebarHandleGeometry(
+            webStartInsetPx = 0f,
+            safeLeftInsetPx = 136f,
+            systemGestureLeftPx = 90f,
+            viewportHeightPx = 1224f,
+            density = density,
+        )
+        assertEquals(0f, geo.touchLeftPx, 0f)
+        assertEquals(232f, geo.touchRightPx, 0f)
+        assertEquals(342f, geo.topPx, 0f)
+        assertEquals(540f, geo.heightPx, 0f)
+        assertTrue(geo.touchLeftPx < 2f && 2f < geo.touchRightPx)
+        assertTrue(geo.topPx < 595f && 595f < geo.topPx + geo.heightPx)
+
+        // These are the exact integer bounds passed to the platform Rect constructor.
+        val bounds = requireNotNull(geo.exclusionBounds)
+        assertEquals(IntRect(0, 342, 232, 882), bounds)
+        assertTrue(bounds.contains(IntOffset(2, 595)))
+        assertTrue(bounds.height <= 600)
+        val indicatorCenterXPx = geo.touchLeftPx + geo.indicatorStartInBoxPx + 2f * density
+        assertEquals(166f, indicatorCenterXPx, 0f)
+    }
+
+    @Test fun expandedWideSidebarTracksTheDividerAndReleasesTheSystemEdge() {
+        val geo = computeWideSidebarHandleGeometry(
+            webStartInsetPx = 980f,
+            safeLeftInsetPx = 136f,
+            systemGestureLeftPx = 90f,
+            viewportHeightPx = 1224f,
+            density = 3f,
+        )
+        assertEquals(932f, geo.touchLeftPx, 0f)
+        assertEquals(1028f, geo.touchRightPx, 0f)
+        assertEquals(42f, geo.indicatorStartInBoxPx, 0f)
+        assertNull(geo.exclusionRect)
+    }
+
+    @Test fun wideSidebarCoversTheGestureInsetThroughTheEdgeThresholdInShortWindows() {
+        val geo = computeWideSidebarHandleGeometry(
+            webStartInsetPx = 150f,
+            safeLeftInsetPx = 0f,
+            systemGestureLeftPx = 90f,
+            viewportHeightPx = 400f,
+            density = 3f,
+        )
+        assertEquals(0f, geo.touchLeftPx, 0f)
+        assertEquals(400f, geo.heightPx, 0f)
+        assertEquals(IntRect(0, 0, 198, 400), geo.exclusionBounds)
     }
 
     @Test fun closedSidebarUsesTheSameLiftTravelAndFixedBottomButtonsAsNarrow() {

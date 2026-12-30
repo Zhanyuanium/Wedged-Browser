@@ -56,14 +56,20 @@ private fun HttpUrl.sharesDomain(other: HttpUrl): Boolean = try {
 
 private val targetId = Regex("[A-Za-z0-9_-]+")
 
-internal fun selectedTarget(json: String, pageUrl: String, expectedTitle: String? = null): String {
+internal fun selectedTarget(
+    json: String,
+    pageUrl: String,
+    expectedTitle: String? = null,
+    allowSingleLoadingFallback: Boolean = false,
+): String {
     val requested = pageUrl.toHttpUrlOrNull()
     check(requested != null || pageUrl.isLocalFile()) { "Unsupported inspection target" }
     require(requested?.isVirtualHost() != true)
     val eligible = Json.parseToJsonElement(json).jsonArray.map { it.jsonObject }.filter {
+        val url = it["url"]?.jsonPrimitive?.contentOrNull.orEmpty()
         it["type"]?.jsonPrimitive?.contentOrNull == "page" &&
             it["id"]?.jsonPrimitive?.contentOrNull?.matches(targetId) == true &&
-            isInspectable(it["url"]?.jsonPrimitive?.contentOrNull.orEmpty())
+            (isInspectable(url) || (allowSingleLoadingFallback && url == "about:blank"))
     }
     val exact = eligible.filter { it.getValue("url").jsonPrimitive.content == pageUrl }
     if (exact.size == 1) return exact.single().getValue("id").jsonPrimitive.content
@@ -97,7 +103,8 @@ internal fun selectedTarget(json: String, pageUrl: String, expectedTitle: String
             else -> 0
         }
     }
-    return pages.mapIndexed { index, target ->
+    val candidates = pages.mapIndexed { index, target ->
+        val url = target.getValue("url").jsonPrimitive.content
         val desc = parseDescription(target)
         val topAttached = target["attached"]?.jsonPrimitive?.booleanOrNull
         val descAttached = desc?.get("attached")?.jsonPrimitive?.booleanOrNull
@@ -114,20 +121,20 @@ internal fun selectedTarget(json: String, pageUrl: String, expectedTitle: String
             visibleFlag == false -> 0
             else -> 1
         }
-        val titleScore = if (!expectedTitle.isNullOrEmpty() &&
+        val titleScore = if (url != "about:blank" && !expectedTitle.isNullOrEmpty() &&
             target["title"]?.jsonPrimitive?.contentOrNull == expectedTitle
         ) 1 else 0
         Candidate(
             id = target.getValue("id").jsonPrimitive.content,
-            affinity = affinity(target.getValue("url").jsonPrimitive.content),
+            affinity = affinity(url),
             unattachedScore = if (unattached) 1 else 0,
             activeScore = activeScore,
             titleScore = titleScore,
             order = index,
         )
-    }.filter {
-        exact.isNotEmpty() || it.affinity > 0 || it.titleScore > 0 ||
-            (it.activeScore == 2 && it.unattachedScore == 1)
+    }
+    val match = candidates.filter {
+        exact.isNotEmpty() || it.affinity > 0 || it.titleScore > 0
     }.minWithOrNull(
         compareByDescending<Candidate> { it.affinity }
             .thenByDescending { if (exact.isEmpty()) it.titleScore else 0 }
@@ -135,7 +142,14 @@ internal fun selectedTarget(json: String, pageUrl: String, expectedTitle: String
             .thenByDescending { it.activeScore }
             .thenByDescending { it.titleScore }
             .thenBy { it.order },
-    )?.id ?: error("Selected page unavailable")
+    )
+    if (match != null) return match.id
+
+    // A navigating WebView may not report visibility yet. Never break a fallback tie by list order.
+    val minimumActivity = if (allowSingleLoadingFallback) 1 else 2
+    return candidates.singleOrNull {
+        it.unattachedScore == 1 && it.activeScore >= minimumActivity
+    }?.id ?: error("Selected page unavailable")
 }
 
 internal fun cdpRequest(path: String): Request {

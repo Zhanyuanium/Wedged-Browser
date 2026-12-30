@@ -303,7 +303,7 @@ private fun BrowserSession.Window(candidate: PwaManifestCandidate?) {
             val selectedSpace = visual?.takeIf { it.first == MotionTrack.Spaces }?.second
                 ?: model.activeSpaceId
 
-            Pages(stage, layout, swipeTabs, center, stage.wide && panel == Panel.Inspector)
+            Pages(stage, layout, swipeTabs, center, inspecting = panel == Panel.Inspector)
             NavigationTree(stage, layout, selectedSpace, rawPanelOpen)
             ToolbarAndSpaces(stage, layout, rawPanelOpen)
             AddressBar(
