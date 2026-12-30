@@ -61,8 +61,11 @@ To prevent premature victory claims, bifurcated UI regressions, and heavy fragil
 3. **Coordinator Adversarial Interrogation Gate**: Upon receiving any completion report, the coordinator agent **must never** merge or report success immediately. It must first interrogate: (a) **untested blind spots** across postures and input devices, (b) **physical Kill List eradication** in both source and compiled outputs, and (c) **end-to-end real-device evidence paths** across live networks and OS entry points.
 4. **Do & Kill List Dispatch Protocol**: Every task brief and acceptance review pairs an explicit **Do List** (required user-facing behaviors) with a **Kill List** (deprecated UI copy, retired entries such as `Authorize Local Projects`, text-character pseudo-icons, dead buttons, and prohibited `[STORE-GATE]` symbols that must be physically zeroed out).
 
-### 5.2 Standardized Pilot Preflight Checklist
-All independent QA sign-offs must fill out **[`docs/verification/preflight-checklist.md`](./verification/preflight-checklist.md)** row by row (`[PASS / FAIL / BLOCKED]` + mandatory artifact/video/screenshot evidence paths) across Matrix A (Preferences & Postures), Matrix B (Multi-Input & 120Hz Video Motion), and Matrix C (End-to-End Functional Hard Links & Kill List). Any unverified row or `FAIL` blocks merge.
+### 5.2 Standardized Pilot Preflight Checklist & Mandatory Hardware `HUMAN-GATE`
+All independent QA sign-offs must fill out **[`docs/verification/preflight-checklist.md`](./verification/preflight-checklist.md)** row by row (`[PASS / FAIL / BLOCKED / HUMAN-GATE]` + mandatory artifact/video/screenshot evidence paths) across Matrix A (Preferences & Postures), Matrix B (Multi-Input & 120Hz Video Motion), and Matrix C (End-to-End Functional Hard Links & Kill List). Any unverified row or `FAIL` blocks merge.
+
+- **Hardware `HUMAN-GATE`**: For physical inputs that OS automation frameworks cannot synthesize (most notably **macOS 27 physical direct-touch screens**), automated QA **must never** grant a final merge sign-off on mouse/pointer coverage alone. Mark the row **`HUMAN-GATE`** and require an explicit human touch-device verification before merging to `main`.
+- **Zero Zombie-Process Hygiene**: Every test/QA run (especially macOS XCUITest / iOS Simulator / Windows AppX UI runs) must explicitly terminate all spawned test runners, simulators, and automation sessions before finishing so no runaway process holds "Automation Running" or burns host CPU.
 
 ### 5.3 Thin Local One-Command Verification Scripts
 No heavy UI test frameworks or brittle automation harnesses are permitted. Machine-verifiable hard gates (compilation, unit tests, lints, and static/binary Kill List scans) are enforced through four thin scripts:

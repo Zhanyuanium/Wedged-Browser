@@ -61,8 +61,11 @@
 3. **主代理对抗式盘问闸门**：主代理收到完工汇报**严禁直接合入报喜**，合入前必先盘问三项硬指标：① **未测盲区**（未覆盖的偏好/姿态组合与输入设备）；② **旧物物理清扫**（源码与构建产物中的 Kill List 是否已彻底归零）；③ **端到端真链路结果**（真公网、真实 Dark Reader、真文件下载、本地文件直开、DevTools、外部冷启 PWA 的实测证据路径）。
 4. **正负清单派发制（Do & Kill List）**：每次迭代任务必须同时立清正向必达的用户态标准（**Do List**）与负向必须物理拔除的旧残留黑名单（**Kill List**，如已取缔的 `Authorize Local Projects` 本地项目菜单项/授权横幅、文字字符充当 UI 图标、无响应死按钮及商店包越界私有符号）。
 
-### 5.2 标准化《飞行员起飞前检查单》
-独立 QA 代理必须逐行实测填写 **[`docs/zh-CN/verification/preflight-checklist.md`](./verification/preflight-checklist.md)**（英文主版见 [`docs/verification/preflight-checklist.md`](../verification/preflight-checklist.md)），对 A（偏好与姿态组合矩阵）、B（多输入与 120Hz 手感录屏矩阵）、C（真机端到端功能硬链路与 Kill List）逐项给出 `[PASS / FAIL / BLOCKED]` 并附上证据路径；缺证据或任一项 `FAIL` 一律阻断合并。
+### 5.2 标准化《飞行员起飞前检查单》与硬件 `HUMAN-GATE` 必过关
+独立 QA 代理必须逐行实测填写 **[`docs/zh-CN/verification/preflight-checklist.md`](./verification/preflight-checklist.md)**（英文主版见 [`docs/verification/preflight-checklist.md`](../verification/preflight-checklist.md)），对 A（偏好与姿态组合矩阵）、B（多输入与 120Hz 手感录屏矩阵）、C（真机端到端功能硬链路与 Kill List）逐项给出 `[PASS / FAIL / BLOCKED / HUMAN-GATE]` 并附上证据路径；缺证据或任一项 `FAIL` 一律阻断合并。
+
+- **硬件人工必过关（`HUMAN-GATE`）**：对于系统自动化框架物理上无法合成的真实硬件输入（最典型如 **macOS 27 实体触屏**），独立 QA **严禁**仅凭鼠标/指针通过就签发最终合并放行，必须显式标为 **`HUMAN-GATE`** 并经真人实机手测确认后方可合入 `main`。
+- **零僵尸进程纪律**：任何构建测试与 QA 轮次（尤其是 macOS XCUITest / iOS 模拟器 / Windows UI 自动化）结束前必须显式关闭并清理全部测试 Runner、模拟器与自动化会话，绝不遗留高 CPU 占用或「自动化正在运行」挂起进程。
 
 ### 5.3 轻薄本地一键门禁脚本（杜绝重型 Harness）
 严禁引入重型测试框架或脆弱 UI 自动化套壳；仅将机器可确定性判定的编译、单测、静态检查与二进制 Kill List 扫描收敛为 4 个轻薄脚本：
