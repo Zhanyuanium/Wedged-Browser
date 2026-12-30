@@ -8,17 +8,20 @@ This is the frozen design of the browser chrome on all four platforms. It define
 
 ---
 
-## 1. One Panel, Two Widths
+## 1. One Panel, Two Poses
 
-The wide sidebar and the narrow tab list are **the same object**: same content, same order, same row design, same gestures. Only the way it opens differs.
+The sidebar and the tab list are **the same object**: same content, same order, same row design, same gestures. It has two poses, and only one instance may ever exist.
 
-| | Wide | Narrow |
+| | Docked | Lifted |
 | :--- | :--- | :--- |
-| **Opens by** | Sliding in from the side; the edge handle resizes, collapses and reopens it | Pulling the address capsule away from its screen edge |
-| **Page while open** | Beside the panel | Still visible as a strip on the far side of the panel |
+| **Where** | Wide layout only, at the side | Narrow layout, and the wide layout while the sidebar is closed |
+| **Opens by** | Edge handle, shortcut or menu | Pulling the address capsule away from its screen edge, or scrolling on it with two fingers |
+| **Page while open** | Beside the panel | Still visible around the panel |
 | **Closes by** | Edge handle, shortcut or menu | Tapping the visible page, dragging the panel handle back, dragging the merged address row back, or choosing a tab |
 
-- The narrow panel **must never cover the whole page**, and closing it must never require a drag that starts at a screen edge.
+- **A wide window without its sidebar behaves exactly like the narrow layout**: same Back · address · More group, same capsule, same swipes, same scroll-minimizing. The group is centered with a limited width (reference: 420), and so is the lifted panel, which rises around it. Back and More do not move while the panel is pulled.
+- **Never build a second panel for the wide layout.** Showing the sidebar while the panel is lifted moves the same object to the side, keeping its Space, scroll position and running velocity. **If the sidebar is wide enough for the rail, the panel lands directly in the rail layout**: moving, making room and turning the toolbar share one progress. Landing first and turning afterwards is not acceptable.
+- The lifted panel **must never cover the whole page**, and closing it must never require a drag that starts at a screen edge.
 - The panel has no top button row and no shield button. Its only parts are the address bar, pinned tiles, tab tree, New Tab row and toolbar.
 - Pinned tiles sit next to the address bar. With the address bar at the bottom, the list also gravitates to the bottom; tab order never reverses.
 
@@ -30,10 +33,10 @@ Both are stored in the shared core settings and apply to wide and narrow alike.
 | Preference | Values |
 | :--- | :--- |
 | **Address bar style** | **Separate** (default) · **Merged into tab** |
-| **Address bar position** | **Bottom** (default) · **Top**. The horizontal toolbar stays at the bottom in both cases |
+| **Address bar position** | **Bottom** (default) · **Top**. The horizontal toolbar stays at the bottom in both cases, including the wide layout without its sidebar |
 
 - **Separate**: the address bar shows only the address; the list shows only titles, with the active row highlighted.
-- **Merged into tab**: the active row *is* the address bar and shows title plus address on two lines. It docks to the list edge instead of scrolling out of view. When the panel is closed, the same object becomes the address capsule.
+- **Merged into tab**: the active row *is* the address bar and shows title plus address on two lines. It docks to the list edge instead of scrolling out of view, and **while docked it is the scrolling edge**: rows dissolve before they reach it and never show through it. When the panel is closed, the same object becomes the address capsule.
 - **Pinned tabs in Merged style**: a pinned tile has no row, so opening one unfolds a temporary active row next to its tile. The row disappears when the user returns to a normal tab. In Separate style the tile is simply highlighted.
 
 ### 2.2 One object in every state
@@ -52,14 +55,16 @@ Both are stored in the shared core settings and apply to wide and narrow alike.
 
 | Form | When | Layout |
 | :--- | :--- | :--- |
-| **Horizontal** | Default | Back · Spaces · More, along the bottom of the panel |
-| **Vertical** | The user drags the sidebar wide, or the device reserves a side strip (iPhone Duo) | A full-height column: Back · Forward · Spaces · More. A wide window becomes three clean columns: toolbar, list, page |
+| **Horizontal: capsules** | Default | Back · Spaces · More, floating along the bottom of the panel |
+| **Vertical: rail** | The user drags the sidebar wide, or the device reserves a side strip (iPhone Duo) | A full-height rail: Back · Forward · Spaces · More. A wide window becomes three clean columns: toolbar, list, page |
 
+- **Capsules float, the rail is part of the structure.** The rail itself carries the material. **Back, Forward and More keep a visible button shape**, drawn as a light fill without their own blur or shadow. **The Space strip has no shell**: only the selected Space keeps a background, and a pointer reveals one on hover.
+- The rail runs the full height of the panel and shares its outer corners. Items are centered in it and wide enough for short Space names (reference: rail 72–84, item 60–68).
 - The switch is automatic, with hysteresis so it cannot flicker (reference: vertical from 350, back to horizontal below 325). It is not a user setting.
-- **Forward** is a separate button in the vertical toolbar, present only while forward navigation is possible. In the horizontal toolbar it is in Back's long-press / right-click menu, which also lists history.
-- **Transformation, never a cross-fade**: Back rises first; the Spaces strip folds from right to left into the selected Space while More follows its edge; the same square then unfolds from bottom to top, and the address bar settles last. The sequence is one interruptible progress value and runs exactly in reverse.
-- **The sidebar is one continuous surface**: its outer edge never moves during the transformation. The vertical toolbar is a zone inside it that the list makes room for, not a second panel appearing beside it.
-- **iPhone Duo**: the vertical toolbar lives in the system side strip below the camera and status area, and the address capsule has the page edge to itself. Follow the system safe area for the side; never hard-code left or right.
+- **Forward** is a separate button in the vertical toolbar, present only while forward navigation is possible. **Its arrival never moves the Spaces**: only the top edge of the strip gives way, and the selected Space stays at the height it has without Forward. In the horizontal toolbar it is in Back's long-press / right-click menu, which also lists history.
+- **Transformation, never a cross-fade**: Back rises first; the Spaces strip folds from right to left into the selected Space while More follows its edge; the same square then unfolds from bottom to top while the strip's shell dissolves into the rail, and the address bar settles last. The sequence is one interruptible progress value and runs exactly in reverse.
+- **The sidebar is one continuous surface**: its outer edge never moves during the transformation. The rail is a zone inside it that the list makes room for, not a second panel appearing beside it. List content travels in **one direction only** from its old position to its new one, even though both ends of the list move.
+- **iPhone Duo**: the whole system side strip is the rail, with the camera and status area at its head. It lies over the page rather than inside a sidebar, so the page background continues beneath it and its inner edge dissolves progressively instead of ending in a line. The address capsule has the page edge to itself. Follow the system safe area for the side; never hard-code left or right.
 
 ## 4. Space Switcher
 
@@ -75,7 +80,7 @@ Both are stored in the shared core settings and apply to wide and narrow alike.
 | :--- | :--- | :--- |
 | Horizontal swipe on the address bar | Switch tab | Switch Space |
 | Horizontal swipe on the list | — | Switch Space |
-| Vertical drag on the address bar (narrow) | Open the panel | Close the panel |
+| Vertical drag, or two-finger scroll, on the address bar (not while docked) | Open the lifted panel | Close the lifted panel |
 | Tap on the address bar | Edit (restore first if minimized) | Edit |
 | Long press / right-click on the address bar | Page menu | Page menu |
 
@@ -102,13 +107,13 @@ Structure is shared; material, shape, type, icons and controls are native.
 
 | Platform | Standard |
 | :--- | :--- |
-| **Windows** | Fluent Design. Mica for the panel, Acrylic for floating chrome, standard list selection with the accent indicator, Fluent corner radii. **The address bar is a rounded rectangle in every state, not a capsule.** Caption buttons follow [03](./03-responsive-ux-and-motion.md) §1 |
-| **macOS** | Liquid Glass. The sidebar floats and the page background continues beneath it. Window controls are the **native traffic lights at the top left**: beside a top address bar, on their own row otherwise, and at the head of the vertical toolbar. **They stay on the same pixel while the toolbar transforms.** With the sidebar hidden they are hidden too, and return as a floating glass island at that same spot, mirroring the Windows caption island ([03](./03-responsive-ux-and-motion.md) §1) |
-| **iOS / iPadOS** | Liquid Glass capsules with a top progressive blur |
-| **Android** | Material 3 Expressive tonal surfaces, shapes and motion. Do not imitate glass |
+| **Windows** | Fluent Design. Mica for the panel, Acrylic for floating chrome, standard list selection with the accent indicator, Fluent corner radii. The rail uses the same selection style as the tab list, with the indicator in the Space color. **The address bar is a rounded rectangle in every state, not a capsule.** Caption buttons follow [03](./03-responsive-ux-and-motion.md) §1 |
+| **macOS** | Liquid Glass. The sidebar floats and the page background continues beneath it. Its corners are concentric with the capsules inside: panel radius = capsule radius + margin. A hairline separates the rail from the list. Window controls are the **native traffic lights at the top left**: beside a top address bar, on their own row otherwise, and centered at the head of the rail. **They stay on the same pixel while the toolbar transforms.** With the sidebar hidden they are hidden too, and return as a floating glass island at that same spot, mirroring the Windows caption island ([03](./03-responsive-ux-and-motion.md) §1) |
+| **iOS / iPadOS** | Liquid Glass capsules with a top progressive blur. The wide iPad layout follows macOS, without the traffic lights |
+| **Android** | Material 3 Expressive tonal surfaces, shapes and motion. The rail follows the Material navigation rail and is set apart by tone, not by a line. Do not imitate glass |
 
 - Use platform icon sets and controls. Text characters must not stand in for icons.
-- **Page background extends, page content avoids**: beneath the macOS sidebar and the iPhone Duo side strip, the page background fills to the window edge while content respects the inset. Where the web engine cannot extend it, extend the page edge outward by mirroring and blurring. Never leave an empty band.
+- **Page background extends, page content avoids**: beneath the macOS sidebar and the iPhone Duo side strip, the page background fills to the window edge while content respects the inset. Where the web engine cannot extend it, extend the page edge outward by mirroring and blurring. This is an engine fallback that should look the same, not a design option. Never leave an empty band.
 - **Scrolling edges dissolve**: wherever chrome content scrolls or pages past a boundary (tab lists, the sidebar, both Space strips, long menus), it fades out progressively and is never cut by a hard line. The effect appears only on sides that still have content and grows with the distance scrolled, so a list at its end is fully legible. Each platform chooses its own treatment, such as a progressive blur or an alpha fade (reference depth: 24).
 - **The window control island never covers a top address bar**: the bar gives way on that side and stays centered whenever there is room.
 - The page's own bottom controls must stay clear of the chrome. Update that clearance once per settled state, never per frame.
@@ -118,12 +123,15 @@ Structure is shared; material, shape, type, icons and controls are native.
 Verify on real devices, in addition to the gates in [06](./06-packaging-assets-and-verification.md):
 
 1. All four combinations of address bar style and position work in both wide and narrow layouts, including an active pinned tab.
-2. Frame-by-frame video of the toolbar transformation shows no cross-fade, no jump at the hand-over and no overlap with the address bar, in both directions and when interrupted. The sidebar's outer edge and the macOS traffic lights stay on the same pixel throughout.
+2. Frame-by-frame video of the toolbar transformation shows no cross-fade, no jump at the hand-over and no overlap with the address bar, in both directions and when interrupted. The sidebar's outer edge and the macOS traffic lights stay on the same pixel throughout, and list rows never reverse direction.
 3. During a tab swipe, no capsule leaves its slot, and its contents stay centered in every frame.
-4. The narrow panel can be closed one-handed without starting at a screen edge.
+4. The lifted panel can be closed one-handed without starting at a screen edge.
 5. With the keyboard open, the address bar and all visible suggestions are unobstructed.
 6. With 10 or more Spaces, both strips work by touch, touchpad and notched wheel.
 7. Every scrolling region dissolves at an edge that has more content and is crisp at an edge that does not, including during a Space swipe.
 8. The window control island on Windows and macOS works by pointer and by touch pull, and stays hidden otherwise.
 9. Switching between touch and pointer on the same device updates close buttons immediately.
-10. On iPhone Duo, both displays show no empty side band, and page content never sits beneath the toolbar.
+10. With the wide sidebar closed, pulling the capsule opens the panel, docking it moves the same panel to the side without a jump and, if the sidebar is wide enough, arrives in the rail layout in one uninterrupted motion. Only one panel exists in the view tree.
+11. In Merged style, no row is visible through the active row while it is docked to either edge of the list.
+12. On iPhone Duo, both displays show no empty side band, and page content never sits beneath the rail.
+13. When Forward appears or disappears, the selected Space in the rail stays on the same pixel.

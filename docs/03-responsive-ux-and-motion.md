@@ -14,6 +14,7 @@ flowchart LR
 
     Wide <-->|"Window Resize / Rotation (Zero WebView Teardown)"| Narrow
     Narrow <-->|"1:1 Vertical Scrub on Capsule"| Drawer
+    Wide <-->|"Sidebar Closed: Same Vertical Scrub"| Drawer
     Narrow -->|"1:1 Horizontal Scrub on Capsule"| SwitchTab["Live Dual-Viewport Tab Pan"]
     Drawer -->|"1:1 Horizontal Swipe Inside Drawer"| SwitchSpace["Continuous Space Paging"]
 ```
@@ -22,7 +23,8 @@ flowchart LR
 - **Zero-Chrome Edge-to-Edge Frameless Window**: The web viewport reaches 100% flush to the top window edge with **no persistent title bar of any kind**. Window controls form a **translucent floating island that is completely hidden at rest**: Minimize / Maximize / Close at the top right on Windows, and the traffic lights at the top left on macOS while the sidebar is hidden. The island glides in when the pointer reaches that corner's edge hotzone or a finger pulls inward from it, and withdraws shortly after the pointer leaves, after a short delay following a touch reveal, or on a tap elsewhere. Both platforms share the same behavior and timing, mirrored.
 - **Zen / Arc Pure Sidebar & Blank-Space Window Drag**: Consolidates the Omni-Bar, Spaces switcher, Pinned Tabs icon grid, and hierarchical vertical tab tree into a clean left sidebar (collapsible to edge hover). **The entire left sidebar acts as the native window drag canvas** (`Caption` non-client region), with interactive controls (address pill, buttons, pinned grid, tab list) layered above as `Passthrough` hit targets—every exposed blank area of the sidebar moves the window under **mouse drag**, while touch and precision-touchpad swipes switch Spaces ([07](./07-interaction-and-visual-design.md) §5). Non-client drag/passthrough rectangles **must recompute dynamically** after every Space switch, tab mutation, sidebar toggle, or resize so hit regions never drift.
 - Horizontal two-finger trackpad scroll or touch drag **over the sidebar** continuously pans real adjacent Spaces side-by-side (never a threshold-triggered instant swap).
-- Sidebar layout, the horizontal / vertical toolbar and menu contents are defined in **[07 — Interaction & Visual Design Standard](./07-interaction-and-visual-design.md)**.
+- **With the sidebar closed, Wide Mode uses the Narrow Mode group and gestures** described below, centered at a limited width. Pulling the capsule lifts the same panel object that docks as the sidebar; a separate wide popover is prohibited ([07](./07-interaction-and-visual-design.md) §1).
+- Sidebar layout, the horizontal capsules / vertical rail and menu contents are defined in **[07 — Interaction & Visual Design Standard](./07-interaction-and-visual-design.md)**.
 
 ### Narrow Mode (iOS Safari Compact Paradigm — Phone & Narrowed Desktop Window)
 Benchmarked directly against the **iOS Safari compact paradigm**, Narrow Mode pairs minimal chrome footprint with full safe-area respect:
@@ -42,7 +44,7 @@ Benchmarked directly against the **iOS Safari compact paradigm**, Narrow Mode pa
 Splitting the address bar into separate unrelated widgets (e.g., a detached floating command modal that looks foreign to the sidebar bar and bottom capsule) is **strictly prohibited**. Across all platforms, the address bar is **one single continuous visual object** morphing smoothly across four states:
 1. **`WideDocked`**: Resting in the left sidebar, at the top or bottom according to the user's preference, or as the active tab row in the *Merged into tab* style.
 2. **`WideFocused`**: On click or `Ctrl+L` / `Cmd+L`, the same bar **expands in place** toward the page into an editable input bar—never flying to the window center—and unfolds ranked suggestions on the side with room (below a top bar, above a bottom bar); dismissing/committing returns it to its origin slot.
-3. **`NarrowCapsule`**: Resizing across the wide/narrow breakpoint smoothly transitions the same address bar object between its wide sidebar anchor and the floating capsule anchor.
+3. **`NarrowCapsule`**: The floating capsule, also used by Wide Mode while the sidebar is closed. Resizing across the wide/narrow breakpoint smoothly transitions the same address bar object between its wide sidebar anchor and the floating capsule anchor.
 4. **`NarrowFocused`**: Tapping the capsule or pressing `Ctrl+L` **expands it in place into a full-width editable input bar**, moving only as far as needed to clear the soft keyboard—smoothly hiding the flanking **Back** / **More** buttons—while ranked suggestions unfold directly above a bottom bar or below a top bar; dismissing/committing collapses it back into its capsule.
 - **Continuous Resize & Zero-Reflow Suggestion Rule**: During continuous window resizing across the breakpoint (especially in focused input states), **update the target anchor continuously while preserving active spring velocity**—never reset spring velocity to zero on every resize tick. Suggestion lists must reveal/flip sides via pure GPU compositor transforms (`Opacity`, `Scale`, `Translation`) rather than mutating layout `MaxHeight` per frame.
 
