@@ -17,7 +17,8 @@
       "sources": {
         "mobile": "source/mobile/threshold-classic.svg",
         "monochrome": "source/monochrome/threshold-classic-mono.svg",
-        "desktop": "source/desktop/threshold-classic.svg"
+        "windows": "source/desktop/threshold-classic.svg",
+        "macos": "source/mobile/threshold-classic.svg"
       },
       "windows": [
         "dist/windows/default/AppIcon.ico",
@@ -126,7 +127,8 @@
       "sources": {
         "mobile": "source/mobile/floating-classic.svg",
         "monochrome": "source/monochrome/floating-classic-mono.svg",
-        "desktop": "source/desktop/floating-classic.svg"
+        "windows": "source/desktop/floating-classic.svg",
+        "macos": "source/mobile/floating-classic.svg"
       },
       "windows": [
         "dist/windows/alt-floating-classic/AppIcon.ico",

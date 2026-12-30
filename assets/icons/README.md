@@ -16,7 +16,7 @@ Wedged (`app.doubao.wedged`) takes its mark from a letter wedged in a partly ope
 
 Each design has a matching `-mono` mark. All five and `wedged-glyph-mono` are available for Windows and the macOS menu bar. Paths in [catalog.json](catalog.json) are relative to this directory.
 
-Windows uses tighter framing for both desktop designs. Including the glow, the artwork spans about 93% of each axis for taskbar icons and 89% for large tiles. macOS keeps the original SVG padding.
+Windows renders both desktop variants from the freeform `source/desktop/` masters with tighter framing: including the glow, the artwork spans about 93% of each axis for taskbar icons and 89% for large tiles. Following the macOS 26/27 Liquid Glass squircle specification, macOS app icons use the full-bleed opaque RGB masters from `source/mobile/`—matching iOS `any.png`—so the system masks the squircle directly without double margins.
 
 ## Rebuild
 
@@ -30,8 +30,8 @@ The script reads only the local SVG masters and monochrome manifest, rewrites ge
 
 ## Layout
 
-- `source/desktop/` holds two desktop SVGs. `source/mobile/` holds five full-bleed SVGs. `source/monochrome/` holds six white SVGs and their manifest.
+- `source/desktop/` holds two freeform SVGs for Windows. `source/mobile/` holds five full-bleed opaque SVGs shared by iOS, Android and macOS app icons. `source/monochrome/` holds six white SVGs and their manifest.
 - `dist/windows/` contains PNG-backed ICO files and WinUI/MSIX images. Under `monochrome/`, light means white ink and dark means black. PNGs are grouped by pixel size.
-- `dist/macos/` contains iconsets, ICNS files and Xcode app icon sets. The 512 pt @2x slot supplies 1024 px. Use `menubar/WedgedMenuBar.imageset` for the system template or a named sibling for a themed template.
+- `dist/macos/` contains full-bleed opaque RGB iconsets, ICNS files and Xcode app icon sets for OS squircle masking. The 512 pt @2x slot supplies 1024 px. Use `menubar/WedgedMenuBar.imageset` for the system template or a named sibling for a themed template.
 - `dist/ios/` contains five universal iPhone/iPad app icon sets. Each pairs an opaque RGB default with a transparent white tinted image at 1024 px.
 - `dist/android/` contains launcher mipmaps and Play Store artwork per variant. The `monochrome/drawable-*` layers use 108 dp canvases. Each SVG is centered at 64–68% scale to keep the artwork inside the 66 dp safe circle. The shared `notification/` drawables use the 24 dp glyph.
