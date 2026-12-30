@@ -117,6 +117,17 @@ final class Chrome {
 
 struct ChromeOverlay: View {
   let c: Chrome
+  @GestureState private var dragging = false
+
+  private var panelDrag: some Gesture {
+    DragGesture(minimumDistance: Input.touchSlop, coordinateSpace: .local, inputKinds: .directTouch)
+      .updating($dragging) { _, active, _ in active = true }
+      .onChanged { value in
+        c.owner?.input.changeTouch(.panel, from: value.startLocation, to: value.location)
+      }
+      .onEnded { value in c.owner?.input.endTouch(.panel, at: value.location) }
+  }
+
   var body: some View {
     ZStack(alignment: .topLeading) {
       if !c.standalone {
@@ -124,6 +135,11 @@ struct ChromeOverlay: View {
           page
         } browser: {
           more
+        }
+        .simultaneousGesture(panelDrag)
+        .onChange(of: dragging) { _, active in
+          // SwiftUI resets GestureState even when cancellation skips onEnded.
+          if !active { c.owner?.input.endTouch(.panel) }
         }
       }
       if let session = c.pane {

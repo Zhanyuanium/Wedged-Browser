@@ -95,18 +95,126 @@
       }
     }
 
+    private static func check(_ ok: Bool, _ label: String) {
+      print(ok ? "PASS" : "FAIL", label)
+      fflush(nil)
+      if !ok { Darwin._exit(1) }
+    }
+    private static func wait(_ condition: () -> Bool) async {
+      for _ in 0..<100 {
+        if condition() { return }
+        try? await Task.sleep(for: .milliseconds(30))
+      }
+    }
+
+    private static func verifyTouch(_ browser: Browser, window: NSWindow, mouse: (NSEvent.EventType, CGPoint) -> Void) async {
+      let c = browser.c
+      // Exercise the shared drag path with stage coordinates. Hardware delivery
+      // and arbitration with AppKit recognizers still need an on-device pass.
+      func center(_ rect: CGRect) -> CGPoint { CGPoint(x: rect.midX, y: rect.midY) }
+      let input = browser.input
+      func sample(_ from: CGPoint, _ dx: Double, _ dy: Double, _ path: Input.TouchPath = .panel) {
+        input.changeTouch(path, from: from, to: CGPoint(x: from.x + dx, y: from.y + dy))
+      }
+      guard let pan = browser.stage.gestureRecognizers.compactMap({ $0 as? NSPanGestureRecognizer })
+        .first(where: { $0.delegate === input }) else {
+        check(false, "missing touch pan")
+        return
+      }
+      let scroll = NSScrollView()
+      check(pan.buttonMask == 0 && pan.allowedTouchTypes == [.direct] && pan.maximumNumberOfTouches == 1,
+            "pan only accepts single direct touches")
+      check(pan.delegate?.gestureRecognizer?(pan, shouldRecognizeSimultaneouslyWith: scroll.scrollGestureForRelationships) == true,
+            "native scroll can recognize alongside touch pan")
+      let capsule = center(c.bar)
+      sample(capsule, 0, 0)
+      sample(capsule, -7, 7)
+      check(c.ui.touch && c.pager == nil && !c.drawer.tracking, "touch waits for direction")
+      sample(capsule, -20, 3)
+      let offset = c.pager?.position
+      sample(capsule, -40, 3, .stage)
+      input.endTouch(.stage)
+      sample(capsule, -20, 60)
+      check(c.pager?.scope == .tabs && c.pager?.input == .touch && c.pager?.position == offset,
+            "single owner and stable horizontal lock")
+      input.endTouch(.panel)
+      await wait { c.pager == nil && !browser.pool.tracking }
+      mouse(.mouseMoved, capsule)
+      check(!c.ui.touch, "pointer restores hover-only close buttons")
+      sample(capsule, 1, -c.travel * 0.7)
+      check(c.ui.touch && c.drawer.tracking && c.drawer.progress > 0.6, "touch lifts bottom address")
+      input.endTouch(.panel, at: CGPoint(x: capsule.x, y: capsule.y - c.travel * 0.8))
+      await wait { !c.drawer.flying && !browser.pool.tracking }
+      sample(center(c.bar), -24, 2)
+      check(c.pager?.scope == .spaces, "lifted address targets spaces")
+      input.endTouch(.panel)
+      await wait { c.pager == nil && !browser.pool.tracking }
+      sample(center(c.bar), 1, c.travel * 0.7)
+      input.endTouch(.panel)
+      await wait { !c.drawer.flying && !browser.pool.tracking }
+      check(!c.drawer.open, "touch closes lifted panel")
+      browser.send(.updateSetting(key: "address_bar.position", value: "top"))
+      await wait { c.ui.top }
+      sample(center(c.bar), 0, c.travel * 0.7)
+      input.endTouch(.panel)
+      await wait { !c.drawer.flying && !browser.pool.tracking }
+      check(c.drawer.open, "touch lifts top address")
+      sample(center(c.ui.layout.handle), 0, -c.travel * 0.7)
+      input.endTouch(.panel)
+      await wait { !c.drawer.flying && !browser.pool.tracking }
+      check(!c.drawer.open, "touch closes via top panel handle")
+      browser.send(.updateSetting(key: "address_bar.position", value: "bottom"))
+      await wait { !c.ui.top }
+      let corner = CGPoint(x: 45, y: 7)
+      sample(corner, 1, 25, .stage)
+      check(c.controls, "touch island pull")
+      input.endTouch(.stage)
+      c.controls = false
+      c.standalone = true
+      sample(corner, 0, 28, .stage)
+      check(c.controls, "standalone window retains touch island")
+      input.endTouch(.stage)
+      c.standalone = false
+      c.controls = false
+      window.setContentSize(.init(width: 1100, height: 740))
+      c.collapsed = true
+      browser.layout()
+      await wait { !c.ui.moving }
+      sample(center(c.divider), 265, 0, .stage)
+      input.endTouch(.stage)
+      await wait { !c.ui.moving }
+      check(c.sidebar, "touch reopens edge grip")
+      sample(center(c.bar), 0, 40)
+      check(!c.drawer.tracking && c.pager == nil, "docked address ignores vertical drag")
+      input.endTouch(.panel)
+      let list = center(c.ui.layout.list)
+      sample(list, 1, 20)
+      sample(list, -90, 21)
+      check(c.pager == nil && !c.drawer.tracking, "vertical list remains native after drift")
+      input.endTouch(.panel)
+      for origin in [list, CGPoint(x: c.panel.minX + 4, y: list.y), center(c.ui.layout.strip)] {
+        sample(origin, -12, 0, .stage)
+        check(c.pager?.scope == .spaces && c.pager?.input == .touch, "list, blank sidebar and strip")
+        input.endTouch(.stage)
+        await wait { c.pager == nil && !browser.pool.tracking }
+      }
+      let initialWidth = c.sidebarWidth
+      sample(CGPoint(x: c.divider.maxX + 4, y: c.divider.midY), 90, 2)
+      check(c.sidebarWidth == initialWidth + 90, "touch preserves grip offset")
+      input.endTouch(.panel)
+      await wait { !c.ui.moving }
+      check(c.ui.layout.vertical, "touch widens sidebar into rail")
+      sample(center(c.ui.layout.strip), 0, -12)
+      check(c.pager?.scope == .spaces && (c.pager?.progress ?? 0) > 0, "vertical space strip")
+      input.endTouch(.panel)
+      await wait { c.pager == nil && !browser.pool.tracking }
+      sample(center(c.divider), -320, 1)
+      input.endTouch(.panel)
+      await wait { !c.ui.moving }
+      check(!c.sidebar && !browser.pool.tracking, "touch collapses sidebar and releases tracking")
+    }
+
     static func run(_ browser: Browser) async {
-      func check(_ ok: Bool, _ label: String) {
-        print(ok ? "PASS" : "FAIL", label)
-        fflush(nil)
-        if !ok { Darwin._exit(1) }
-      }
-      func wait(_ condition: () -> Bool) async {
-        for _ in 0..<100 {
-          if condition() { return }
-          try? await Task.sleep(for: .milliseconds(30))
-        }
-      }
       let c = browser.c
       await wait { c.model != nil && !c.regions.isEmpty }
       guard let window = browser.window, let original = browser.pool.current else {
@@ -346,6 +454,7 @@
       await wait { c.model?.activeSpaceId == space }
       browser.dismissDrawer()
       await wait { !c.drawer.flying }
+      await verifyTouch(browser, window: window, mouse: mouse)
       await recording.stop()
       check(URL.web("") == nil && URL.web("about:blank") == nil, "transient URL rejection")
       do {
