@@ -360,6 +360,8 @@
         }
         await wait { documentWindow() != nil }
         guard let opened = documentWindow() else { throw CocoaError(.fileReadUnknown) }
+        check(opened.profile == .primary && opened.store === browser.store && !opened.standalone,
+              "external file uses the ordinary browser profile")
         await wait { opened.pool.current?.web.title == "QA TITLE 321" && opened.pool.current?.web.isLoading == false }
         guard let document = opened.pool.current?.web,
               let title = try await document.evaluateJavaScript("document.title") as? String
@@ -374,6 +376,8 @@
               opened.c.model?.selected?.displayTitle == "New document title", "file title KVO and Rust readback")
         opened.window?.close()
         window.makeKeyAndOrderFront(nil)
+        try await browser.store.send(.activateTab(first))
+        browser.refresh()
         try "<title>Local</title><script type=module src='probe.mjs'></script>".write(
           to: root.appending(path: "index.html"), atomically: true, encoding: .utf8)
         try "if(isSecureContext)document.title='Secure Module'".write(

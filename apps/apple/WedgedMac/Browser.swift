@@ -38,11 +38,13 @@ final class Browser: NSWindowController, NSWindowDelegate {
   private let initialURL: URL?
 
   init(
-    store: BrowserStore, start: URL? = nil, profile: Profile = .primary, standalone: Bool = false
+    store: BrowserStore, start: URL? = nil, profile: Profile = .primary, standalone: Bool = false,
+    document: URL? = nil
   ) {
     self.profile = profile
     self.store = store
     initialURL = start
+    pendingDocument = document
     let window = BrowserWindow(
       contentRect: NSRect(x: 0, y: 0, width: 1100, height: 740),
       styleMask: [.titled, .fullSizeContentView, .resizable, .closable, .miniaturizable],
@@ -61,7 +63,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
     }
     window.isReleasedWhenClosed = false
     window.minSize = .init(width: 350, height: 360)
-    window.title = "Wedged"
+    window.title = standalone ? Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Wedged" : "Wedged"
     window.acceptsMouseMovedEvents = true
     window.contentView = stage
     window.delegate = self
@@ -109,7 +111,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
       do {
         try await store.send(.refresh)
         try await store.getSettings()
-        if initialURL != nil || store.model?.activeTabId == nil {
+        if initialURL != nil || pendingDocument != nil || store.model?.activeTabId == nil {
           try await store.send(
             .openTab(
               url: initialURL?.absoluteString ?? "about:blank", spaceId: nil,
@@ -149,14 +151,12 @@ final class Browser: NSWindowController, NSWindowDelegate {
   }
 
   func clearance() {
-    guard !c.drawer.tracking, !c.drawer.flying, let web = pool.current?.web else { return }
+    guard !c.drawer.tracking, !c.drawer.flying, let surface = pool.current else { return }
     let layout = c.ui.layout
     let top: CGFloat = standalone || c.sidebar ? 0 : layout.webTop
     let bottom: CGFloat = standalone || c.sidebar ? 0 : layout.webBottom
-    let current = web.obscuredContentInsets
-    if current.bottom != bottom || current.top != top || current.left != c.inset {
-      web.obscuredContentInsets = NSEdgeInsets(top: top, left: c.inset, bottom: bottom, right: 0)
-    }
+    surface.setClearance(NSEdgeInsets(top: top, left: c.inset, bottom: bottom, right: 0),
+                         dividerEnd: c.sidebar ? c.divider.maxX : 0)
   }
 
   func windowDidResize(_ notification: Notification) { layout() }
@@ -241,7 +241,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
   func dismissDrawer() { input.setDrawer(false) }
   func openPage(_ url: URL) {
     if standalone {
-      (NSApp.delegate as? WedgedMacApp)?.open(start: url)
+      (NSApp.delegate as? WedgedMacApp)?.openBrowser(url)
       return
     }
     send(
@@ -290,7 +290,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
       handle(.dismiss)
       dismissDrawer()
       if url.isFileURL {
-        (NSApp.delegate as? WedgedMacApp)?.openDocument(url)
+        (NSApp.delegate as? WedgedMacApp)?.openDocument(url, privately: profile.isPrivate)
       } else if pool.current == nil {
         openPage(url)
       } else {
@@ -404,31 +404,22 @@ final class Browser: NSWindowController, NSWindowDelegate {
 
   @objc func inspect() {
     guard let web = pool.current?.web else { return }
-    if c.pane != nil {
-      closeInspector()
-      return
-    }
     #if DIRECT_DIST
-      if NativeInspector.show(web, detached: false) {
-        Task { [weak self, weak web] in
-          try? await Task.sleep(for: .milliseconds(800))
-          guard let self, let web, !closed, pool.current?.web === web, c.pane == nil,
-            !NativeInspector.visible(web) else { return }
-          showInspectorPane(web)
-        }
+      // Opening the native frontend is asynchronous. Never start a second
+      // inspector based on a timeout or on the visibility of the first frame.
+      if !NativeInspector.show(web, detached: false) { report(URLError(.resourceUnavailable)) }
+    #else
+      if c.pane != nil {
+        closeInspector()
         return
       }
+      do {
+        let session = InspectorSession()
+        try session.attach(web)
+        c.pane = session
+        layout()
+      } catch { report(error) }
     #endif
-    showInspectorPane(web)
-  }
-
-  private func showInspectorPane(_ web: WKWebView) {
-    do {
-      let session = InspectorSession()
-      try session.attach(web)
-      c.pane = session
-      layout()
-    } catch { report(error) }
   }
   func closeInspector() {
     guard let inspector = c.pane else { return }

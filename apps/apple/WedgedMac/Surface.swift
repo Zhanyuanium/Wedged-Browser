@@ -23,10 +23,26 @@ final class Preview: NSView {
   }
 }
 
+// An attached inspector is a sibling of the page. Move their common parent
+// without interfering with WebKit's resizing of the split or detached window.
+private final class WebViewport: NSView {
+  override func didAddSubview(_ subview: NSView) {
+    super.didAddSubview(subview)
+    superview?.needsLayout = true
+  }
+  override func willRemoveSubview(_ subview: NSView) {
+    super.willRemoveSubview(subview)
+    superview?.needsLayout = true
+  }
+}
+
 @MainActor
 final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
   let key: SurfaceKey
   let web: WKWebView
+  private let viewport = WebViewport()
+  private var clearance = NSEdgeInsetsZero
+  private var dividerEnd: CGFloat = 0
   var document: LocalDocument?
   let store: BrowserStore
   let blocker: ContentBlocker
@@ -88,7 +104,9 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
     web.uiDelegate = self
     web.allowsBackForwardNavigationGestures = true
     web.autoresizingMask = [.width, .height]
-    addSubview(web)
+    viewport.clipsToBounds = true
+    addSubview(viewport)
+    viewport.addSubview(web)
     welcome.alignment = .center
     welcome.textColor = .secondaryLabelColor
     welcome.isHidden = true
@@ -101,9 +119,28 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
   }
   required init?(coder: NSCoder) { fatalError() }
 
+  func setClearance(_ insets: NSEdgeInsets, dividerEnd: CGFloat) {
+    guard !NSEdgeInsetsEqual(clearance, insets) || self.dividerEnd != dividerEnd else { return }
+    clearance = insets
+    self.dividerEnd = dividerEnd
+    fitViewport()
+  }
+
+  private func fitViewport() {
+    let attached = viewport.subviews.contains { $0 is WKWebView && $0 !== web }
+    let insets = attached ? NSEdgeInsetsZero : clearance
+    let left = max(clearance.left, dividerEnd)
+    let frame = attached
+      ? CGRect(x: left, y: clearance.bottom, width: max(1, bounds.width - left),
+               height: max(1, bounds.height - clearance.top - clearance.bottom))
+      : bounds
+    if viewport.frame != frame { viewport.frame = frame }
+    if !NSEdgeInsetsEqual(web.obscuredContentInsets, insets) { web.obscuredContentInsets = insets }
+  }
+
   override func layout() {
     super.layout()
-    // WebKit owns the split between the page and its attached inspector.
+    fitViewport()
     if cover.frame != bounds {
       cover.frame = bounds
       welcome.frame = CGRect(x: 0, y: bounds.midY - 22, width: bounds.width, height: 44)

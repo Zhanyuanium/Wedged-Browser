@@ -4,6 +4,59 @@
 
   // [STORE-GATE: MAC-SANDBOX]
   enum Launcher {
+    private static let prefix = "app.doubao.wedged.pwa."
+
+    static var standaloneStart: URL? {
+      guard let identifier = Bundle.main.bundleIdentifier, identifier.hasPrefix(prefix),
+        UUID(uuidString: String(identifier.dropFirst(prefix.count))) != nil
+      else { return nil }
+      return URL.web(Bundle.main.object(forInfoDictionaryKey: "WedgedStart") as? String)
+    }
+
+    // Open ordinary windows in the browser that owns the profile, even if
+    // the PWA is the only running process. Never open its SQLite file here.
+    @MainActor static func openBrowser(_ url: URL? = nil) {
+      guard let host = Bundle.main.object(forInfoDictionaryKey: "WedgedHost") as? String,
+        let hostID = Bundle.main.object(forInfoDictionaryKey: "WedgedHostID") as? String
+      else { return }
+      let saved = URL(filePath: host)
+      let target = Bundle(url: saved)?.bundleIdentifier == hostID
+        ? saved : NSWorkspace.shared.urlForApplication(withBundleIdentifier: hostID)
+      guard let target else { NSApp.presentError(CocoaError(.fileNoSuchFile)); return }
+      var route = URLComponents()
+      route.scheme = "wedged"
+      route.host = "new-window"
+      if let url, url.isWebPage { route.queryItems = [URLQueryItem(name: "url", value: url.absoluteString)] }
+      guard let command = route.url else { return }
+      let request = url.flatMap { $0.isFileURL ? $0 : nil } ?? command
+      Task {
+        do {
+          _ = try await NSWorkspace.shared.open([request], withApplicationAt: target, configuration: .init())
+        } catch { NSApp.presentError(error) }
+      }
+    }
+
+    // Upgrade only registered, matching legacy shortcuts. Preserve the
+    // user's chosen name, original icon, start URL and Dock location.
+    static func upgradeLegacyShortcuts() {
+      let defaults = UserDefaults.standard
+      let root = FileManager.default.homeDirectoryForCurrentUser.appending(path: "Applications")
+      for key in defaults.dictionaryRepresentation().keys where key.hasPrefix("launcher.") {
+        let id = String(key.dropFirst("launcher.".count))
+        guard UUID(uuidString: id) != nil, let path = defaults.url(forKey: key),
+          path.deletingLastPathComponent().standardizedFileURL == root.standardizedFileURL,
+          let bundle = Bundle(url: path), bundle.bundleIdentifier == prefix + id,
+          bundle.object(forInfoDictionaryKey: "CFBundleExecutable") as? String == "WedgedLauncher",
+          let start = URL.web(bundle.object(forInfoDictionaryKey: "WedgedStart") as? String),
+          let host = Bundle.main.bundleIdentifier
+        else { continue }
+        do {
+          _ = try install(id: id, name: path.deletingPathExtension().lastPathComponent, start: start,
+                          icon: path.appending(path: "Contents/Resources/AppIcon.icns"), hostID: host, output: root)
+        } catch { NSLog("Failed to upgrade web app %@: %@", id, error.localizedDescription) }
+      }
+    }
+
     static func resolve(_ route: URL) -> URL? {
       let id = route.lastPathComponent
       guard route.scheme == "wedged", route.host == "pwa", !id.isEmpty,
@@ -16,16 +69,20 @@
     }
 
     static func install(app: PwaAppInfo, hostID: String, output: URL? = nil) throws -> URL {
-      let manager = FileManager.default
-      let id = app.id
-      guard UUID(uuidString: id) != nil, let start = URL.web(app.startUrl)
+      guard UUID(uuidString: app.id) != nil, let start = URL.web(app.startUrl)
       else { throw CocoaError(.fileReadCorruptFile) }
+      return try install(id: app.id, name: app.name, start: start, icon: URL(filePath: app.iconPath),
+                         hostID: hostID, output: output)
+    }
+
+    private static func install(id: String, name: String, start: URL, icon: URL, hostID: String, output: URL?) throws -> URL {
+      let manager = FileManager.default
       let root =
         output
         ?? manager.homeDirectoryForCurrentUser.appending(
           path: "Applications", directoryHint: .isDirectory)
       try manager.createDirectory(at: root, withIntermediateDirectories: true)
-      let clean = app.name.components(
+      let clean = name.components(
         separatedBy: CharacterSet(charactersIn: "/:").union(.controlCharacters)
       )
       .joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
@@ -37,31 +94,39 @@
       let target = root.appending(component: clean + ".app")
       let temp = root.appending(component: "." + UUID().uuidString + ".app")
       let contents = temp.appending(path: "Contents")
-      let executable = contents.appending(path: "MacOS/WedgedLauncher")
+      let executable = contents.appending(path: "MacOS/WedgedWebApp")
       try manager.createDirectory(
         at: executable.deletingLastPathComponent(), withIntermediateDirectories: true)
       defer { try? manager.removeItem(at: temp) }
-      let script = """
-        #!/bin/sh
-        exec /usr/bin/open -b '\(hostID)' 'wedged://pwa/\(id)'
-
-        """
-      try script.write(to: executable, atomically: false, encoding: .utf8)
-      try manager.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
-      var info = [
-        "CFBundleIdentifier": "app.doubao.wedged.pwa." + id, "CFBundleName": clean,
-        "CFBundleExecutable": "WedgedLauncher", "CFBundlePackageType": "APPL",
+      // Copy only the native host and its resource bundles. The browser owns
+      // document handling, the URL scheme and the share extension.
+      guard let host = Bundle.main.executableURL, let hostResources = Bundle.main.resourceURL
+      else { throw CocoaError(.executableNotLoadable) }
+      try manager.copyItem(at: host, to: executable)
+      #if DEBUG
+        let library = host.appendingPathExtension("debug.dylib")
+        if manager.fileExists(atPath: library.path) {
+          try manager.copyItem(at: library, to: executable.deletingLastPathComponent().appending(component: library.lastPathComponent))
+        }
+      #endif
+      let info = [
+        "CFBundleIdentifier": prefix + id, "CFBundleName": clean, "CFBundleDisplayName": clean,
+        "CFBundleExecutable": executable.lastPathComponent, "CFBundlePackageType": "APPL",
+        "CFBundleIconFile": "AppIcon.icns", "CFBundleShortVersionString": "1.0",
+        "WedgedHost": Bundle.main.bundleURL.path, "WedgedHostID": hostID,
         "CFBundleVersion": "1", "WedgedStart": start.absoluteString,
       ]
-      let icon = URL(filePath: app.iconPath)
       let resources = contents.appending(path: "Resources")
       try manager.createDirectory(at: resources, withIntermediateDirectories: true)
+      for resource in try manager.contentsOfDirectory(at: hostResources, includingPropertiesForKeys: nil)
+      where resource.pathExtension == "bundle" {
+        try manager.copyItem(at: resource, to: resources.appending(component: resource.lastPathComponent))
+      }
       try manager.copyItem(at: icon, to: resources.appending(path: "AppIcon.icns"))
-      info["CFBundleIconFile"] = "AppIcon.icns"
       try PropertyListEncoder().encode(info).write(to: contents.appending(path: "Info.plist"))
       let signing = Process()
       signing.executableURL = URL(filePath: "/usr/bin/codesign")
-      signing.arguments = ["--force", "--deep", "-s", "-", temp.path]
+      signing.arguments = ["--force", "--deep", "-s", "-", "--identifier", prefix + id, temp.path]
       try signing.run()
       signing.waitUntilExit()
       guard signing.terminationStatus == 0 else { throw CocoaError(.executableLoad) }
