@@ -48,3 +48,25 @@
 
 - **启动前台交接与 Z 序**：在桌面已有其他常规活跃窗口的前提下，直接通过真实系统启动器（Windows 开始菜单 / Shell `IApplicationActivationManager` / Finder / Dock / Android Launcher）启动主窗与独立 PWA 窗，核验窗口位于普通窗口栈最前、无系统异常闪烁告警（如 `HSHELL_FLASH`），且用户主动切往他窗时不抢回焦点。
 - **容器外系统资产、本地文件交接与直启校验**：凡图标、系统**「打开方式」/「分享菜单」本地文件交接**、开始菜单/应用目录快捷方式、桌面独立 PWA 入口，一律在**应用进程与沙盒容器之外**验证物理文件可读性并模拟真人操作直启，第一时间暴露 MSIX VFS、App Sandbox、Scoped Storage 重定向及执行别名缺陷。
+
+---
+
+## 5. 质量治理四大方法论、起飞前检查单与轻薄本地门禁
+
+为彻底杜绝“自测报喜、带病合入”、“宽窄/顶底分叉修补”以及“重型脆弱自动化 harness”，全仓四端合入实行四大系统性治理铁律与两级轻量化门禁：
+
+### 5.1 四大系统性质量治理铁律
+1. **实现与验收强制分权（独立空上下文 QA 制）**：实现代理（**Builder**）无权自签验收通过；每端合入前必须委派**零开发上下文的独立 QA 代理**（如对抗式**「公公」**角色），在不接触开发历史的前提下，仅凭本宪章与最终安装包对照[《飞行员起飞前检查单》](./verification/preflight-checklist.md)执行对抗式盲测，并善用真机录屏发现静态截图看不出的动效与交互问题。
+2. **单一组件真同构（反宽窄/顶底分叉复制铁律）**：宽屏/窄屏（停靠/升起）、顶部/底部地址栏之间只允许变换几何锚点与布局方向，严禁复制渲染结构、边缘渐隐遮罩、滚动缩小/隐藏状态机或菜单逻辑。任何“一侧正常、另一侧异常”的缺陷直接定性为**架构违规（Architectural Violation）**打回合并，严禁打局部补丁掩盖分叉。
+3. **主代理对抗式盘问闸门**：主代理收到完工汇报**严禁直接合入报喜**，合入前必先盘问三项硬指标：① **未测盲区**（未覆盖的偏好/姿态组合与输入设备）；② **旧物物理清扫**（源码与构建产物中的 Kill List 是否已彻底归零）；③ **端到端真链路结果**（真公网、真实 Dark Reader、真文件下载、本地文件直开、DevTools、外部冷启 PWA 的实测证据路径）。
+4. **正负清单派发制（Do & Kill List）**：每次迭代任务必须同时立清正向必达的用户态标准（**Do List**）与负向必须物理拔除的旧残留黑名单（**Kill List**，如已取缔的 `Authorize Local Projects` 本地项目菜单项/授权横幅、文字字符充当 UI 图标、无响应死按钮及商店包越界私有符号）。
+
+### 5.2 标准化《飞行员起飞前检查单》
+独立 QA 代理必须逐行实测填写 **[`docs/zh-CN/verification/preflight-checklist.md`](./verification/preflight-checklist.md)**（英文主版见 [`docs/verification/preflight-checklist.md`](../verification/preflight-checklist.md)），对 A（偏好与姿态组合矩阵）、B（多输入与 120Hz 手感录屏矩阵）、C（真机端到端功能硬链路与 Kill List）逐项给出 `[PASS / FAIL / BLOCKED]` 并附上证据路径；缺证据或任一项 `FAIL` 一律阻断合并。
+
+### 5.3 轻薄本地一键门禁脚本（杜绝重型 Harness）
+严禁引入重型测试框架或脆弱 UI 自动化套壳；仅将机器可确定性判定的编译、单测、静态检查与二进制 Kill List 扫描收敛为 4 个轻薄脚本：
+- **Rust 核心工作区**：[`scripts/verify-rust.ps1`](../../scripts/verify-rust.ps1) — 全工作区单测、`--no-default-features` 商店轨 FFI 单测与 `clippy -D warnings`。
+- **Windows (`Wedged.WinUI`)**：[`scripts/verify-windows.ps1`](../../scripts/verify-windows.ps1) — x64 Debug 零错误编译 + 静态 Kill List 扫描。
+- **Android (`app.doubao.wedged`)**：[`scripts/verify-android.ps1`](../../scripts/verify-android.ps1) — `directDist` / `storeCompliant` 双风味单测、双风味 APK 编译，以及源码/APK Kill List 与 Play `[STORE-GATE]` 扫描。
+- **Apple (`macOS` & `iOS`)**：[`scripts/verify-apple.sh`](../../scripts/verify-apple.sh) — `swift test`、Direct/Store 双轨构建，以及源码与 Store 产物 `nm`/`strings` 零 `_WK*`/`install_extension_package`/`Cr24` 扫描。

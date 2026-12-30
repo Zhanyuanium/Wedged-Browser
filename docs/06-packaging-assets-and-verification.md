@@ -48,3 +48,25 @@ System-level behaviors **must never** be signed off solely via CLI/debugger laun
 
 - **Foreground Activation & Window Z-Order**: Test launches directly from the real OS launcher (Windows Start Menu / Shell `IApplicationActivationManager` / Finder / Dock / Android Launcher) while another normal app actively holds foreground focus, asserting top-of-normal-Z-order placement, zero OS attention flashing (e.g., `HSHELL_FLASH`), and clean focus yield when switching away.
 - **External Shell Artifacts, File Handoffs & Packaging**: Verify icons, OS **"Open With"** / **System Share Sheet** local-file handoffs, Start Menu / Applications shortcuts, and standalone PWA launches **from outside the app's sandbox/container** (e.g., real double-click / `ShellExecute` / `open` / share action / pinned shortcut tap) to catch container virtualization (MSIX VFS, App Sandbox, Scoped Storage) and execution-alias failures immediately.
+
+---
+
+## 5. Quality Governance Methodology, Preflight Checklist & Thin Local Gates
+
+To prevent premature victory claims, bifurcated UI regressions, and heavy fragile test harnesses, every platform merge is governed by four systemic rules and two lightweight verification instruments:
+
+### 5.1 Four Systemic Quality Governance Mandates
+1. **Separation of Implementation & Acceptance (Zero-Context Independent QA)**: Implementation agents (**Builders**) have zero authority to sign off their own work. Before merging any platform branch, a **zero-context independent QA agent** (e.g., the adversarial **"Inspector / 公公"** role)—given zero implementation history—must blind-test the final packaged binary solely against this Constitution and the [Pilot Preflight Checklist](./verification/preflight-checklist.md), using screen recordings to catch motion and gesture defects invisible in screenshots.
+2. **True Single-Component Isomorphism (Anti-Fork Redline)**: Wide/narrow viewports and top/bottom address bar placements must be driven by a single component changing only geometric anchors and layout direction. Duplicating render hierarchies, edge-dissolve masks, scroll-minimize state machines, or menu wiring is forbidden; any asymmetric bug ("works in wide/bottom, broken in narrow/top") is classified as an **architectural violation** and rejected immediately without local band-aids.
+3. **Coordinator Adversarial Interrogation Gate**: Upon receiving any completion report, the coordinator agent **must never** merge or report success immediately. It must first interrogate: (a) **untested blind spots** across postures and input devices, (b) **physical Kill List eradication** in both source and compiled outputs, and (c) **end-to-end real-device evidence paths** across live networks and OS entry points.
+4. **Do & Kill List Dispatch Protocol**: Every task brief and acceptance review pairs an explicit **Do List** (required user-facing behaviors) with a **Kill List** (deprecated UI copy, retired entries such as `Authorize Local Projects`, text-character pseudo-icons, dead buttons, and prohibited `[STORE-GATE]` symbols that must be physically zeroed out).
+
+### 5.2 Standardized Pilot Preflight Checklist
+All independent QA sign-offs must fill out **[`docs/verification/preflight-checklist.md`](./verification/preflight-checklist.md)** row by row (`[PASS / FAIL / BLOCKED]` + mandatory artifact/video/screenshot evidence paths) across Matrix A (Preferences & Postures), Matrix B (Multi-Input & 120Hz Video Motion), and Matrix C (End-to-End Functional Hard Links & Kill List). Any unverified row or `FAIL` blocks merge.
+
+### 5.3 Thin Local One-Command Verification Scripts
+No heavy UI test frameworks or brittle automation harnesses are permitted. Machine-verifiable hard gates (compilation, unit tests, lints, and static/binary Kill List scans) are enforced through four thin scripts:
+- **Rust Workspace**: [`scripts/verify-rust.ps1`](../scripts/verify-rust.ps1) — workspace tests, `--no-default-features` store-track FFI tests, and `clippy -D warnings`.
+- **Windows (`Wedged.WinUI`)**: [`scripts/verify-windows.ps1`](../scripts/verify-windows.ps1) — x64 Debug build (`0` errors) + static Kill List scan.
+- **Android (`app.doubao.wedged`)**: [`scripts/verify-android.ps1`](../scripts/verify-android.ps1) — `directDist` & `storeCompliant` unit tests, dual-flavor APK builds, and source/APK Kill List + Play `[STORE-GATE]` scan.
+- **Apple (`macOS` & `iOS`)**: [`scripts/verify-apple.sh`](../scripts/verify-apple.sh) — `swift test`, Direct/Store dual-track builds, and source/Mach-O `nm`/`strings` Kill List + MAS `[STORE-GATE]` scan.
