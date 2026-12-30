@@ -28,6 +28,7 @@ import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import app.doubao.wedged.core.CoreService
 import app.doubao.wedged.core.DocumentScript
+import app.doubao.wedged.core.DownloadService
 import app.doubao.wedged.core.GetHandler
 import app.doubao.wedged.core.HistoryItem
 import app.doubao.wedged.core.Navigation
@@ -38,6 +39,7 @@ import app.doubao.wedged.core.SurfaceRole
 import app.doubao.wedged.core.TabMemoryTier
 import app.doubao.wedged.core.WebViewHost
 import app.doubao.wedged.core.WebViewLease
+import app.doubao.wedged.devtools.AndroidDevToolsService
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -66,6 +68,7 @@ class AndroidWebViewHost private constructor(
             instance ?: AndroidWebViewHost(context.applicationContext, coreForProfile).also { instance = it }
     }
 
+    var downloadService: DownloadService? = null
     private val pool = SurfacePool<BrowserSurface>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate +
         CoroutineExceptionHandler { _, error ->
@@ -115,6 +118,7 @@ class AndroidWebViewHost private constructor(
                 val view = old?.view ?: createView(owner)
                 BrowserSurface(
                     token, view, core, scope, missing.value,
+                    downloadService = downloadService,
                     valid = { pool.isCurrent(token) },
                     gone = { renderProcessGone(token) },
                     refreshPreview = { pool.get(token)?.let { storage.capturePreview(it) } },
@@ -145,6 +149,10 @@ class AndroidWebViewHost private constructor(
                 if (WebViewFeature.COOKIE_INTERCEPT !in missing.value) {
                     WebSettingsCompat.setCookiesIncludedInShouldInterceptRequest(this, true)
                 }
+            }
+            // Chromium startup can re-enable debugging in debuggable builds after the initial opt-out.
+            if (!AndroidDevToolsService.isDebuggingActive) {
+                WebView.setWebContentsDebuggingEnabled(false)
             }
             return view
         } catch (failure: Throwable) {
@@ -269,7 +277,12 @@ class AndroidWebViewHost private constructor(
     }
 
     override fun updateBottomClearance(lease: WebViewLease, clearanceCssPx: Int) {
-        surface(lease)?.updateBottomClearance(clearanceCssPx)
+        val page = surface(lease) ?: return
+        updateViewportClearance(lease, page.appliedTopClearancePx.coerceAtLeast(0), clearanceCssPx)
+    }
+
+    override fun updateViewportClearance(lease: WebViewLease, topCssPx: Int, bottomCssPx: Int) {
+        surface(lease)?.updateViewportClearance(topCssPx, bottomCssPx)
     }
 
     override fun preview(owner: SurfaceOwner): Bitmap? {

@@ -4,10 +4,12 @@ import android.net.LocalSocket
 import android.net.LocalSocketAddress
 import android.os.Process
 import java.io.IOException
+import java.io.InterruptedIOException
 import java.net.InetAddress
 import java.net.Proxy
 import java.net.Socket
 import java.net.SocketAddress
+import java.net.URI
 import javax.net.SocketFactory
 import kotlinx.serialization.json.*
 import okhttp3.*
@@ -24,16 +26,48 @@ internal fun revision(version: String): String {
     } ?: error("WebView did not report its Chromium revision")
 }
 
+private fun HttpUrl.isVirtualHost(): Boolean {
+    val name = host.trimEnd('.')
+    return name == INSPECTOR_HOST || name.endsWith(".ext.wedged.local") || name == "background.wedged.local"
+}
+
+private fun String.isLocalFile(): Boolean {
+    if (!startsWith("file:///", ignoreCase = true)) return false
+    val uri = runCatching { URI(this) }.getOrNull() ?: return false
+    return uri.rawAuthority == null && uri.rawPath.orEmpty().startsWith('/')
+}
+
+internal fun isInspectable(url: String) =
+    url.toHttpUrlOrNull()?.let { !it.isVirtualHost() } ?: url.isLocalFile()
+
+private fun normalized(url: String, http: HttpUrl?): String {
+    if (http == null) return url.substringBefore('#').trimEnd('/')
+    val path = http.encodedPath.trimEnd('/').ifEmpty { "/" }
+    return http.newBuilder().fragment(null).encodedPath(path).build().toString()
+}
+
+private fun HttpUrl.sharesDomain(other: HttpUrl): Boolean = try {
+    val domain = topPrivateDomain()
+    domain != null && domain == other.topPrivateDomain()
+} catch (_: IllegalStateException) {
+    // OkHttp's Android public suffix asset is unavailable in plain JVM tests.
+    host.endsWith(".${other.host}") || other.host.endsWith(".$host")
+}
+
+private val targetId = Regex("[A-Za-z0-9_-]+")
+
 internal fun selectedTarget(json: String, pageUrl: String, expectedTitle: String? = null): String {
-    val host = pageUrl.toHttpUrlOrNull()?.host ?: error("Unsupported inspection target")
-    require(host != INSPECTOR_HOST && !host.endsWith(".ext.wedged.local") && host != "background.wedged.local")
-    val pages = Json.parseToJsonElement(json).jsonArray.map { it.jsonObject }.filter {
+    val requested = pageUrl.toHttpUrlOrNull()
+    check(requested != null || pageUrl.isLocalFile()) { "Unsupported inspection target" }
+    require(requested?.isVirtualHost() != true)
+    val eligible = Json.parseToJsonElement(json).jsonArray.map { it.jsonObject }.filter {
         it["type"]?.jsonPrimitive?.contentOrNull == "page" &&
-            it["url"]?.jsonPrimitive?.contentOrNull == pageUrl &&
-            it["id"]?.jsonPrimitive?.contentOrNull?.matches(Regex("[A-Za-z0-9_-]+")) == true
+            it["id"]?.jsonPrimitive?.contentOrNull?.matches(targetId) == true &&
+            isInspectable(it["url"]?.jsonPrimitive?.contentOrNull.orEmpty())
     }
-    check(pages.isNotEmpty()) { "Selected page unavailable" }
-    if (pages.size == 1) return pages.single().getValue("id").jsonPrimitive.content
+    val exact = eligible.filter { it.getValue("url").jsonPrimitive.content == pageUrl }
+    if (exact.size == 1) return exact.single().getValue("id").jsonPrimitive.content
+    val pages = exact.ifEmpty { eligible }
 
     val anyHasWsUrl = pages.any {
         !it["webSocketDebuggerUrl"]?.jsonPrimitive?.contentOrNull.isNullOrBlank()
@@ -45,11 +79,24 @@ internal fun selectedTarget(json: String, pageUrl: String, expectedTitle: String
     }
     data class Candidate(
         val id: String,
+        val affinity: Int,
         val unattachedScore: Int,
         val activeScore: Int,
         val titleScore: Int,
         val order: Int,
     )
+    val normalizedPage = normalized(pageUrl, requested)
+    fun affinity(url: String): Int {
+        if (exact.isNotEmpty()) return 0
+        val http = url.toHttpUrlOrNull()
+        return when {
+            normalized(url, http) == normalizedPage -> 3
+            http == null || requested == null -> 0
+            http.host == requested.host -> 2
+            requested.sharesDomain(http) -> 1
+            else -> 0
+        }
+    }
     return pages.mapIndexed { index, target ->
         val desc = parseDescription(target)
         val topAttached = target["attached"]?.jsonPrimitive?.booleanOrNull
@@ -72,17 +119,23 @@ internal fun selectedTarget(json: String, pageUrl: String, expectedTitle: String
         ) 1 else 0
         Candidate(
             id = target.getValue("id").jsonPrimitive.content,
+            affinity = affinity(target.getValue("url").jsonPrimitive.content),
             unattachedScore = if (unattached) 1 else 0,
             activeScore = activeScore,
             titleScore = titleScore,
             order = index,
         )
-    }.sortedWith(
-        compareByDescending<Candidate> { it.unattachedScore }
+    }.filter {
+        exact.isNotEmpty() || it.affinity > 0 || it.titleScore > 0 ||
+            (it.activeScore == 2 && it.unattachedScore == 1)
+    }.minWithOrNull(
+        compareByDescending<Candidate> { it.affinity }
+            .thenByDescending { if (exact.isEmpty()) it.titleScore else 0 }
+            .thenByDescending { it.unattachedScore }
             .thenByDescending { it.activeScore }
             .thenByDescending { it.titleScore }
             .thenBy { it.order },
-    ).first().id
+    )?.id ?: error("Selected page unavailable")
 }
 
 internal fun cdpRequest(path: String): Request {
@@ -94,11 +147,31 @@ internal fun cdpRequest(path: String): Request {
  * Its only connection primitive here is an abstract AF_UNIX socket, never TCP.
  */
 private class ChromiumSocket : Socket() {
-    private val local = LocalSocket()
+    @Volatile private var local = LocalSocket()
+    @Volatile private var closed = false
     private var timeout = 0
     override fun connect(endpoint: SocketAddress?, timeout: Int) {
-        local.connect(LocalSocketAddress("webview_devtools_remote_${Process.myPid()}",
-            LocalSocketAddress.Namespace.ABSTRACT))
+        val address = LocalSocketAddress("webview_devtools_remote_${Process.myPid()}",
+            LocalSocketAddress.Namespace.ABSTRACT)
+        // WebView publishes the abstract socket asynchronously. Both discovery and Upgrade use this factory.
+        var retries = 0
+        while (true) {
+            if (closed) throw IOException("CDP socket closed")
+            try {
+                local.connect(address)
+                break
+            } catch (e: IOException) {
+                if (closed || retries++ >= 15) throw e
+                local.close()
+                try {
+                    Thread.sleep(40)
+                } catch (_: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                    throw InterruptedIOException("CDP connection interrupted")
+                }
+                if (!closed) local = LocalSocket()
+            }
+        }
         local.soTimeout = this.timeout
     }
     override fun getInputStream() = local.inputStream
@@ -109,7 +182,9 @@ private class ChromiumSocket : Socket() {
         if (local.isConnected) local.soTimeout = value
     }
     override fun isConnected() = local.isConnected
+    override fun isClosed() = closed
     override fun close() {
+        closed = true
         try {
             if (local.isConnected) {
                 local.shutdownInput()

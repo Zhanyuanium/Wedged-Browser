@@ -5,6 +5,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.webkit.WebViewFeature
+import app.doubao.wedged.BuildConfig
 import app.doubao.wedged.core.CoreService
 import app.doubao.wedged.core.DocumentScript
 import app.doubao.wedged.core.ExtensionHost
@@ -74,6 +75,7 @@ class AndroidExtensionHost(
     )
     private val popupView = MutableStateFlow<WebViewLease?>(null)
     override val popup = popupView.asStateFlow()
+    override val supportsPackageImport: Boolean get() = BuildConfig.DIRECT_DIST
     override val supportsRemotePackageInstall: Boolean
         get() = ExtensionAcquisition.supportsRemoteInstall
 
@@ -128,7 +130,7 @@ class AndroidExtensionHost(
                 }
             }
             val before = core.viewModel.value.extensions
-            val record = core.installExtensionPackage(file.path, File(app.filesDir, "extensions").path)
+            val record = core.unpackExtensionArchive(file.path, File(app.filesDir, "extensions").path)
             check(record.targetProfile == "AndroidIsolated")
             serialized {
                 router.installed(record, before.find { it.extensionId == record.extensionId }?.version)

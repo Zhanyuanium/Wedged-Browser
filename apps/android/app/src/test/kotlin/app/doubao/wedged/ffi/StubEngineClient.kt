@@ -76,7 +76,7 @@ internal class StubEngineClient(private val initial: BrowserViewModel = emptyVie
     override fun removeExtension(extensionId: String): ByteArray = unavailable()
     override fun listPwaApps(): ByteArray = Wire.encode(initial.pwaApps)
     override fun getSyncStatusJson(): String = unavailable()
-    override fun installExtensionPackage(sourcePath: String, extensionsRootDir: String): ByteArray = unavailable()
+    override fun unpackExtensionArchive(sourcePath: String, extensionsRootDir: String): ByteArray = unavailable()
     override fun registerLocalProject(
         folderIdentity: String,
         displayName: String,

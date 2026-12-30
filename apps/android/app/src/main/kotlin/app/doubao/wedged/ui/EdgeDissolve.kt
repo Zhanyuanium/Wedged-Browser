@@ -28,35 +28,39 @@ internal fun computeEdgeDissolveDepths(
     return start to end
 }
 
+/** Distances from either edge to the first transparent and first opaque pixels. */
+internal data class EdgeMask(val cut: Float, val opaque: Float)
+
+internal fun edgeMask(overflow: Float, cut: Float, depth: Float, dockedOverflow: Float = 0f): EdgeMask {
+    val travel = if (cut > 0f) dockedOverflow else overflow
+    return EdgeMask(cut, cut + travel.coerceIn(0f, depth))
+}
+
 internal fun Modifier.verticalEdgeDissolve(
     startOverflowPx: () -> Float,
     endOverflowPx: () -> Float,
     maxDepth: Dp = 24.dp,
+    dockedTopCutPx: Float = 0f,
+    dockedBottomCutPx: Float = 0f,
+    dockedTopOverflowPx: Float = 0f,
+    dockedBottomOverflowPx: Float = 0f,
 ): Modifier = graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen).drawWithContent {
-    drawContent()
     val h = size.height
-    if (h <= 2f) return@drawWithContent
-    val depthPx = maxDepth.toPx().coerceAtMost(h * 0.45f)
-    val (topPx, bottomPx) = computeEdgeDissolveDepths(startOverflowPx(), endOverflowPx(), depthPx)
-    if (topPx <= 0.5f && bottomPx <= 0.5f) return@drawWithContent
-    val topStop = (topPx / h).coerceIn(0f, 0.48f)
-    val bottomStop = (1f - bottomPx / h).coerceIn(0.52f, 1f)
-    val stops = buildList {
-        if (topStop > 0f) {
-            add(0f to Color.Transparent)
-            add(topStop to Color.Black)
-        } else {
-            add(0f to Color.Black)
-        }
-        if (bottomPx > 0.5f) {
-            add(bottomStop to Color.Black)
-            add(1f to Color.Transparent)
-        } else {
-            add(1f to Color.Black)
-        }
-    }.toTypedArray()
+    val visible = h - dockedTopCutPx - dockedBottomCutPx
+    if (visible <= 0f) return@drawWithContent
+    drawContent()
+    val depth = maxDepth.toPx().coerceAtMost(visible / 2f)
+    val top = edgeMask(startOverflowPx(), dockedTopCutPx, depth, dockedTopOverflowPx)
+    val bottom = edgeMask(endOverflowPx(), dockedBottomCutPx, depth, dockedBottomOverflowPx)
+    if (top.opaque == 0f && bottom.opaque == 0f) return@drawWithContent
+    // Clamp extends transparent endpoints across the full docked row, including its corners.
     drawRect(
-        brush = Brush.verticalGradient(colorStops = stops),
+        brush = Brush.verticalGradient(
+            top.cut / h to if (top.opaque > 0f) Color.Transparent else Color.Black,
+            top.opaque / h to Color.Black,
+            1f - bottom.opaque / h to Color.Black,
+            1f - bottom.cut / h to if (bottom.opaque > 0f) Color.Transparent else Color.Black,
+        ),
         blendMode = BlendMode.DstIn,
     )
 }
@@ -106,7 +110,15 @@ internal fun Modifier.verticalEdgeDissolve(
 internal fun Modifier.verticalEdgeDissolve(
     listState: LazyListState,
     maxDepth: Dp = 24.dp,
+    dockedTopCutPx: Float = 0f,
+    dockedBottomCutPx: Float = 0f,
+    dockedTopOverflowPx: Float = 0f,
+    dockedBottomOverflowPx: Float = 0f,
 ): Modifier = verticalEdgeDissolve(
+    dockedTopCutPx = dockedTopCutPx,
+    dockedBottomCutPx = dockedBottomCutPx,
+    dockedTopOverflowPx = dockedTopOverflowPx,
+    dockedBottomOverflowPx = dockedBottomOverflowPx,
     startOverflowPx = {
         val info = listState.layoutInfo
         val first = info.visibleItemsInfo.firstOrNull() ?: return@verticalEdgeDissolve 0f

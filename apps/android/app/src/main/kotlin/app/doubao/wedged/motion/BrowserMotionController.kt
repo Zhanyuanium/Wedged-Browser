@@ -20,7 +20,6 @@ import kotlin.math.sign
 
 internal const val MAX_FRAME_DELTA_SECONDS = 0.05f
 internal const val NEW_TAB_SENTINEL_ID = "__wedged_new_tab__"
-internal const val NEW_SPACE_SENTINEL_ID = "__wedged_new_space__"
 
 internal fun clampFrameDeltaSeconds(previousFrameNanos: Long, frameTimeNanos: Long): Float =
     ((frameTimeNanos - previousFrameNanos).coerceAtLeast(0L) * 1e-9f).coerceAtMost(MAX_FRAME_DELTA_SECONDS)
@@ -31,6 +30,14 @@ internal data class CommitEvent(val track: MotionTrack, val id: String, val gene
 class BrowserMotionController : MotionController {
     private val state = MutableStateFlow<FlightState?>(null)
     override val flight = state.asStateFlow()
+    internal var activeFlight by mutableStateOf<FlightState?>(null)
+        private set
+
+    private fun publishFlight(next: FlightState?) {
+        activeFlight = next
+        state.value = next
+    }
+
     private val address = MutableStateFlow(AddressAnchor.NarrowCapsule)
     override val anchor = address.asStateFlow()
     private val back = MutableStateFlow(false)
@@ -53,7 +60,12 @@ class BrowserMotionController : MotionController {
     private var multiStepDrag = false
     private var dragging = false
     private var flying = false
-    private var resizingSidebar = false
+    private var resizingSidebar by mutableStateOf(false)
+    private var pulling by mutableStateOf(false)
+    private var animating by mutableStateOf(false)
+    private var dockRequested by mutableStateOf<Boolean?>(null)
+    internal val lifted get() = dockRequested != true
+    internal val initialized get() = dockRequested != null
     internal val isDragging: Boolean get() = dragging
     internal val isFlying: Boolean get() = flying
 
@@ -61,7 +73,7 @@ class BrowserMotionController : MotionController {
     private val scroll = ScrollShrink()
     private val drawer = Spring()
     private val prediction = Spring()
-    private val widePanel = Spring(1f)
+    private val pose = Spring(1f)
     private val sidebarWidth = Spring(DEFAULT_SIDEBAR_WIDTH_DP)
     private val toolbarMorph = Spring(0f)
     private val editSpring = Spring(0f)
@@ -82,7 +94,7 @@ class BrowserMotionController : MotionController {
         private set
     internal var backProgress by mutableFloatStateOf(0f)
         private set
-    internal var widePanelProgress by mutableFloatStateOf(1f)
+    internal var poseProgress by mutableFloatStateOf(1f)
         private set
     internal var sidebarWidthDp by mutableFloatStateOf(DEFAULT_SIDEBAR_WIDTH_DP)
         private set
@@ -98,9 +110,12 @@ class BrowserMotionController : MotionController {
         private set
 
     internal val isMotionSettled: Boolean
-        get() = !dragging && !flying && !resizingSidebar &&
-            !scroll.follower.moving && !drawer.moving && !prediction.moving &&
-            !widePanel.moving && !sidebarWidth.moving && !toolbarMorph.moving && !editSpring.moving
+        get() = !animating && !pulling && !resizingSidebar && activeFlight == null && backProgress == 0f
+
+    private fun requestFrame() {
+        animating = true
+        frames.trySend(Unit)
+    }
 
     internal fun recordPointerKind(isTouch: Boolean) {
         if (lastInputIsTouch != isTouch) {
@@ -113,7 +128,7 @@ class BrowserMotionController : MotionController {
         spaceIds = spaces
         tabId = selectedTab
         spaceId = selectedSpace
-        val current = state.value ?: return
+        val current = activeFlight ?: return
         val available = if (current.track == MotionTrack.Tabs) tabs else spaces
         val selected = if (current.track == MotionTrack.Tabs) selectedTab else selectedSpace
         if (current.currentId !in available || current.targetId !in available || ids != available ||
@@ -131,34 +146,60 @@ class BrowserMotionController : MotionController {
         val editTarget = if (focused) 1f else 0f
         if (editSpring.target != editTarget) {
             editSpring.target = editTarget
-            frames.trySend(Unit)
+            requestFrame()
         }
     }
 
     internal fun syncAuxTargets(wide: Boolean, collapsed: Boolean, canGoForward: Boolean) {
-        val openTarget = if (!collapsed) 1f else 0f
-        if (!resizingSidebar && widePanel.target != openTarget) {
-            widePanel.target = openTarget
-            frames.trySend(Unit)
-        }
-        val nextVertical = resolveVerticalToolbarTarget(
-            sidebarWidthDp = sidebarWidth.value,
-            currentlyVertical = verticalToolbarLatched,
-            panelOpen = wide && !collapsed,
-        )
-        if (verticalToolbarLatched != nextVertical) {
-            verticalToolbarLatched = nextVertical
-        }
-        val morphTarget = if (wide && nextVertical) 1f else 0f
-        if (toolbarMorph.target != morphTarget) {
-            toolbarMorph.target = morphTarget
-            frames.trySend(Unit)
+        val docked = wide && !collapsed
+        if (!resizingSidebar) {
+            if (dockRequested == null || !wide && poseProgress < 1f) {
+                dockRequested = docked
+                drawer.snap(if (docked) 1f else 0f)
+                pose.snap(if (docked) 0f else 1f)
+                drawerProgress = drawer.value
+                poseProgress = pose.value
+                pulling = false
+            } else if (docked != dockRequested) {
+                if (docked) dock() else collapseSidebar()
+            }
+            updateRail(docked)
         }
         val fwTarget = if (canGoForward) 1f else 0f
         if (forwardSpring.target != fwTarget) {
             forwardSpring.target = fwTarget
-            frames.trySend(Unit)
+            requestFrame()
         }
+    }
+
+    private fun updateRail(docked: Boolean) {
+        verticalToolbarLatched = resolveVerticalToolbarTarget(sidebarWidth.value, verticalToolbarLatched, docked)
+        val target = if (verticalToolbarLatched) 1f else 0f
+        if (toolbarMorph.target != target) {
+            toolbarMorph.target = target
+            requestFrame()
+        }
+    }
+
+    internal fun dock() {
+        dockRequested = true
+        pulling = false
+        if (drawer.value <= 0f) {
+            pose.snap(0f)
+            poseProgress = 0f
+        }
+        pose.target = 0f
+        drawer.target = 1f
+        scroll.follower.target = 0f
+        updateRail(true)
+        requestFrame()
+    }
+
+    private fun collapseSidebar() {
+        dockRequested = false
+        drawer.target = 0f
+        updateRail(false)
+        requestFrame()
     }
 
     internal fun beginSidebarResize() {
@@ -168,46 +209,21 @@ class BrowserMotionController : MotionController {
     internal fun dragSidebarTo(rawWidthDp: Float, collapsible: Boolean): Boolean {
         resizingSidebar = true
         val willCollapse = collapsible && rawWidthDp < COLLAPSE_DRAG_THRESHOLD_DP
-        val clamped = rawWidthDp.coerceIn(MIN_SIDEBAR_WIDTH_DP, MAX_SIDEBAR_WIDTH_DP)
-        sidebarWidth.snap(clamped)
-        sidebarWidthDp = clamped
-        val openTarget = if (willCollapse) 0f else 1f
-        if (widePanel.target != openTarget) {
-            widePanel.target = openTarget
-        }
-        val nextVertical = resolveVerticalToolbarTarget(
-            sidebarWidthDp = clamped,
-            currentlyVertical = verticalToolbarLatched,
-            panelOpen = !willCollapse,
-        )
-        verticalToolbarLatched = nextVertical
-        toolbarMorph.target = if (nextVertical) 1f else 0f
-        frames.trySend(Unit)
+        if (willCollapse && dockRequested == false) return true
+        sidebarWidth.snap(rawWidthDp.coerceIn(MIN_SIDEBAR_WIDTH_DP, MAX_SIDEBAR_WIDTH_DP))
+        sidebarWidthDp = sidebarWidth.value
+        if (willCollapse) collapseSidebar() else dock()
         return willCollapse
     }
 
     internal fun endSidebarResize(collapsed: Boolean) {
+        if (!resizingSidebar) return
         resizingSidebar = false
         if (collapsed) {
-            widePanel.target = 0f
-            verticalToolbarLatched = false
-            toolbarMorph.target = 0f
+            if (!lifted) collapseSidebar()
             sidebarWidth.target = DEFAULT_SIDEBAR_WIDTH_DP
-        } else {
-            widePanel.target = 1f
-            sidebarWidth.target = sidebarWidthDp.coerceIn(MIN_SIDEBAR_WIDTH_DP, MAX_SIDEBAR_WIDTH_DP)
-        }
-        frames.trySend(Unit)
-    }
-
-    internal fun animateSidebarWidthTo(widthDp: Float) {
-        val clamped = widthDp.coerceIn(MIN_SIDEBAR_WIDTH_DP, MAX_SIDEBAR_WIDTH_DP)
-        widePanel.target = 1f
-        sidebarWidth.target = clamped
-        val nextVertical = resolveVerticalToolbarTarget(clamped, verticalToolbarLatched, panelOpen = true)
-        verticalToolbarLatched = nextVertical
-        toolbarMorph.target = if (nextVertical) 1f else 0f
-        frames.trySend(Unit)
+            requestFrame()
+        } else dock()
     }
 
     private fun triplet(track: MotionTrack, id: String, offset: Float): FlightState {
@@ -229,7 +245,7 @@ class BrowserMotionController : MotionController {
         multiStep: Boolean,
     ) {
         if (source == InputSource.Wheel || !stridePx.isFinite() || stridePx <= 0f || dragging) return
-        val previous = state.value
+        val previous = activeFlight
         if (previous != null && previous.track != track) return
         val start = previous?.currentId ?: (if (track == MotionTrack.Tabs) tabId else spaceId) ?: return
         ids = if (track == MotionTrack.Tabs) tabIds else spaceIds
@@ -243,12 +259,12 @@ class BrowserMotionController : MotionController {
         multiStepDrag = multiStep
         if (scroll.follower.target > 0f || shrink > 0f) {
             scroll.follower.target = 0f
-            frames.trySend(Unit)
+            requestFrame()
         }
         grabbedTarget = previous?.flightTarget ?: 0
         reversalFrom = 0
         page.snap(progress)
-        state.value = triplet(track, start, progress)
+        publishFlight(triplet(track, start, progress))
         if (direction != 0) resolveDirection(direction)
     }
 
@@ -258,37 +274,25 @@ class BrowserMotionController : MotionController {
     internal fun stepByWheel(track: MotionTrack, stepDirection: Int) {
         val dir = stepDirection.sign
         if (dir == 0 || dragging) return
-        val previous = state.value
+        val previous = activeFlight
         if (previous != null && previous.track != track) return
-        val available = if (track == MotionTrack.Tabs) tabIds else spaceIds
-        // Exclude virtual creation sentinels from accidental wheel stepping unless explicitly desired;
-        // keep real Spaces/Tabs crisp per notch.
-        val realAvailable = available.filter { it != NEW_TAB_SENTINEL_ID && it != NEW_SPACE_SENTINEL_ID }
-        if (realAvailable.size <= 1) return
-        ids = realAvailable
-        var baseId = previous?.currentId?.takeIf { it in ids }
-            ?: (if (track == MotionTrack.Tabs) tabId else spaceId)?.takeIf { it in ids }
-            ?: return
-        var baseOffset = if (previous != null && previous.currentId in ids) progress else 0f
-        if (previous != null && previous.flightTarget == dir) {
-            val rebased = if (dir > 0) previous.nextId else previous.previousId
-            if (rebased != null && rebased in ids) {
-                baseId = rebased
-                baseOffset -= dir
-            }
-        }
-        val currentTriplet = triplet(track, baseId, baseOffset)
-        val destination = (if (dir > 0) currentTriplet.nextId else currentTriplet.previousId) ?: return
+        ids = if (track == MotionTrack.Tabs) tabIds else spaceIds
+        // Wheel notches accumulate from the destination, even when reversing a flight.
+        val baseId = previous?.targetId ?: (if (track == MotionTrack.Tabs) tabId else spaceId) ?: return
+        val baseIndex = ids.indexOf(baseId)
+        if (baseIndex < 0) return
+        val destination = ids.getOrNull(baseIndex + dir) ?: return
+        if (destination == NEW_TAB_SENTINEL_ID) return
         if (previous == null || pending != null) origin = baseId
+        val offset = if (previous != null && flying) progress - previous.flightTarget else 0f
         pending = null
         generation++
-        val target = dir
-        progress = baseOffset
-        page.snap(baseOffset)
-        state.value = currentTriplet.copy(flightTarget = target, generation = generation)
-        page.launch(target.toFloat(), 0f)
+        progress = offset
+        page.snap(offset)
+        publishFlight(triplet(track, baseId, offset).copy(flightTarget = dir))
+        page.launch(dir.toFloat(), 0f)
         flying = true
-        frames.trySend(Unit)
+        requestFrame()
     }
 
     // Down freezes the exact visual position. The first signed sample decides whether to rebase.
@@ -300,17 +304,17 @@ class BrowserMotionController : MotionController {
             reversalFrom = target
             return
         }
-        val old = state.value ?: return
+        val old = activeFlight ?: return
         val id = (if (target > 0) old.nextId else old.previousId) ?: return
         progress -= target
         page.snap(progress)
-        state.value = triplet(old.track, id, progress)
+        publishFlight(triplet(old.track, id, progress))
     }
 
     override fun drag(deltaPx: Float) {
         if (!dragging || !deltaPx.isFinite() || deltaPx == 0f) return
         resolveDirection(deltaPx.sign.toInt())
-        var current = state.value ?: return
+        var current = activeFlight ?: return
         var nextProgress = progress + deltaPx / stride
         if (multiStepDrag) {
             while (nextProgress >= 1f) {
@@ -329,7 +333,7 @@ class BrowserMotionController : MotionController {
             if (current.nextId == null) 0f else 1f,
         )
         page.snap(progress)
-        state.value = current.copy(progress = progress)
+        publishFlight(current.copy(progress = progress))
     }
 
     override fun settle(velocityPxPerSecond: Float) {
@@ -337,7 +341,7 @@ class BrowserMotionController : MotionController {
         dragging = false
         val useMulti = multiStepDrag
         multiStepDrag = false
-        var current = state.value ?: return
+        var current = activeFlight ?: return
         val speed = if (velocityPxPerSecond.isFinite()) velocityPxPerSecond / stride else 0f
         if (useMulti && abs(speed) > 1.5f) {
             val extraSteps = (progress + speed * 0.1f).roundToInt().coerceIn(-3, 3)
@@ -365,10 +369,10 @@ class BrowserMotionController : MotionController {
             projected < -.5f && current.previousId != null -> -1
             else -> 0
         }
-        state.value = current.copy(flightTarget = target)
+        publishFlight(current.copy(flightTarget = target))
         page.launch(target.toFloat(), speed)
         flying = true
-        frames.trySend(Unit)
+        requestFrame()
     }
 
     private fun clearFlight() {
@@ -379,13 +383,12 @@ class BrowserMotionController : MotionController {
         pending = null
         progress = 0f
         center = null
-        state.value = null
+        publishFlight(null)
     }
 
     internal fun acknowledge(event: CommitEvent, selected: String?) {
         if (pending != event) return
-        // Sentinels (new tab / new space) or failed commits clear local flight immediately once handled.
-        if (event.id == NEW_TAB_SENTINEL_ID || event.id == NEW_SPACE_SENTINEL_ID) {
+        if (event.id == NEW_TAB_SENTINEL_ID) {
             clearFlight()
             return
         }
@@ -400,15 +403,16 @@ class BrowserMotionController : MotionController {
         val id = current.targetId
         if (id == origin) return clearFlight()
         progress = 0f
-        state.value = triplet(current.track, id, 0f)
+        publishFlight(triplet(current.track, id, 0f))
         val event = CommitEvent(current.track, id, current.generation)
         pending = event
         commits.trySend(event)
     }
 
     override fun onScroll(delta: ScrollDelta) {
+        if (drawerProgress > 0f || editProgress > 0f) return
         scroll.consume(delta, density)
-        if (scroll.follower.moving) frames.trySend(Unit)
+        if (scroll.follower.moving) requestFrame()
     }
 
     internal fun resetScroll() {
@@ -417,19 +421,43 @@ class BrowserMotionController : MotionController {
     }
 
     internal fun restoreMinimized() {
-        scroll.reset()
+        scroll.resetTracking()
         scroll.follower.target = 0f
-        shrink = 0f
+        requestFrame()
+    }
+
+    private fun lift() {
+        if (pose.target == 1f) return
+        if (drawer.value <= 0.01f) {
+            pose.snap(1f)
+            poseProgress = 1f
+        } else {
+            pose.target = 1f
+            requestFrame()
+        }
     }
 
     internal fun pull(fraction: Float) {
+        if (!lifted) return
+        lift()
+        pulling = true
+        if (scroll.follower.target > 0f) {
+            scroll.follower.target = 0f
+            requestFrame()
+        }
         drawer.snap(fraction.coerceIn(0f, 1f))
         drawerProgress = drawer.value
     }
 
     internal fun settleDrawer(speed: Float = 0f, open: Boolean = drawer.value + speed * .18f > .5f) {
+        if (!lifted) return
+        pulling = false
+        if (open) {
+            lift()
+            scroll.follower.target = 0f
+        }
         drawer.launch(if (open) 1f else 0f, speed)
-        frames.trySend(Unit)
+        requestFrame()
     }
 
     override fun onBackProgress(progress: Float) {
@@ -439,7 +467,7 @@ class BrowserMotionController : MotionController {
 
     override fun onBackCancelled() {
         prediction.target = 0f
-        frames.trySend(Unit)
+        requestFrame()
     }
 
     override fun onBackInvoked() {
@@ -448,11 +476,11 @@ class BrowserMotionController : MotionController {
     }
 
     /**
-     * Continuous global Space index aligned with `model.spaces` (plus trailing new-space slot).
+     * Continuous global Space index aligned with `model.spaces`.
      */
     internal fun continuousSpaceIndex(spacesCount: Int, activeSpaceIndex: Int): Float {
         if (spacesCount <= 0) return 0f
-        val currentFlight = state.value
+        val currentFlight = activeFlight
         if (currentFlight == null || currentFlight.track != MotionTrack.Spaces) {
             return activeSpaceIndex.coerceIn(0, spacesCount - 1).toFloat()
         }
@@ -463,29 +491,31 @@ class BrowserMotionController : MotionController {
 
     internal fun advance(seconds: Float): Boolean {
         val activeBefore = flying || scroll.follower.moving || drawer.moving || prediction.moving ||
-            widePanel.moving || sidebarWidth.moving || toolbarMorph.moving || editSpring.moving || forwardSpring.moving
+            pose.moving || sidebarWidth.moving || toolbarMorph.moving || editSpring.moving || forwardSpring.moving
         if (!seconds.isFinite()) return activeBefore
         val dt = seconds.coerceIn(0f, MAX_FRAME_DELTA_SECONDS)
         if (flying) {
-            val current = checkNotNull(state.value)
+            val current = checkNotNull(activeFlight)
             progress = page.advance(dt, stiffness, dampingRatio).coerceIn(
                 if (current.previousId == null) 0f else -1f,
                 if (current.nextId == null) 0f else 1f,
             )
-            if (page.moving) state.value = current.copy(progress = progress) else arrive(current)
+            if (page.moving) publishFlight(current.copy(progress = progress)) else arrive(current)
         }
         // Keep the scroll-shrink follower critically damped for monotonic capsule scaling.
         shrink = scroll.follower.advance(dt, stiffness, 1f)
         drawerProgress = drawer.advance(dt, stiffness, dampingRatio).coerceIn(0f, 1f)
         backProgress = prediction.advance(dt, stiffness, dampingRatio).coerceIn(0f, 1f)
-        widePanelProgress = widePanel.advance(dt, stiffness, dampingRatio).coerceIn(0f, 1f)
+        if (lifted && !drawer.moving && drawer.value == 0f) pose.snap(1f)
+        poseProgress = pose.advance(dt, stiffness, 1f).coerceIn(0f, 1f)
         sidebarWidthDp = sidebarWidth.advance(dt, stiffness, 0.92f)
             .coerceIn(MIN_SIDEBAR_WIDTH_DP, MAX_SIDEBAR_WIDTH_DP)
-        toolbarMorphProgress = toolbarMorph.advance(dt, stiffness * 0.85f, 0.94f).coerceIn(0f, 1f)
+        toolbarMorphProgress = toolbarMorph.advance(dt, stiffness, 1f).coerceIn(0f, 1f)
         editProgress = editSpring.advance(dt, stiffness * 1.15f, 0.95f).coerceIn(0f, 1f)
         forwardProgress = forwardSpring.advance(dt, stiffness, 0.95f).coerceIn(0f, 1f)
-        return flying || scroll.follower.moving || drawer.moving || prediction.moving ||
-            widePanel.moving || sidebarWidth.moving || toolbarMorph.moving || editSpring.moving || forwardSpring.moving
+        animating = flying || scroll.follower.moving || drawer.moving || prediction.moving ||
+            pose.moving || sidebarWidth.moving || toolbarMorph.moving || editSpring.moving || forwardSpring.moving
+        return animating
     }
 
     internal suspend fun runFrames() {

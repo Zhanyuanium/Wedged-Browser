@@ -19,20 +19,30 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.input.pointer.PointerEventType
 import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
+import app.doubao.wedged.motion.BrowserMotionController
 import app.doubao.wedged.core.*
+import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.abs
 
+private const val PIN_GRID_COLUMNS = 4
+
 /**
- * Doc 07 §1: One Panel, Two Widths.
+ * Doc 07 §1: One Panel, Two Poses.
  * The wide sidebar and the narrow tab list are the exact same object: same content, same order,
  * same row design, same gestures. No top button row, no shield button, and active tabs are NEVER
  * hoisted out of their natural tree position.
@@ -48,12 +58,12 @@ internal fun BrowserSession.NavigationTree(
     val wide = stage.wide
     val oc = panelOpenProgress.coerceIn(0f, 1f)
 
-    // Narrow mode exposed webpage tap-to-close overlay (never covers full screen; Doc 07 §1)
-    if (!wide && oc > 0.01f) {
+    val pose = layout.poseProgress
+    if (pose * oc > 0.01f) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer { alpha = 0.24f * oc * (1f - motion.backProgress) }
+                .graphicsLayer { alpha = 0.24f * oc * pose }
                 .background(MaterialTheme.colorScheme.scrim)
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
@@ -62,25 +72,20 @@ internal fun BrowserSession.NavigationTree(
         )
     }
 
-    if (wide || oc > 0.005f) {
+    // Keep the pager and its scroll state alive across the entire pose transition.
+    Box(Modifier.fillMaxSize()) {
         val panelW = with(density) { layout.panelRect.width.toDp() }
         val panelH = with(density) { layout.panelRect.height.toDp() }
-        val panelShape = when {
-            wide -> RoundedCornerShape(0.dp)
-            stage.position == AddressBarPosition.Bottom ->
-                RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
-            else ->
-                RoundedCornerShape(bottomStart = 28.dp, bottomEnd = 28.dp)
+        val radius = 28.dp * pose
+        val panelShape = if (stage.position == AddressBarPosition.Bottom) {
+            RoundedCornerShape(topStart = radius, topEnd = radius)
+        } else {
+            RoundedCornerShape(bottomStart = radius, bottomEnd = radius)
         }
         val startContentPad = with(density) { layout.panelContentStartPaddingPx.toDp() }
-        val endContentPad = with(density) { (if (wide) stage.outerPadPx else stage.endPadPx).toDp() }
-        val topSafePad = with(density) {
-            (if (wide || stage.position == AddressBarPosition.Top) stage.safeTopPx else 0f).toDp()
-        }
-        val bottomSafePad = with(density) {
-            val base = if (wide || stage.position == AddressBarPosition.Bottom) stage.safeBottomPx else 0f
-            (base + layout.panelContentBottomReservePx).toDp()
-        }
+        val endContentPad = with(density) { layout.panelContentEndPaddingPx.toDp() }
+        val topSafePad = with(density) { layout.panelContentTopPaddingPx.toDp() }
+        val bottomSafePad = with(density) { layout.panelContentBottomReservePx.toDp() }
 
         Surface(
             modifier = Modifier
@@ -88,9 +93,9 @@ internal fun BrowserSession.NavigationTree(
                 .graphicsLayer {
                     translationX = layout.panelRect.left + layout.panelTranslationX
                     translationY = layout.panelRect.top + layout.panelTranslationY
-                    shadowElevation = if (wide) 0f else (14.dp.toPx() * oc)
-                }
-                .onGloballyPositioned { zones.panelRect = it.boundsInRoot() },
+                    this.shape = panelShape
+                    shadowElevation = 14.dp.toPx() * oc * pose
+                },
             shape = panelShape,
             color = MaterialTheme.colorScheme.surfaceContainerLow,
         ) {
@@ -104,25 +109,6 @@ internal fun BrowserSession.NavigationTree(
                             .width(colW)
                             .graphicsLayer { alpha = layout.toolbar.columnOpacity }
                             .background(MaterialTheme.colorScheme.surfaceContainer),
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxHeight()
-                            .padding(start = colW)
-                            .width(1.dp)
-                            .graphicsLayer { alpha = layout.toolbar.columnOpacity * 0.5f }
-                            .background(MaterialTheme.colorScheme.outlineVariant),
-                    )
-                }
-
-                // Right border on wide sidebar
-                if (wide) {
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .fillMaxHeight()
-                            .width(1.dp)
-                            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f)),
                     )
                 }
 
@@ -142,8 +128,9 @@ internal fun BrowserSession.NavigationTree(
                             bottom = bottomSafePad,
                         ),
                 ) {
-                    if (!wide && !isTopAddress) {
+                    if (!isTopAddress) {
                         PanelGrabber(
+                            pose = pose,
                             onTap = { motion.settleDrawer(open = false) },
                             onBounds = { zones.panelGrabber = it },
                         )
@@ -155,7 +142,7 @@ internal fun BrowserSession.NavigationTree(
                     // Multi-Space synchronized pager with horizontal dissolve while paging
                     val spaces = model.spaces
                     val activeIdx = spaces.indexOfFirst { it.id == selectedSpaceId }.coerceAtLeast(0)
-                    val spaceFlight = motion.flight.value?.track == MotionTrack.Spaces
+                    val spaceFlight = motion.activeFlight?.track == MotionTrack.Spaces
                     val spaceProgress = if (spaceFlight) motion.progress else 0f
                     val spaceSwipeActive = abs(spaceProgress) > 0.004f
 
@@ -181,15 +168,15 @@ internal fun BrowserSession.NavigationTree(
                                     modifier = Modifier
                                         .fillMaxSize()
                                         .graphicsLayer {
-                                            val pagerStride = size.width + 12.dp.toPx()
-                                            translationX = (i - spaceProgress) * pagerStride
+                                            translationX = (i - spaceProgress) * layout.pagerStridePx
                                         },
                                 ) {
                                     SpacePaneContent(
                                         stage = stage,
+                                        layout = layout,
                                         space = space,
                                         isCurrentSpace = i == 0,
-                                        panelFullyOpen = oc > 0.96f && !spaceSwipeActive && motion.editProgress < 0.04f,
+                                        showInlineRow = spaceSwipeActive && oc > 0.96f && motion.editProgress < 0.03f,
                                     )
                                 }
                             }
@@ -199,8 +186,9 @@ internal fun BrowserSession.NavigationTree(
                     if (!isTopAddress && addressSlotReserve > 0.dp) {
                         Spacer(Modifier.height(addressSlotReserve))
                     }
-                    if (!wide && isTopAddress) {
+                    if (isTopAddress) {
                         PanelGrabber(
+                            pose = pose,
                             onTap = { motion.settleDrawer(open = false) },
                             onBounds = { zones.panelGrabber = it },
                         )
@@ -212,19 +200,21 @@ internal fun BrowserSession.NavigationTree(
 
     // Wide mode edge handle: drag to resize (with 350/325dp toolbar hysteresis) or collapse, tap to toggle (Doc 07 §1 & §3)
     if (wide) {
-        WideSidebarEdgeHandle(stage = stage, panelOpenProgress = oc)
+        WideSidebarEdgeHandle(stage, layout.webStartInsetPx)
     }
 }
 
 @Composable
 private fun PanelGrabber(
+    pose: Float,
     onTap: () -> Unit,
     onBounds: (Rect) -> Unit,
 ) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .height(26.dp)
+            .height(26.dp * pose)
+            .graphicsLayer { alpha = pose }
             .onGloballyPositioned { onBounds(it.boundsInRoot()) }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -245,75 +235,121 @@ private fun PanelGrabber(
 @Composable
 private fun BrowserSession.WideSidebarEdgeHandle(
     stage: Stage,
-    panelOpenProgress: Float,
+    webStartInsetPx: Float,
 ) {
-    val density = LocalDensity.current
-    val handleWidthDp = 28.dp
-    val handleWidthPx = with(density) { handleWidthDp.toPx() }
-    val handleCenterX = (stage.panelWidthPx * panelOpenProgress).coerceIn(8f * stage.density, stage.width - 8f * stage.density)
+    val handleWidthDp = 32.dp
+    val handleLeft = (webStartInsetPx - 16f * stage.density).coerceAtLeast(stage.safeLeftInsetPx)
     val currentStage by rememberUpdatedState(stage)
     val currentCollapsible by rememberUpdatedState(sidebarCollapsible)
 
-    Box(
-        modifier = Modifier
-            .fillMaxHeight()
-            .padding(vertical = 84.dp)
-            .requiredWidth(handleWidthDp)
-            .graphicsLayer {
-                translationX = handleCenterX - handleWidthPx / 2f
-            }
-            .pointerInput(Unit) {
-                detectTapGestures(
-                    onTap = {
-                        if (!collapsed && !currentCollapsible) return@detectTapGestures
-                        collapsed = !collapsed
-                    },
-                )
-            }
-            .pointerInput(Unit) {
-                var startWidthPx = 0f
-                var dragAccumPx = 0f
-                var pendingCollapse = false
-                detectDragGestures(
-                    onDragStart = {
-                        motion.beginSidebarResize()
-                        startWidthPx = if (collapsed) 0f else currentStage.panelWidthPx
-                        dragAccumPx = 0f
-                        pendingCollapse = collapsed
-                    },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        dragAccumPx += dragAmount.x
-                        val rawWidthDp = ((startWidthPx + dragAccumPx - currentStage.safeLeftInsetPx).coerceAtLeast(0f)) / currentStage.density
-                        pendingCollapse = motion.dragSidebarTo(rawWidthDp, currentCollapsible)
-                        if (!pendingCollapse && collapsed) collapsed = false
-                    },
-                    onDragEnd = {
-                        collapsed = pendingCollapse && currentCollapsible
-                        motion.endSidebarResize(collapsed)
-                    },
-                    onDragCancel = {
-                        motion.endSidebarResize(collapsed)
-                    },
-                )
-            },
-        contentAlignment = Alignment.Center,
-    ) {
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) {
         Box(
             modifier = Modifier
-                .size(width = 4.dp, height = 46.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
-        )
+                .requiredSize(handleWidthDp, 180.dp)
+                .graphicsLayer { translationX = handleLeft }
+                .systemGestureExclusion()
+                .onGloballyPositioned { zones.sidebarHandle = it.boundsInRoot() }
+                .pointerInput(Unit) {
+                    detectTapGestures(
+                        onTap = {
+                            toggleTabPanel(wide = true)
+                        },
+                    )
+                }
+                .pointerInput(Unit) {
+                    var startWidthPx = 0f
+                    var dragAccumPx = 0f
+                    var pendingCollapse = false
+                    try {
+                        detectDragGestures(
+                            onDragStart = {
+                                motion.beginSidebarResize()
+                                startWidthPx = if (collapsed) currentStage.safeLeftInsetPx else currentStage.panelWidthPx
+                                dragAccumPx = 0f
+                                pendingCollapse = collapsed
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                dragAccumPx += dragAmount.x
+                                val rawWidthDp = ((startWidthPx + dragAccumPx - currentStage.safeLeftInsetPx).coerceAtLeast(0f)) / currentStage.density
+                                pendingCollapse = motion.dragSidebarTo(rawWidthDp, currentCollapsible)
+                                if (!pendingCollapse && collapsed) collapsed = false
+                            },
+                            onDragEnd = {
+                                collapsed = pendingCollapse && currentCollapsible
+                                motion.endSidebarResize(collapsed)
+                            },
+                            onDragCancel = {
+                                motion.endSidebarResize(collapsed)
+                            },
+                        )
+                    } finally {
+                        motion.endSidebarResize(collapsed)
+                    }
+                },
+            contentAlignment = Alignment.Center,
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(width = 4.dp, height = 46.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
+            )
+        }
+    }
+}
+
+private fun LayoutCoordinates.panelTargetBounds(layout: ChromeLayout): Rect {
+    // boundsInRoot clips to the window during a pull. Preserve the full measured size.
+    val origin = positionInRoot() - Offset(layout.panelTranslationX, layout.panelTranslationY)
+    return Rect(origin, androidx.compose.ui.geometry.Size(size.width.toFloat(), size.height.toFloat()))
+}
+
+private class PanelEdgeScroll(
+    private val motion: BrowserMotionController,
+    private val list: LazyListState,
+    private val sign: Float,
+    private val travel: Float,
+) : NestedScrollConnection {
+    var captured by mutableStateOf(false)
+        private set
+
+    private fun consume(available: Offset, source: NestedScrollSource): Offset {
+        if (source != NestedScrollSource.UserInput || available.y == 0f || !motion.lifted) return Offset.Zero
+        if (!captured) {
+            val atEdge = if (sign < 0f) !list.canScrollBackward else !list.canScrollForward
+            if (!atEdge || available.y * sign >= 0f) return Offset.Zero
+            captured = true
+        }
+        motion.pull(motion.drawerProgress + available.y * sign / travel)
+        return Offset(0f, available.y)
+    }
+
+    override fun onPreScroll(available: Offset, source: NestedScrollSource) = consume(available, source)
+
+    override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource) =
+        consume(available, source)
+
+    fun finish(velocity: Float = 0f) {
+        if (!captured) return
+        captured = false
+        motion.settleDrawer(velocity * sign / travel)
+    }
+
+    override suspend fun onPreFling(available: Velocity): Velocity {
+        if (!captured) return Velocity.Zero
+        finish(available.y)
+        return Velocity(0f, available.y)
     }
 }
 
 @Composable
 private fun BrowserSession.SpacePaneContent(
     stage: Stage,
+    layout: ChromeLayout,
     space: Space,
     isCurrentSpace: Boolean,
-    panelFullyOpen: Boolean,
+    showInlineRow: Boolean,
 ) {
     val density = LocalDensity.current
     val region = remember { SpaceZones() }
@@ -324,7 +360,7 @@ private fun BrowserSession.SpacePaneContent(
 
     val isTop = stage.position == AddressBarPosition.Top
     val isIntegrated = stage.style == AddressBarStyle.Integrated
-    val activeTabId = model.activeTabId
+    val activeTabId = remember(space, model.activeTabId) { space.hero(model.activeTabId)?.id }
     val pins = space.pinnedTabs
     val tree = space.treeTabs
     val activePinIndex = pins.indexOfFirst { it.id == activeTabId }
@@ -346,48 +382,62 @@ private fun BrowserSession.SpacePaneContent(
         }
     }
 
-    // In Integrated mode, dock the active row at the list edge so it never scrolls out of view (Doc 07 §2.1)
-    if (isCurrentSpace) {
-        val mergedHeightPx = stage.mergedRowHeightPx
-        val computedMergedBounds: BoxRect? = remember(
-            isIntegrated,
-            activePinIndex,
-            activeTreeIndex,
-            tempPinRowBoundsInRoot,
-            listBoundsInRoot,
-            listState.firstVisibleItemIndex,
-            listState.firstVisibleItemScrollOffset,
-            tree,
-        ) {
-            if (!isIntegrated) {
-                null
-            } else if (activePinIndex >= 0) {
-                tempPinRowBoundsInRoot?.let { r ->
-                    BoxRect(r.left, r.top, r.width, r.height)
-                }
-            } else if (activeTreeIndex >= 0 && listBoundsInRoot.width > 1f && listBoundsInRoot.height > 1f) {
-                val tab = tree[activeTreeIndex]
-                val indentPx = (tab.depth.coerceIn(0, 5) * 14f) * stage.density
-                val visible = listState.layoutInfo.visibleItemsInfo
-                val match = visible.firstOrNull { it.index == activeTreeIndex }
-                val maxLocalY = (listBoundsInRoot.height - mergedHeightPx).coerceAtLeast(0f)
-                val clampedLocalY = when {
-                    match != null -> match.offset.toFloat().coerceIn(0f, maxLocalY)
-                    activeTreeIndex < listState.firstVisibleItemIndex -> 0f
-                    else -> maxLocalY
-                }
-                BoxRect(
-                    left = listBoundsInRoot.left + indentPx,
-                    top = listBoundsInRoot.top + clampedLocalY,
-                    width = (listBoundsInRoot.width - indentPx).coerceAtLeast(80f * stage.density),
-                    height = mergedHeightPx,
-                )
-            } else {
-                null
-            }
+    val rowHeight = stage.mergedRowHeightPx
+    val activeOffset by remember(listState, activeTreeIndex, isIntegrated, rowHeight) {
+        derivedStateOf {
+            if (!isIntegrated || activeTreeIndex < 0) null
+            else listState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == activeTreeIndex }?.offset?.toFloat()
+                ?: if (activeTreeIndex < listState.firstVisibleItemIndex) -rowHeight else listBoundsInRoot.height
         }
-        SideEffect {
-            activeMergedRowBounds = computedMergedBounds
+    }
+    val maxY = (listBoundsInRoot.height - rowHeight).coerceAtLeast(0f)
+    val topOverflow = (-(activeOffset ?: 0f)).coerceAtLeast(0f)
+    val bottomOverflow = ((activeOffset ?: 0f) - maxY).coerceAtLeast(0f)
+    val dockedTop = topOverflow > 0f
+    val dockedBottom = bottomOverflow > 0f
+    val inline = !isCurrentSpace || showInlineRow
+    if (isCurrentSpace && isIntegrated) {
+        // The root and the mask read the same lazy-list snapshot, without a
+        // SideEffect publishing a frame-old offset on each scroll event.
+        val indent = (tree.getOrNull(activeTreeIndex)?.depth ?: 0).coerceIn(0, 5) * 14f * stage.density
+        DisposableEffect(space.id, activeTreeIndex, activePinIndex, indent, rowHeight) {
+            mergedRowBounds = {
+                val list = listBoundsInRoot
+                when {
+                    activePinIndex >= 0 -> tempPinRowBoundsInRoot?.let { BoxRect(it.left, it.top, it.width, it.height) }
+                    list.isEmpty -> null
+                    else -> activeOffset?.let { offset ->
+                        BoxRect(
+                            list.left + indent,
+                            list.top + offset.coerceIn(0f, (list.height - rowHeight).coerceAtLeast(0f)),
+                            (list.width - indent).coerceAtLeast(1f),
+                            rowHeight,
+                        )
+                    }
+                }
+            }
+            onDispose { mergedRowBounds = null }
+        }
+    }
+    val nested = remember(listState, stage.pullSign, stage.pullDistance) {
+        PanelEdgeScroll(motion, listState, stage.pullSign, stage.pullDistance)
+    }
+
+    val canPull = stage.lifted && isCurrentSpace
+    if (canPull) {
+        LaunchedEffect(nested) {
+            try {
+                snapshotFlow { nested.captured && !listState.isScrollInProgress }.collectLatest { idle ->
+                    if (idle) {
+                        // Give pre-fling first claim on release velocity, then settle
+                        // cancelled drags or slow releases with no fling callback.
+                        withFrameNanos { }
+                        nested.finish()
+                    }
+                }
+            } finally {
+                nested.finish()
+            }
         }
     }
 
@@ -397,14 +447,13 @@ private fun BrowserSession.SpacePaneContent(
             SideEffect { region.pins = Rect.Zero }
             return
         }
-        val columns = minOf(4, pins.size.coerceAtLeast(1))
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .onGloballyPositioned { region.pins = it.boundsInRoot() },
             verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
-            pins.chunked(4).forEach { rowPins ->
+            pins.chunked(PIN_GRID_COLUMNS).forEach { rowPins ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -425,7 +474,7 @@ private fun BrowserSession.SpacePaneContent(
                                 .clip(RoundedCornerShape(18.dp))
                                 .background(tileColor)
                                 .combinedClickable(
-                                    onClick = { choose(pin.id, closeNarrowPanel = !stage.wide) },
+                                    onClick = { choose(pin.id) },
                                     onLongClick = {
                                         floatingMenu = FloatingMenu.TabContext(
                                             pin.id,
@@ -442,14 +491,14 @@ private fun BrowserSession.SpacePaneContent(
                             contentAlignment = Alignment.Center,
                         ) {
                             SiteBadge(
-                                title = pin.title,
+                                title = pin.displayTitle(formatDisplayAddress(pin.url, localLabel(pin))),
                                 url = pin.url,
                                 insecure = isInsecureWebUrl(pin.url, localLabel(pin) != null),
                                 size = 20.dp,
                             )
                         }
                     }
-                    repeat((columns - rowPins.size).coerceAtLeast(0)) {
+                    repeat((PIN_GRID_COLUMNS - rowPins.size).coerceAtLeast(0)) {
                         Spacer(Modifier.weight(1f))
                     }
                 }
@@ -464,9 +513,8 @@ private fun BrowserSession.SpacePaneContent(
             SideEffect { if (isCurrentSpace) tempPinRowBoundsInRoot = null }
             return
         }
-        val pointerCol = activePinIndex % 4
-        val pointerCount = minOf(4, pins.size).coerceAtLeast(1)
-        val pointerFraction = (pointerCol + 0.5f) / pointerCount.toFloat()
+        val pointerCol = activePinIndex % PIN_GRID_COLUMNS
+        val pointerFraction = (pointerCol + 0.5f) / PIN_GRID_COLUMNS
 
         Column(Modifier.fillMaxWidth()) {
             if (isTop) {
@@ -477,20 +525,11 @@ private fun BrowserSession.SpacePaneContent(
                     .fillMaxWidth()
                     .height(with(density) { stage.mergedRowHeightPx.toDp() })
                     .onGloballyPositioned {
-                        if (isCurrentSpace) tempPinRowBoundsInRoot = it.boundsInRoot()
+                        tempPinRowBoundsInRoot = it.panelTargetBounds(layout)
                     },
             ) {
-                // When panel is animating or swiping Spaces, render the inline row twin; when settled,
-                // the single AddressBar object itself sits seamlessly at these exact coordinates.
-                if (!isCurrentSpace || !panelFullyOpen) {
-                    MergedActiveTabRowTwin(
-                        tab = activePin,
-                        displayAddress = formatDisplayAddress(activePin.url, localLabel(activePin)),
-                        insecure = isInsecureWebUrl(activePin.url, localLabel(activePin) != null),
-                        onReload = { navigate(Navigation.Reload) },
-                        onClose = { perform { core.closeTab(activePin.id) } },
-                    )
-                }
+                // During paging the inline twin moves with the rest of its Space.
+                if (inline) MergedActiveTabRowTwin(activePin)
             }
             if (!isTop) {
                 PinnedRowPointerTriangle(fraction = pointerFraction, pointingUp = false)
@@ -511,63 +550,75 @@ private fun BrowserSession.SpacePaneContent(
 
         // Tab Tree + trailing "New tab" row: NEVER hoists active tab out of tree order!
         // With address bar at bottom, list gravitates toward bottom while preserving top-to-bottom order (Doc 07 §1).
-        LazyColumn(
-            state = listState,
-            verticalArrangement = if (!isTop) {
-                Arrangement.spacedBy(3.dp, Alignment.Bottom)
-            } else {
-                Arrangement.spacedBy(3.dp, Alignment.Top)
-            },
-            modifier = Modifier
-                .weight(1f)
-                .fillMaxWidth()
-                .onGloballyPositioned {
-                    val b = it.boundsInRoot()
-                    listBoundsInRoot = b
-                    region.list = b
-                }
-                .verticalEdgeDissolve(listState, maxDepth = 24.dp),
-        ) {
-            itemsIndexed(tree, key = { _, tab -> tab.id }) { _, tab ->
-                val isActive = activePinIndex < 0 && tab.id == activeTabId
-                val indent = (tab.depth.coerceIn(0, 5) * 14).dp
-                if (isActive && isIntegrated) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = indent)
-                            .height(with(density) { stage.mergedRowHeightPx.toDp() }),
-                    ) {
-                        if (!isCurrentSpace || !panelFullyOpen) {
-                            MergedActiveTabRowTwin(
-                                tab = tab,
-                                displayAddress = formatDisplayAddress(tab.url, localLabel(tab)),
-                                insecure = isInsecureWebUrl(tab.url, localLabel(tab) != null),
-                                onReload = { navigate(Navigation.Reload) },
-                                onClose = { perform { core.closeTab(tab.id) } },
-                            )
-                        }
-                    }
+        Box(Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(
+                state = listState,
+                verticalArrangement = if (!isTop) {
+                    Arrangement.spacedBy(3.dp, Alignment.Bottom)
                 } else {
-                    StandardTabTreeRow(
-                        tab = tab,
-                        isActive = isActive,
-                        insecure = isInsecureWebUrl(tab.url, localLabel(tab) != null),
-                        closeAlwaysVisible = motion.lastInputIsTouch,
-                        modifier = Modifier.padding(start = indent),
-                        onSelect = { choose(tab.id, closeNarrowPanel = !stage.wide) },
-                        onClose = { perform { core.closeTab(tab.id) } },
-                        onContextMenu = { anchor ->
-                            floatingMenu = FloatingMenu.TabContext(tab.id, anchor)
-                        },
+                    Arrangement.spacedBy(3.dp, Alignment.Top)
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .onGloballyPositioned {
+                        listBoundsInRoot = it.panelTargetBounds(layout)
+                        region.list = it.boundsInRoot()
+                    }
+                    .then(if (canPull) Modifier.nestedScroll(nested) else Modifier)
+                    .verticalEdgeDissolve(
+                        listState,
+                        dockedTopCutPx = if (dockedTop) rowHeight else 0f,
+                        dockedBottomCutPx = if (dockedBottom) rowHeight else 0f,
+                        dockedTopOverflowPx = topOverflow,
+                        dockedBottomOverflowPx = bottomOverflow,
+                    ),
+            ) {
+                itemsIndexed(tree, key = { _, tab -> tab.id }) { _, tab ->
+                    val isActive = activePinIndex < 0 && tab.id == activeTabId
+                    val indent = (tab.depth.coerceIn(0, 5) * 14).dp
+                    if (isActive && isIntegrated) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(start = indent)
+                                .height(with(density) { stage.mergedRowHeightPx.toDp() }),
+                        ) {
+                            if (inline && !dockedTop && !dockedBottom) MergedActiveTabRowTwin(tab)
+                        }
+                    } else {
+                        StandardTabTreeRow(
+                            tab = tab,
+                            isActive = isActive,
+                            displayTitle = tab.displayTitle(formatDisplayAddress(tab.url, localLabel(tab))),
+                            insecure = isInsecureWebUrl(tab.url, localLabel(tab) != null),
+                            closeAlwaysVisible = motion.lastInputIsTouch,
+                            modifier = Modifier.padding(start = indent),
+                            onSelect = { choose(tab.id) },
+                            onClose = { perform { core.closeTab(tab.id) } },
+                            onContextMenu = { anchor ->
+                                floatingMenu = FloatingMenu.TabContext(tab.id, anchor)
+                            },
+                        )
+                    }
+                }
+
+                item(key = "__new_tab_row__") {
+                    NewTabTreeRow(
+                        onClick = { open("about:blank", focusEditorWhenBlank = true) },
                     )
                 }
             }
-
-            item(key = "__new_tab_row__") {
-                NewTabTreeRow(
-                    onClick = { open("about:blank", focusEditorWhenBlank = true) },
-                )
+            // Overlay outside the masked list but inside this Space's translated pane.
+            if (inline && (dockedTop || dockedBottom)) {
+                val tab = tree[activeTreeIndex]
+                Box(
+                    Modifier.align(if (dockedTop) Alignment.TopStart else Alignment.BottomStart)
+                        .fillMaxWidth()
+                        .padding(start = (tab.depth.coerceIn(0, 5) * 14).dp)
+                        .height(with(density) { rowHeight.toDp() }),
+                ) {
+                    MergedActiveTabRowTwin(tab)
+                }
             }
         }
 
@@ -609,6 +660,7 @@ private fun PinnedRowPointerTriangle(fraction: Float, pointingUp: Boolean) {
 private fun StandardTabTreeRow(
     tab: TabNode,
     isActive: Boolean,
+    displayTitle: String,
     insecure: Boolean,
     closeAlwaysVisible: Boolean,
     modifier: Modifier = Modifier,
@@ -631,9 +683,6 @@ private fun StandardTabTreeRow(
     } else {
         MaterialTheme.colorScheme.onSurface
     }
-    val displayTitle = tab.title.takeUnless { it.isBlank() || it == "about:blank" }
-        ?: tab.url.takeUnless { it.isBlank() || it == "about:blank" }
-        ?: "新标签页"
 
     Row(
         modifier = modifier
@@ -695,72 +744,20 @@ private fun StandardTabTreeRow(
 }
 
 @Composable
-internal fun MergedActiveTabRowTwin(
-    tab: TabNode,
-    displayAddress: String,
-    insecure: Boolean,
-    onReload: () -> Unit,
-    onClose: () -> Unit,
-) {
-    val displayTitle = tab.title.takeUnless { it.isBlank() || it == "about:blank" } ?: "新标签页"
-    val subAddress = displayAddress.ifBlank { "输入网址或搜索" }
+private fun BrowserSession.MergedActiveTabRowTwin(tab: TabNode) {
     Surface(
         modifier = Modifier.fillMaxSize(),
         shape = RoundedCornerShape(20.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(start = 12.dp, end = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            SiteBadge(
-                title = displayTitle,
-                url = tab.url,
-                insecure = insecure,
-                isNewTab = tab.url == "about:blank" && tab.title.isBlank(),
-                size = 20.dp,
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val width = constraints.maxWidth.toFloat()
+            AddressDisplayContent(
+                tab = tab,
+                rect = BoxRect(0f, 0f, width, constraints.maxHeight.toFloat()),
+                textSlotWidthPx = addressSlotWidth(width, 1f, LocalDensity.current.density),
             )
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.Center,
-            ) {
-                Text(
-                    text = displayTitle,
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = subAddress,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (insecure) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-                    fontWeight = if (insecure) FontWeight.SemiBold else FontWeight.Normal,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-            }
-            IconButton(onClick = onReload, modifier = Modifier.size(36.dp)) {
-                Icon(
-                    imageVector = WedgedIcons.Refresh,
-                    contentDescription = "刷新",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-            IconButton(onClick = onClose, modifier = Modifier.size(36.dp)) {
-                Icon(
-                    imageVector = WedgedIcons.Close,
-                    contentDescription = "关闭标签页",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(16.dp),
-                )
-            }
         }
     }
 }

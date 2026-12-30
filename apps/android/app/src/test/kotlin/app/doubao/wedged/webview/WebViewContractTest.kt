@@ -2,6 +2,7 @@ package app.doubao.wedged.webview
 
 import android.os.Bundle
 import android.webkit.WebResourceRequest
+import android.webkit.WebViewClient
 import app.doubao.wedged.core.AdblockSummary
 import app.doubao.wedged.core.BrowserViewModel
 import app.doubao.wedged.core.CoreService
@@ -307,6 +308,57 @@ class WebViewContractTest {
         } finally {
             scope.cancel()
         }
+    }
+
+    @Test fun downloadStopsRestoreAndConsumesOnlyItsImmediateMainFrameAbort() {
+        val state = SurfaceLoadState()
+        val url = "https://example.org/file"
+        assertTrue(state.beginRestore(url, null))
+        state.onPageStarted()
+        state.beginPrepare(url) { fail("Intercepted download must not continue loading") }
+        state.onDownloadIntercepted(url, 100)
+        assertNull(state.completePrepare())
+        assertFalse(state.restoring)
+        assertFalse(state.loading)
+        assertFalse(state.consumeDownloadError(false, url, WebViewClient.ERROR_UNKNOWN, "", 101))
+        assertFalse(state.consumeDownloadError(true, "$url/other", WebViewClient.ERROR_UNKNOWN, "", 102))
+        assertTrue(state.consumeDownloadError(true, url, WebViewClient.ERROR_UNKNOWN, "", 103))
+        assertFalse(state.consumeDownloadError(true, url, WebViewClient.ERROR_UNKNOWN, "", 104))
+
+        state.onDownloadIntercepted(url, 200)
+        assertTrue(state.consumeDownloadError(true, url, -3, "net::ERR_ABORTED", 201))
+        state.onDownloadIntercepted(url, 300)
+        assertFalse(state.consumeDownloadError(true, url, WebViewClient.ERROR_TIMEOUT, "Timeout", 301))
+        state.onDownloadIntercepted(url, 400)
+        assertFalse(state.consumeDownloadError(true, url, WebViewClient.ERROR_UNKNOWN, "", 1401))
+        state.onDownloadIntercepted(url, 1500)
+        state.onPageStarted()
+        assertFalse(state.consumeDownloadError(true, url, WebViewClient.ERROR_UNKNOWN, "", 1501))
+        assertTrue(state.loading)
+    }
+
+    @Test fun viewportClampsBothEdgesAndPreservesSitePadding() {
+        val top = ViewportClearance.clamped(200, -1)
+        assertEquals(160, top.top)
+        assertEquals(0, top.bottom)
+        assertEquals(top, ViewportClearance.clamped(160, 0))
+        assertTrue(top.script().contains("spacer('__wedged_top_clearance__', 160, true)"))
+        assertTrue(top.script().contains("spacer('__wedged_bottom_clearance__', 0, false)"))
+        val bottom = ViewportClearance.clamped(-100, Int.MAX_VALUE)
+        assertEquals(0, bottom.top)
+        assertEquals(160, bottom.bottom)
+        assertTrue(bottom.script().contains("spacer('__wedged_top_clearance__', 0, true)"))
+        assertTrue(bottom.script().contains("spacer('__wedged_bottom_clearance__', 160, false)"))
+        val both = ViewportClearance.clamped(24, 88)
+        assertEquals(
+            ":root { --wedged-top-clearance: 24px; --wedged-bottom-clearance: 88px; " +
+                "scroll-padding-top: 24px; scroll-padding-bottom: 88px; }",
+            both.css(),
+        )
+        assertFalse(both.script().contains("body.style"))
+        assertTrue(both.script().contains("background:transparent"))
+        assertTrue(both.script().contains("setAttribute('aria-hidden', 'true')"))
+        assertEquals("", ViewportClearance.clamped(0, 0).css())
     }
 
     @Test fun restoringAndLoadingAlwaysResetAcrossErrorsCancellationsInterceptsAndRedirects() {

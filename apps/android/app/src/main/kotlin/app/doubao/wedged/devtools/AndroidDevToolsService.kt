@@ -1,6 +1,7 @@
 package app.doubao.wedged.devtools
 
 import android.content.Context
+import android.content.res.AssetManager
 import android.net.Uri
 import android.webkit.WebView
 import androidx.annotation.MainThread
@@ -31,6 +32,7 @@ class AndroidDevToolsService internal constructor(
     private val releaseLease: (WebViewLease) -> Unit,
     private val transportFactory: () -> DevToolsTransport = { CdpTransport() },
     private val attachFrontend: ((WebViewLease, InspectorAssets, String, () -> Boolean, (Throwable) -> Unit, (ScriptMessage, (String) -> Unit) -> Unit) -> List<AutoCloseable>)? = null,
+    private val assetManager: AssetManager? = null,
 ) : DevToolsService, DefaultLifecycleObserver {
     constructor(
         context: Context,
@@ -51,6 +53,7 @@ class AndroidDevToolsService internal constructor(
         },
     ) : this(
         root = context.applicationContext.filesDir,
+        assetManager = context.applicationContext.assets,
         core = core,
         host = host,
         owner = owner,
@@ -59,8 +62,9 @@ class AndroidDevToolsService internal constructor(
         releaseLease = releaseLease,
     )
 
-    private companion object {
-        var active: AndroidDevToolsService? = null
+    companion object {
+        @Volatile private var active: AndroidDevToolsService? = null
+        internal val isDebuggingActive: Boolean get() = active != null
     }
 
     private val main = CoroutineScope(SupervisorJob() + mainDispatcher)
@@ -70,13 +74,15 @@ class AndroidDevToolsService internal constructor(
     private val failure = MutableStateFlow<String?>(null)
     val errorMessage = failure.asStateFlow()
 
+    private enum class Connection { Connecting, Connected, Disconnected }
+
     private class Session(val target: WebViewLease, val transport: DevToolsTransport) {
         var watchJob: Job? = null
         var assets: InspectorAssets? = null
         var socket: WebSocket? = null
         var lease: WebViewLease? = null
         val registrations = mutableListOf<AutoCloseable>()
-        var connected = false
+        var connection = Connection.Connecting
         var closed = false
     }
 
@@ -96,16 +102,18 @@ class AndroidDevToolsService internal constructor(
         main.cancel()
     }
 
-    private fun inspectedTab(target: WebViewLease): TabNode {
+    private fun inspectedTab(target: WebViewLease): TabNode? {
         val model = core.viewModel.value
-        require(target.owner.profile == profile && target.owner.role == SurfaceRole.Tab &&
-            target.owner.id == model.activeTabId && host.isCurrent(target))
-        val space = model.spaces.single { it.id == model.activeSpaceId }
-        return (space.treeTabs + space.pinnedTabs).single { it.id == target.owner.id }
+        if (target.owner.profile != profile || target.owner.role != SurfaceRole.Tab ||
+            target.owner.id != model.activeTabId || !host.isCurrent(target)) return null
+        val space = model.spaces.singleOrNull { it.id == model.activeSpaceId } ?: return null
+        val tab = space.treeTabs.find { it.id == target.owner.id }
+            ?: space.pinnedTabs.find { it.id == target.owner.id }
+        return tab?.takeIf { isInspectable(it.url) }
     }
 
-    private fun current(s: Session) = !s.closed && session === s && host.isCurrent(s.target) &&
-        s.lease?.let(host::isCurrent) == true && core.viewModel.value.activeTabId == s.target.owner.id
+    private fun current(s: Session) = !s.closed && session === s &&
+        s.lease?.let(host::isCurrent) == true && inspectedTab(s.target) != null
 
     private fun fail(s: Session, message: String) {
         if (!main.isActive) {
@@ -124,17 +132,20 @@ class AndroidDevToolsService internal constructor(
     }
 
     override suspend fun open(target: WebViewLease) = withContext(mainDispatcher) {
-        check(main.isActive) { "DevTools service is destroyed" }
-        active?.close()
-        check(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
-        val initialTab = inspectedTab(target)
-        val page = initialTab.url
-        val s = Session(target, transportFactory())
-        session = s
-        active = this@AndroidDevToolsService
-        failure.value = null
+        var opening: Session? = null
         var opened = false
         try {
+            check(main.isActive) { "DevTools service is destroyed" }
+            active?.close()
+            failure.value = null
+            check(owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+                "DevTools requires a foreground activity"
+            }
+            requireNotNull(inspectedTab(target)) { "Unsupported or inactive inspection target" }
+            val s = Session(target, transportFactory())
+            opening = s
+            session = s
+            active = this@AndroidDevToolsService
             val acquired = host.acquire(SurfaceOwner(profile, target.owner.id, SurfaceRole.DevTools))
                 ?: error("No free WebView slot for DevTools")
             if (session !== s || s.closed || !main.isActive) {
@@ -142,39 +153,48 @@ class AndroidDevToolsService internal constructor(
                 return@withContext
             }
             s.lease = acquired
-            check(current(s))
+            check(current(s)) { "Inspected page or frontend closed" }
             setDebuggingEnabled(true)
             s.watchJob = main.launch {
                 var ticks = 0
                 while (session === s && !s.closed) {
                     delay(250)
                     if (!current(s)) fail(s, "Inspected page or frontend closed")
-                    if (!s.connected && ++ticks >= 120) fail(s, "DevTools connection timed out")
+                    if (s.connection == Connection.Connected) ticks = 0
+                    else if (++ticks >= 120) fail(s, "DevTools connection timed out")
                 }
             }
-            val hash = withContext(ioDispatcher) {
+            val hash = runInterruptible(ioDispatcher) {
                 revision(s.transport.discover("/json/version"))
             }
             if (session !== s || s.closed || !main.isActive) return@withContext
-            val assets = InspectorAssets(root, hash)
+            val assets = InspectorAssets(root, hash, assetManager)
             s.assets = assets
-            val expectedTitle = runCatching { inspectedTab(target).title }.getOrDefault(initialTab.title)
+            val targets = runInterruptible(ioDispatcher) { s.transport.discover("/json") }
+            val tab = checkNotNull(inspectedTab(target)) { "Inspected page is no longer active" }
             val id = withContext(ioDispatcher) {
-                assets.asset("inspector.html")
-                selectedTarget(s.transport.discover("/json"), page, expectedTitle)
+                selectedTarget(targets, tab.url, tab.title)
             }
             if (session !== s || s.closed || !main.isActive) return@withContext
-            check(current(s) && page == inspectedTab(target).url)
+            check(current(s)) { "Inspected page or frontend closed" }
             val origin = "https://$INSPECTOR_HOST"
             val rules = setOf(origin)
             val onBridgeMessage: (ScriptMessage, (String) -> Unit) -> Unit = { msg, reply ->
                 if (current(s) && msg.mainFrame && msg.origin.toString() == origin) {
                     when (msg.body) {
                         "open" -> if (s.socket == null) {
-                            s.socket = s.transport.connect(id, listener(s, reply))
+                            try {
+                                if (s.connection == Connection.Disconnected) setDebuggingEnabled(true)
+                                s.connection = Connection.Connecting
+                                s.socket = s.transport.connect(id, listener(s, reply))
+                            } catch (e: Exception) {
+                                fail(s, e.message ?: "CDP connection failed")
+                            }
                         }
                         "close" -> close()
-                        else -> if (s.socket?.send(msg.body) != true) fail(s, "CDP write failed")
+                        else -> if (s.connection == Connection.Connected && s.socket?.send(msg.body) != true) {
+                            fail(s, "CDP write failed")
+                        }
                     }
                 }
             }
@@ -197,47 +217,57 @@ class AndroidDevToolsService internal constructor(
                 s.registrations += host.registerScript(acquired, DocumentScript(rules, socketShim(id), null, true))
                 host.load(acquired, "$origin/inspector.html?ws=localhost/devtools/page/$id")
             }
-            check(session === s && !s.closed && main.isActive && current(s))
+            check(main.isActive && current(s)) { "DevTools frontend closed during setup" }
             panel.value = acquired
             opened = true
         } catch (t: Throwable) {
-            if (t !is CancellationException && session === s) {
-                failure.value = t.message ?: "DevTools unavailable"
+            if (t !is CancellationException && session === opening) {
+                failure.value = t.message?.takeIf { it.isNotBlank() } ?: "Could not open DevTools"
             }
             throw t
         } finally {
-            if (!opened) {
-                cleanup(s)
-            }
+            if (!opened) opening?.let(::cleanup)
         }
     }
 
     private fun listener(s: Session, reply: (String) -> Unit) = object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
             main.launch {
-                if (current(s)) {
-                    s.connected = true
+                if (s.socket === webSocket && current(s)) {
+                    s.connection = Connection.Connected
                     reply("open")
                 } else webSocket.cancel()
             }
         }
         override fun onMessage(webSocket: WebSocket, text: String) {
-            main.launch { if (current(s)) reply(text) }
+            main.launch { if (s.socket === webSocket && current(s)) reply(text) }
         }
-        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) = fail(s, "CDP disconnected")
-        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) =
-            fail(s, t.message ?: "CDP connection failed")
+
+        private fun disconnected(webSocket: WebSocket) {
+            main.launch {
+                if (session !== s || s.socket !== webSocket) return@launch
+                s.socket = null
+                s.connection = Connection.Disconnected
+                setDebuggingEnabled(false)
+                webSocket.cancel()
+                if (current(s)) reply("disconnected") else cleanup(s)
+            }
+        }
+
+        override fun onClosing(webSocket: WebSocket, code: Int, reason: String) = disconnected(webSocket)
+        override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) = disconnected(webSocket)
+    }
+
+    private fun resetDebugging() {
+        if (active === this) active = null
+        setDebuggingEnabled(false)
+        panel.value = null
     }
 
     private fun cleanup(s: Session) {
         if (session === s) {
             session = null
-            if (active === this) active = null
-            setDebuggingEnabled(false)
-            panel.value = null
-        } else if (!s.closed && session == null && (active === this || active == null)) {
-            active = null
-            setDebuggingEnabled(false)
+            resetDebugging()
         }
         if (s.closed) return
         s.closed = true
@@ -254,7 +284,7 @@ class AndroidDevToolsService internal constructor(
             try {
                 it.close()
             } catch (e: Exception) {
-                failure.value = e.message ?: "Could not release inspector registration"
+                if (failure.value == null) failure.value = e.message ?: "Could not release inspector registration"
             }
         }
         val held = s.lease
@@ -268,10 +298,8 @@ class AndroidDevToolsService internal constructor(
         val s = session
         if (s != null) {
             cleanup(s)
-        } else if (active === this) {
-            active = null
-            setDebuggingEnabled(false)
-            panel.value = null
+        } else if (active === this || active == null) {
+            resetDebugging()
         }
     }
 }

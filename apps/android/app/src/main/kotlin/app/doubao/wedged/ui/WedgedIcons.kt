@@ -24,6 +24,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import app.doubao.wedged.core.TabNode
+import java.net.URI
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
@@ -626,13 +628,44 @@ internal fun cleanSpaceGlyph(glyph: String?): String? {
     return trimmed
 }
 
+internal fun isInternalLocalVirtualHost(host: String): Boolean =
+    host.equals("local.androidplatform.net", ignoreCase = true) ||
+        host.endsWith(".local.androidplatform.net", ignoreCase = true)
+
+private fun fileNameFromUri(value: String): String {
+    val path = runCatching { URI(value).path }.getOrNull() ?: value.substringBefore('?').substringBefore('#')
+    return path.substringAfterLast('/')
+}
+
 internal fun formatDisplayAddress(url: String?, localLabel: String?): String {
-    if (!localLabel.isNullOrBlank()) return localLabel
+    if (!localLabel.isNullOrBlank()) {
+        return if (localLabel.startsWith("file:", ignoreCase = true)) {
+            fileNameFromUri(localLabel).ifBlank { localLabel }
+        } else localLabel
+    }
     val raw = url?.trim().orEmpty()
     if (raw.isBlank() || raw == "about:blank") return ""
-    val withoutHttps = if (raw.startsWith("https://", ignoreCase = true)) raw.substring(8) else raw
-    return withoutHttps.removePrefix("www.").trimEnd('/')
+    raw.toHttpUrlOrNull()?.let { parsed ->
+        if (isInternalLocalVirtualHost(parsed.host)) {
+            if (parsed.host.startsWith("single-", ignoreCase = true)) return "本地文件"
+            return parsed.pathSegments.lastOrNull { it.isNotBlank() } ?: "本地文件"
+        }
+        val host = parsed.host.removePrefix("www.")
+        val name = if (':' in host) "[$host]" else host
+        val defaultPort = if (parsed.isHttps) 443 else 80
+        return if (parsed.port == defaultPort) name else "$name:${parsed.port}"
+    }
+    if (raw.startsWith("file:", ignoreCase = true)) return fileNameFromUri(raw)
+    return raw.substringBefore(':').substringBefore('/').substringBefore('?').substringBefore('#')
 }
+
+internal fun TabNode.displayTitle(shortAddress: String): String =
+    title.trim().takeUnless {
+        it.isEmpty() || it == "about:blank" || it == url ||
+            it == url.removePrefix("https://").removePrefix("http://") ||
+            it.contains(".local.androidplatform.net", ignoreCase = true) ||
+            it.equals("local.androidplatform.net", ignoreCase = true)
+    } ?: shortAddress.ifBlank { "新标签页" }
 
 private val BADGE_PALETTE = listOf(
     Color(0xFF3F67C6),
@@ -675,7 +708,7 @@ internal fun SiteBadge(
         )
         return
     }
-    val host = url.toHttpUrlOrNull()?.host?.removePrefix("www.").orEmpty()
+    val host = url.toHttpUrlOrNull()?.host?.takeUnless(::isInternalLocalVirtualHost)?.removePrefix("www.").orEmpty()
     val seedSource = host.ifBlank { title }
     val initial = seedSource.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString()
     if (initial == null) {

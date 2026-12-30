@@ -1,5 +1,6 @@
 package app.doubao.wedged.devtools
 
+import android.content.res.AssetManager
 import android.webkit.MimeTypeMap
 import android.webkit.WebResourceResponse
 import androidx.webkit.WebViewAssetLoader
@@ -7,14 +8,22 @@ import app.doubao.wedged.core.GetHandler
 import app.doubao.wedged.localfiles.contentType
 import app.doubao.wedged.localfiles.relativePath
 import java.io.File
+import java.io.FileNotFoundException
+import java.io.InputStream
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.concurrent.TimeUnit
 import okhttp3.OkHttpClient
 import okhttp3.Request
 
-/** Chromium publishes compiled frontend resources by revision, including lazy panel chunks. */
-internal class InspectorAssets(root: File, private val hash: String) {
+/** APK resources supersede partial Chromium caches. JVM fixtures can override the source tree. */
+internal class InspectorAssets(
+    root: File,
+    private val hash: String,
+    private val assets: AssetManager?,
+) {
+    constructor(root: File, hash: String) : this(root, hash, null)
+
     private val dir = File(root, "inspector/$hash")
     internal val client = OkHttpClient.Builder()
         .callTimeout(30, TimeUnit.SECONDS)
@@ -24,10 +33,26 @@ internal class InspectorAssets(root: File, private val hash: String) {
         .followSslRedirects(false)
         .build()
 
-    fun asset(path: String): File {
+    private fun bundled(path: String): InputStream? {
+        if (assets == null) {
+            // JVM tests run from the app module, Android project or repository root.
+            return listOf(".", "app", "apps/android/app")
+                .map { File(it, "src/main/assets/devtools/$path") }
+                .firstOrNull { it.isFile }?.inputStream()
+        }
+        return try {
+            assets.open("devtools/$path")
+        } catch (_: FileNotFoundException) {
+            null
+        }
+    }
+
+    fun asset(path: String): InputStream {
         require(relativePath("/$path") == path && path.matches(Regex("[a-zA-Z0-9_./@+-]+")))
         val file = File(dir, path)
-        if (file.isFile) return file
+        if (assets == null && file.isFile) return file.inputStream()
+        bundled(path)?.let { return it }
+        if (file.isFile) return file.inputStream()
         val url = "https://chrome-devtools-frontend.appspot.com/serve_rev/@$hash/$path"
         client.newCall(Request.Builder().url(url).build()).execute().use { response ->
             check(response.code == 200) { "Missing DevTools resource @$hash/$path" }
@@ -42,7 +67,7 @@ internal class InspectorAssets(root: File, private val hash: String) {
                 temp.delete()
             }
         }
-        return file
+        return file.inputStream()
     }
 
     fun cancel() = client.dispatcher.cancelAll()
@@ -50,10 +75,11 @@ internal class InspectorAssets(root: File, private val hash: String) {
     fun handler(current: () -> Boolean, failed: (Throwable) -> Unit): GetHandler {
         val loader = WebViewAssetLoader.Builder().setDomain(INSPECTOR_HOST).addPathHandler("/") { path ->
             val type = contentType(path, MimeTypeMap.getSingleton().getMimeTypeFromExtension(path.substringAfterLast('.')))
-            WebResourceResponse(type, null, 200, "OK", mapOf(
+            WebResourceResponse(type, if (type.startsWith("text/")) "UTF-8" else null, 200, "OK", mapOf(
                 "Cache-Control" to "no-store",
-                "Content-Security-Policy" to "default-src 'self' blob: data: 'unsafe-inline' 'unsafe-eval'; frame-ancestors 'none'",
-            ), asset(path).inputStream())
+                "Content-Security-Policy" to "default-src 'self'; style-src 'self' 'unsafe-inline'; " +
+                    "img-src 'self' data: blob:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+            ), asset(path))
         }.build()
         return GetHandler { request ->
             if (request.method != "GET") return@GetHandler null
@@ -64,7 +90,9 @@ internal class InspectorAssets(root: File, private val hash: String) {
                     loader.shouldInterceptRequest(uri)?.let { return@GetHandler it }
                 }
             } catch (e: Exception) {
-                if (request.isForMainFrame || uri.path?.endsWith(".js") == true) failed(e)
+                if (request.isForMainFrame || uri.path?.endsWith(".js") == true || uri.path?.endsWith(".css") == true) {
+                    failed(e)
+                }
             }
             WebResourceResponse("text/plain", null, 404, "Not Found", emptyMap(), null)
         }
@@ -91,9 +119,12 @@ internal fun socketShim(id: String) = """
       if (u.hostname !== 'localhost' || u.pathname !== '/devtools/page/$id') return new Native(url);
       this.url=u.href;
       this.receive = e => {
-        if (!this.readyState) {
+        if (e.detail === 'disconnected') {
+          document.removeEventListener('wedged-cdp-in', this.receive);
+          this.readyState=3; this.emit(new CloseEvent('close', {code:1006}));
+        } else if (e.detail === 'open') {
           this.readyState=1; this.emit(new Event('open'));
-        } else this.emit(new MessageEvent('message', {data:e.detail}));
+        } else if (this.readyState===1) this.emit(new MessageEvent('message', {data:e.detail}));
       };
       document.addEventListener('wedged-cdp-in', this.receive);
       this.post('open');
@@ -102,6 +133,7 @@ internal fun socketShim(id: String) = """
     post(data) { document.dispatchEvent(new CustomEvent('wedged-cdp-out', {detail:data})); }
     send(data) { if(this.readyState===1) this.post(data); }
     close() {
+      if(this.readyState===3) return;
       document.removeEventListener('wedged-cdp-in', this.receive);
       this.readyState=3; this.post('close'); this.emit(new CloseEvent('close'));
     }

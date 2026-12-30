@@ -90,8 +90,7 @@ internal class StageDragSession(
     private val source: InputSource,
     private val touchSlop: Float,
 ) {
-    private val startDrawer = motion.drawerProgress
-    val inFlight = motion.flight.value?.track == site.track
+    val inFlight = motion.activeFlight?.track == site.track
     var distance = Offset.Zero
         private set
     var horizontal = false
@@ -165,16 +164,15 @@ internal class StageDragSession(
                 }
             }
         }
+        val slop = if (captured || inFlight || precision || source == InputSource.Mouse) 0f else touchSlop
+        val movement = if (captured) delta else distance
         if (horizontal) {
-            val axisDelta = if (site.verticalTrack) {
-                if (captured) -delta.y else -distance.y
-            } else {
-                if (captured) -delta.x else -distance.x
-            }
-            motion.drag(axisDelta)
+            val axis = if (site.verticalTrack) movement.y else movement.x
+            motion.drag(-axis.sign * (abs(axis) - slop).coerceAtLeast(0f))
         }
         if (vertical) {
-            motion.pull(startDrawer + site.pullSign * distance.y / site.pullDistance)
+            val dy = movement.y.sign * (abs(movement.y) - slop).coerceAtLeast(0f)
+            motion.pull(motion.drawerProgress + site.pullSign * dy / site.pullDistance)
         }
         if (horizontal || vertical) {
             captured = true
@@ -213,37 +211,48 @@ private suspend fun AwaitPointerEventScope.precisionPackets(
     val velocity = VelocityTracker()
     var event = first
     var total = 0f
-    var started = false
+    var pulling: Boolean? = null
     try {
         while (true) {
             val native = event.motionEvent ?: return null
             if (event.type != PointerEventType.Scroll || !native.precision()) return event
-            val dAxis = if (site.verticalTrack) {
-                precisionScrollDeltaY(
-                    gestureScrollYDistance = native.getAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE),
-                    vScroll = native.getAxisValue(MotionEvent.AXIS_VSCROLL),
-                    scrollFactor = scrollFactor,
-                )
-            } else {
-                precisionScrollDeltaX(
-                    gestureScrollXDistance = native.getAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE),
-                    hScroll = native.getAxisValue(MotionEvent.AXIS_HSCROLL),
-                    scrollFactor = scrollFactor,
-                )
+            val dx = precisionScrollDeltaX(
+                native.getAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_X_DISTANCE),
+                native.getAxisValue(MotionEvent.AXIS_HSCROLL), scrollFactor,
+            )
+            val dy = precisionScrollDeltaY(
+                native.getAxisValue(MotionEvent.AXIS_GESTURE_SCROLL_Y_DISTANCE),
+                native.getAxisValue(MotionEvent.AXIS_VSCROLL), scrollFactor,
+            )
+            // Leave vertical list scrolls to LazyColumn. The capsule and grabber
+            // explicitly own vertical pulls, including two-finger scroll packets.
+            if (pulling == null && !site.verticalTrack && site.pullDistance == 0f && abs(dy) > abs(dx) * 1.2f) {
+                return null
             }
-            if (dAxis == 0f) return null
-            if (!started) {
-                motion.beginTrack(site.track, InputSource.Trackpad, dAxis.sign.toInt(), site.stride, site.multiStep)
-                started = true
+            val pull = pulling ?: (site.pullDistance > 0f && abs(dy) > abs(dx))
+            val delta = when {
+                pull -> -site.pullSign * dy
+                site.verticalTrack -> dy
+                else -> dx
             }
-            total += dAxis
+            if (pulling == null) {
+                if (delta == 0f) return null
+                pulling = pull
+                if (!pull) motion.beginTrack(site.track, InputSource.Trackpad, delta.sign.toInt(), site.stride, site.multiStep)
+            }
+            total += delta
             velocity.addPosition(native.eventTime, Offset(total, 0f))
-            motion.drag(dAxis)
+            if (pull) motion.pull(motion.drawerProgress + delta / site.pullDistance)
+            else motion.drag(delta)
             event.changes.forEach { it.consume() }
             event = withTimeoutOrNull(48L) { awaitPointerEvent(PointerEventPass.Initial) } ?: return null
         }
     } finally {
-        if (started) motion.settle(velocity.calculateVelocity().x)
+        when (pulling) {
+            true -> motion.settleDrawer(velocity.calculateVelocity().x / site.pullDistance)
+            false -> motion.settle(velocity.calculateVelocity().x)
+            null -> Unit
+        }
     }
 }
 
@@ -270,7 +279,7 @@ internal fun Modifier.stageInput(motion: BrowserMotionController, scrollFactor: 
                     val site = hit(sample.position) ?: continue
                     if (first.motionEvent?.precision() == true) {
                         pending = precisionPackets(first, motion, site, scrollFactor)
-                    } else if (site.acceptWheel) {
+                    } else if (site.acceptWheel && (site.multiStep || abs(sample.scrollDelta.x) > abs(sample.scrollDelta.y))) {
                         val step = notchedWheelStep(sample.scrollDelta, site.verticalTrack)
                         if (step != 0) {
                             motion.stepByWheel(site.track, step)

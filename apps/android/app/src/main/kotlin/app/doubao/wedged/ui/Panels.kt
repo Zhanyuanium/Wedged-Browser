@@ -9,7 +9,9 @@ import android.net.Uri
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.*
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -28,74 +30,30 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.IntOffset
+import kotlin.math.roundToInt
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import app.doubao.wedged.core.*
+import app.doubao.wedged.devtools.AndroidDevToolsService
 import app.doubao.wedged.localfiles.DocumentSource
+import kotlinx.coroutines.CancellationException
 
 @Composable
 internal fun BrowserSession.Panels(
     stage: Stage,
-    parentEntry: String?,
     candidate: PwaManifestCandidate?,
 ) {
-    val context = LocalContext.current
-    val projects = services.localProjects
-    val prompt = projects?.folderPrompt?.collectAsState()?.value
-    val revokedIds = projects?.revokedProjectIds?.collectAsState()?.value.orEmpty()
-    var entry by remember { mutableStateOf("index.html") }
-    var requested by remember { mutableStateOf<Pair<WebViewLease?, String>?>(null) }
-
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) perform { openIncoming(DocumentSource.Location(uri.toString())) }
-    }
-    val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
-        val request = requested
-        requested = null
-        if (projects != null && request != null && uri != null) perform {
-            val (target, path) = request
-            if (target != null && target != current()) return@perform
-            val activePrompt = projects.folderPrompt.value
-            if (target != null && activePrompt?.lease == target) {
-                val registration = projects.authorizeAndReload(activePrompt, uri)
-                if (target != current()) {
-                    try { registration.close() } catch (_: Exception) {}
-                    return@perform
-                }
-                val matchedProject = core.viewModel.value.localProjects.find {
-                    it.entryRelativePathOrDefault(activePrompt.entry) == activePrompt.entry
-                }
-                replaceParentGrant(target, registration, matchedProject?.id)
-                return@perform
-            }
-            val project = projects.authorize(uri, path)
-            if (target == null) {
-                closePanel()
-                open(project.entryUrl)
-            } else if (target == current()) {
-                val registration = projects.attach(project.id, target)
-                if (target != current()) {
-                    try { registration.close() } catch (_: Exception) {}
-                    return@perform
-                }
-                replaceParentGrant(target, registration, project.id)
-                parentDismissed = target to path
-                services.webViewHost?.load(target, project.entryUrl)
-            }
-        }
-    }
-
-    fun authorize(path: String, target: WebViewLease?, initial: Uri? = null) {
-        requested = target to path
-        picker.launch(initial?.takeIf { it != Uri.EMPTY })
     }
 
     // Background PWA manifest discovery for the current page
@@ -114,167 +72,165 @@ internal fun BrowserSession.Panels(
     val effectivePwaCandidate = candidate ?: discoveredPwa
 
     Box(Modifier.fillMaxSize()) {
-        // 1. Scoped Storage single-file fallback & SAF parent-folder prompt banners
+        // Recover inaccessible documents through the single-file picker.
         if (panel == null && floatingMenu == null) {
             val failed = localDocument(model.tab)?.failed?.collectAsState()?.value
-            if (!focused && activePage != null && failed == true) {
-                FilledTonalButton(
-                    onClick = { filePicker.launch(arrayOf("*/*")) },
-                    modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(12.dp),
-                ) {
-                    Icon(WedgedIcons.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text("选择文件打开")
-                }
-            }
-            val activePrompt = prompt?.takeIf { it.lease == activePage }
-            val grantEntry = activePrompt?.entry ?: parentEntry
-            if (projects != null && grantEntry != null && activePage != null && parentDismissed != (activePage to grantEntry)) {
-                Surface(
-                    modifier = Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(12.dp),
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                    shadowElevation = 6.dp,
-                ) {
-                    Row(
-                        modifier = Modifier.padding(start = 8.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        TextButton({
-                            authorize(grantEntry, activePage, activePrompt?.initial?.takeIf { it != Uri.EMPTY })
-                        }) { Text("授权父文件夹并重新加载") }
-                        IconButton({
-                            parentDismissed = activePage to grantEntry
-                            activePrompt?.let(projects::dismissPrompt)
-                        }) {
-                            Icon(WedgedIcons.Close, contentDescription = "关闭提示", modifier = Modifier.size(18.dp))
-                        }
-                    }
-                }
-            }
-        }
-
-        // 2. Inline Find in Page bar
-        if (findVisible) {
-            FindInPageBar(
-                stage = stage,
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .statusBarsPadding()
-                    .padding(horizontal = 14.dp, vertical = 8.dp),
-            )
-        }
-
-        // 3. Canonical Doc 07 §6 Floating Menus (Page Menu / More Menu / Back History / Tab Context)
-        val activeMenu = floatingMenu
-        if (activeMenu != null) {
-            FloatingMenuOverlay(
-                stage = stage,
-                menu = activeMenu,
-                pwaCandidate = effectivePwaCandidate,
-                onOpenFilePicker = {
-                    floatingMenu = null
-                    filePicker.launch(arrayOf("*/*"))
-                },
-                context = context,
-            )
-        }
-
-        // 4. Secondary Panels & Split/Bottom DevTools Inspector
-        val selected = panel ?: return@Box
-        if (selected == Panel.Inspector) {
-            Inspector(stage)
-            return@Box
-        }
-
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.34f))
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) { closePanel() },
-        )
-
-        Surface(
-            modifier = Modifier
-                .align(if (stage.wide) Alignment.CenterEnd else Alignment.BottomCenter)
-                .safeDrawingPadding()
-                .imePadding()
-                .padding(12.dp)
-                .widthIn(max = 460.dp)
-                .fillMaxWidth()
-                .fillMaxHeight(if (stage.wide) 0.92f else 0.78f)
-                .graphicsLayer {
-                    alpha = 1f - motion.backProgress * 0.45f
-                    translationY = size.height * motion.backProgress * 0.28f
-                },
-            shape = RoundedCornerShape(28.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            shadowElevation = 10.dp,
-        ) {
-            Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 16.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = selected.label,
-                        modifier = Modifier.weight(1f),
-                        style = MaterialTheme.typography.titleLarge,
-                        fontWeight = FontWeight.SemiBold,
-                    )
-                    FilledTonalIconButton(
-                        onClick = { closePanel() },
-                        modifier = Modifier.size(36.dp),
-                    ) {
-                        Icon(WedgedIcons.Close, contentDescription = "关闭", modifier = Modifier.size(18.dp))
-                    }
-                }
-
-                if (selected == Panel.Popup) {
-                    val page = current()
-                    LaunchedEffect(page) {
-                        if (page == null || page != popupTarget) closePanel()
-                    }
-                    Auxiliary(services.extensions?.popup?.collectAsState()?.value, SurfaceRole.ExtensionPopup)
+            if (!focused && activePage != null && failed == true && (!stage.lifted || motion.drawerProgress < 0.05f)) {
+                val density = LocalDensity.current
+                val bottomPx = if (stage.lifted) {
+                    stage.height - stage.toolbarTopY + 16f * stage.density
                 } else {
-                    key(selected) {
-                        val scrollState = rememberScrollState()
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxWidth()
-                                .verticalEdgeDissolve(scrollState, maxDepth = 24.dp)
-                                .verticalScroll(scrollState),
-                            verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            when (selected) {
-                                Panel.Menu -> Settings()
-                                Panel.Settings -> Settings()
-                                Panel.Extensions -> Extensions()
-                                Panel.Shield -> Shield()
-                                Panel.History -> HistoryPanel()
-                                Panel.Projects -> ProjectsPanel(
-                                    entry = entry,
-                                    onEntryChange = { entry = it },
-                                    revokedIds = revokedIds,
-                                    projectsAvailable = projects != null,
-                                    onOpenSingleFile = {
-                                        closePanel()
-                                        filePicker.launch(arrayOf("*/*"))
-                                    },
-                                    onAuthorizeFolder = { path, target -> authorize(path, target) },
-                                    onRevoke = { id -> perform { projects?.revoke(id) } },
-                                )
-                                Panel.Apps -> Apps(effectivePwaCandidate)
-                                Panel.Inspector, Panel.Popup -> Unit
-                            }
-                            Spacer(Modifier.height(8.dp))
-                        }
+                    stage.safeBottomPx + 24f * stage.density
+                }
+                Box(
+                    modifier = Modifier.fillMaxSize().padding(
+                        start = with(density) { maxOf(stage.sidebar, stage.safeLeftInsetPx).toDp() },
+                        end = with(density) { stage.safeRightInsetPx.toDp() },
+                        bottom = with(density) { bottomPx.toDp() },
+                    ),
+                    contentAlignment = Alignment.BottomCenter,
+                ) {
+                    FilledTonalButton(onClick = { filePicker.launch(arrayOf("*/*")) }) {
+                        Icon(WedgedIcons.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text("选择文件打开")
                     }
                 }
+            }
+        }
+
+        val scheme = MaterialTheme.motionScheme
+        val spatial = scheme.defaultSpatialSpec<IntOffset>()
+        val effects = scheme.defaultEffectsSpec<Float>()
+        AnimatedVisibility(
+            visible = findVisible,
+            modifier = Modifier.align(Alignment.TopCenter),
+            enter = slideInVertically(spatial) { -it } + fadeIn(effects),
+            exit = slideOutVertically(spatial) { -it } + fadeOut(effects),
+        ) {
+            FindInPageBar(stage, Modifier.statusBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp))
+        }
+
+        FloatingMenuOverlay(stage, effectivePwaCandidate) {
+            floatingMenu = null
+            filePicker.launch(arrayOf("*/*"))
+        }
+
+        val inspecting = panel == Panel.Inspector
+        AnimatedVisibility(
+            visible = inspecting,
+            modifier = Modifier.align(Alignment.BottomEnd),
+            enter = if (stage.wide) slideInHorizontally(spatial) { it } else slideInVertically(spatial) { it },
+            exit = if (stage.wide) slideOutHorizontally(spatial) { it } else slideOutVertically(spatial) { it },
+        ) {
+            Inspector(stage)
+        }
+
+        val selected = panel?.takeUnless { it == Panel.Inspector }
+        val displayed = retainDuringExit(selected)
+        AnimatedVisibility(
+            visible = selected != null,
+            enter = fadeIn(effects),
+            exit = fadeOut(effects),
+        ) {
+            Box(
+                Modifier.fillMaxSize()
+                    .background(MaterialTheme.colorScheme.scrim.copy(alpha = 0.34f))
+                    .clickable(remember { MutableInteractionSource() }, indication = null) { closePanel() },
+            )
+        }
+
+        val scale = if (stage.wide) 0.96f else 0.94f
+        val scaleSpec = scheme.defaultSpatialSpec<Float>()
+        val enter = if (stage.wide) slideInHorizontally(spatial) { it / 3 } else slideInVertically(spatial) { it / 3 }
+        val exit = if (stage.wide) slideOutHorizontally(spatial) { it / 3 } else slideOutVertically(spatial) { it / 3 }
+        AnimatedVisibility(
+            visible = selected != null,
+            modifier = Modifier.align(if (stage.wide) Alignment.CenterEnd else Alignment.BottomCenter)
+                .safeDrawingPadding().imePadding().padding(12.dp),
+            enter = enter + scaleIn(scaleSpec, initialScale = scale) + fadeIn(effects),
+            exit = exit + scaleOut(scaleSpec, targetScale = scale) + fadeOut(effects),
+        ) {
+            Surface(
+                modifier = Modifier.widthIn(max = 460.dp).fillMaxWidth()
+                    .fillMaxHeight(if (stage.wide) 0.92f else 0.78f)
+                    .graphicsLayer {
+                        val distance = motion.backProgress * 0.28f
+                        alpha = 1f - motion.backProgress * 0.45f
+                        if (stage.wide) translationX = size.width * distance
+                        else translationY = size.height * distance
+                    },
+                shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shadowElevation = 10.dp,
+            ) {
+                AnimatedContent(
+                    targetState = checkNotNull(displayed),
+                    transitionSpec = { panelTransition(spatial, effects) },
+                    label = "Secondary panel",
+                ) { destination ->
+                    PanelContent(destination, effectivePwaCandidate)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun <T : Any> retainDuringExit(current: T?): T? {
+    var previous by remember { mutableStateOf(current) }
+    if (current != null) SideEffect { previous = current }
+    return current ?: previous
+}
+
+private fun panelTransition(
+    spatial: FiniteAnimationSpec<IntOffset>,
+    effects: FiniteAnimationSpec<Float>,
+    direction: Int = 1,
+): ContentTransform =
+    (slideInHorizontally(spatial) { direction * it / 3 } + fadeIn(effects)) togetherWith
+        (slideOutHorizontally(spatial) { -direction * it / 3 } + fadeOut(effects))
+
+@Composable
+private fun BrowserSession.PanelContent(selected: Panel, candidate: PwaManifestCandidate?) {
+    Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 16.dp)) {
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Text(
+                text = selected.label,
+                modifier = Modifier.weight(1f),
+                style = MaterialTheme.typography.titleLarge,
+                fontWeight = FontWeight.SemiBold,
+            )
+            FilledTonalIconButton(onClick = ::closePanel, modifier = Modifier.size(36.dp)) {
+                Icon(WedgedIcons.Close, contentDescription = "关闭", modifier = Modifier.size(18.dp))
+            }
+        }
+
+        if (selected == Panel.Popup) {
+            val page = current()
+            LaunchedEffect(page) {
+                if (panel == Panel.Popup && (page == null || page != popupTarget)) closePanel()
+            }
+            Auxiliary(services.extensions?.popup?.collectAsState()?.value, SurfaceRole.ExtensionPopup)
+        } else {
+            val scroll = rememberScrollState()
+            Column(
+                modifier = Modifier.weight(1f).fillMaxWidth().verticalEdgeDissolve(scroll).verticalScroll(scroll),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                when (selected) {
+                    Panel.Settings -> Settings()
+                    Panel.Extensions -> Extensions()
+                    Panel.Shield -> Shield()
+                    Panel.History -> HistoryPanel()
+                    Panel.Downloads -> DownloadsPanel()
+                    Panel.Apps -> Apps(candidate)
+                    Panel.Inspector, Panel.Popup -> Unit
+                }
+                Spacer(Modifier.height(8.dp))
             }
         }
     }
@@ -283,89 +239,64 @@ internal fun BrowserSession.Panels(
 @Composable
 private fun BrowserSession.FloatingMenuOverlay(
     stage: Stage,
-    menu: FloatingMenu,
     pwaCandidate: PwaManifestCandidate?,
     onOpenFilePicker: () -> Unit,
-    context: Context,
 ) {
-    val density = LocalDensity.current
-    var menuSize by remember { mutableStateOf(IntSize(0, 0)) }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-            ) { floatingMenu = null },
+    val menu = retainDuringExit(floatingMenu)
+    val context = LocalContext.current
+    val anchor = menu?.anchor ?: BoxRect(0f, 0f, 0f, 0f)
+    val margin = 10f * stage.density
+    val width = 244f * stage.density
+    val x = (anchor.centerX - width / 2f).coerceIn(margin, (stage.width - width - margin).coerceAtLeast(margin))
+    val below = anchor.centerY < stage.height * 0.48f
+    val pivot = TransformOrigin(((anchor.centerX - x) / width).coerceIn(0f, 1f), if (below) 0f else 1f)
+    val scheme = MaterialTheme.motionScheme
+    val spatial = scheme.fastSpatialSpec<Float>()
+    val slide = scheme.fastSpatialSpec<IntOffset>()
+    val effects = scheme.defaultEffectsSpec<Float>()
+    val maxHeight = with(LocalDensity.current) {
+        (stage.height - stage.safeTopPx - stage.safeBottomPx - 2f * margin).coerceAtLeast(1f).toDp()
+    }
+    if (floatingMenu != null) {
+        Box(Modifier.fillMaxSize().clickable(remember { MutableInteractionSource() }, indication = null) {
+            floatingMenu = null
+        })
+    }
+    AnimatedVisibility(
+        visible = floatingMenu != null,
+        modifier = Modifier.layout { measurable, constraints ->
+            val child = measurable.measure(constraints)
+            val desired = if (below) anchor.bottom + stage.gapPx else anchor.top - child.height - stage.gapPx
+            val minY = stage.safeTopPx + margin
+            val maxY = (stage.height - stage.safeBottomPx - margin - child.height).coerceAtLeast(minY)
+            layout(child.width, child.height) {
+                child.place(x.roundToInt(), desired.coerceIn(minY, maxY).roundToInt())
+            }
+        },
+        enter = scaleIn(spatial, initialScale = 0.86f, transformOrigin = pivot) + fadeIn(effects),
+        exit = scaleOut(spatial, targetScale = 0.86f, transformOrigin = pivot) + fadeOut(effects),
     ) {
-        val anchor = menu.anchor
-        val menuWidthDp = 244.dp
-        val menuWidthPx = with(density) { menuWidthDp.toPx() }
-        val marginPx = 10f * stage.density
-        val measuredH = if (menuSize.height > 0) menuSize.height.toFloat() else 300f * stage.density
-
-        val xPx = (anchor.centerX - menuWidthPx / 2f).coerceIn(
-            marginPx,
-            (stage.width - menuWidthPx - marginPx).coerceAtLeast(marginPx),
-        )
-        val placeBelow = anchor.centerY < stage.height * 0.48f
-        val rawY = if (placeBelow) {
-            anchor.bottom + 8f * stage.density
-        } else {
-            anchor.top - measuredH - 8f * stage.density
-        }
-        val yPx = rawY.coerceIn(
-            stage.safeTopPx + 4f * stage.density,
-            (stage.height - stage.safeBottomPx - measuredH - 4f * stage.density)
-                .coerceAtLeast(stage.safeTopPx + 4f * stage.density),
-        )
-        val maxMenuHeightDp = with(density) {
-            (stage.height - stage.safeTopPx - stage.safeBottomPx - 24f * stage.density)
-                .coerceAtLeast(180f * stage.density).toDp()
-        }
-
         Surface(
-            modifier = Modifier
-                .requiredWidth(menuWidthDp)
-                .heightIn(max = maxMenuHeightDp)
-                .onSizeChanged { menuSize = it }
-                .graphicsLayer {
-                    translationX = xPx
-                    translationY = yPx
-                    shadowElevation = 10.dp.toPx()
-                }
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                ) {},
+            modifier = Modifier.requiredWidth(244.dp).heightIn(max = maxHeight),
             shape = RoundedCornerShape(22.dp),
             color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+            shadowElevation = 10.dp,
         ) {
-            val scrollState = rememberScrollState()
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .verticalEdgeDissolve(scrollState, maxDepth = 24.dp)
-                    .verticalScroll(scrollState)
-                    .padding(6.dp),
-            ) {
-                when (menu) {
-                    is FloatingMenu.Page -> PageMenuContent(
-                        anchor = anchor,
-                        fromMore = menu.fromMore,
-                        pwaCandidate = pwaCandidate,
-                        context = context,
-                    )
-                    is FloatingMenu.More -> MoreMenuContent(
-                        stage = stage,
-                        anchor = anchor,
-                        onOpenFilePicker = onOpenFilePicker,
-                        context = context,
-                    )
-                    is FloatingMenu.BackHistory -> BackHistoryMenuContent()
-                    is FloatingMenu.TabContext -> TabContextMenuContent(tabId = menu.tabId)
+            AnimatedContent(
+                targetState = checkNotNull(menu),
+                transitionSpec = { panelTransition(slide, effects, if (targetState is FloatingMenu.More) -1 else 1) },
+                label = "Menu page",
+            ) { page ->
+                val scroll = rememberScrollState()
+                Column(
+                    Modifier.fillMaxWidth().verticalEdgeDissolve(scroll).verticalScroll(scroll).padding(6.dp),
+                ) {
+                    when (page) {
+                        is FloatingMenu.Page -> PageMenuContent(page.anchor, page.fromMore, pwaCandidate, context)
+                        is FloatingMenu.More -> MoreMenuContent(stage, page.anchor, onOpenFilePicker)
+                        is FloatingMenu.BackHistory -> BackHistoryMenuContent()
+                        is FloatingMenu.TabContext -> TabContextMenuContent(page.tabId)
+                    }
                 }
             }
         }
@@ -507,7 +438,6 @@ private fun BrowserSession.MoreMenuContent(
     stage: Stage,
     anchor: BoxRect,
     onOpenFilePicker: () -> Unit,
-    context: Context,
 ) {
     MenuRow(
         title = "此页面",
@@ -538,39 +468,25 @@ private fun BrowserSession.MoreMenuContent(
         leadingIcon = WedgedIcons.Download,
         onClick = {
             floatingMenu = null
-            val intent = Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)
-                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            try {
-                context.startActivity(intent)
-            } catch (_: Exception) {
-                infoBanner = "未找到系统下载管理器"
-            }
+            panel = Panel.Downloads
         },
     )
-    // Android platform tail for direct local document & SAF folder access
     MenuRow(
         title = "打开本地文件",
         leadingIcon = WedgedIcons.Folder,
         onClick = onOpenFilePicker,
     )
-    if (services.localProjects != null) {
-        MenuRow(
-            title = "本地项目目录",
-            leadingIcon = WedgedIcons.Folder,
-            trailingText = model.localProjects.size.takeIf { it > 0 }?.toString(),
-            onClick = {
-                floatingMenu = null
-                panel = Panel.Projects
-            },
-        )
-    }
-
     MenuDivider()
 
     val isPanelOpen = if (stage.wide) !collapsed else motion.drawerProgress > 0.5f
     val canTogglePanel = !stage.wide || collapsed || sidebarCollapsible
     MenuRow(
-        title = if (isPanelOpen) "收起标签页" else "展开标签页",
+        title = when {
+            stage.wide && collapsed -> "展开侧边栏"
+            stage.wide -> "收起侧边栏"
+            isPanelOpen -> "收起标签页"
+            else -> "展开标签页"
+        },
         leadingIcon = WedgedIcons.ViewSidebar,
         enabled = canTogglePanel,
         onClick = { toggleTabPanel(stage.wide) },
@@ -703,8 +619,8 @@ private fun BrowserSession.TabContextMenuContent(tabId: String) {
                         open(targetTab.url, focusEditorWhenBlank = false)
                     }
                     "tab.suspend" -> perform { core.setTabMemoryTier(tabId, TabMemoryTier.Suspended) }
-                    "tab.devtools" -> {
-                        if (tabId != model.activeTabId) perform { core.activateTab(tabId) }
+                    "tab.devtools" -> perform {
+                        if (tabId != model.activeTabId) core.activateTab(tabId)
                         panel = Panel.Inspector
                     }
                     "tab.close" -> perform { core.closeTab(tabId) }
@@ -955,77 +871,102 @@ private fun BrowserSession.HistoryPanel() {
 }
 
 @Composable
-private fun BrowserSession.ProjectsPanel(
-    entry: String,
-    onEntryChange: (String) -> Unit,
-    revokedIds: Set<String>,
-    projectsAvailable: Boolean,
-    onOpenSingleFile: () -> Unit,
-    onAuthorizeFolder: (String, WebViewLease?) -> Unit,
-    onRevoke: (String) -> Unit,
-) {
+private fun BrowserSession.DownloadsPanel() {
+    val context = LocalContext.current
+    val service = services.downloads
+    val items = service?.downloads?.collectAsState()?.value.orEmpty()
+    LaunchedEffect(service) { service?.refresh() }
+
+    if (items.isEmpty()) {
+        Text(
+            if (service == null) "可在系统下载目录查看文件" else "暂无下载内容。下载的文件会显示在这里。",
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium,
+        )
+    } else if (service != null) {
+        items.forEach { item ->
+            key(item.id) {
+                DownloadCard(
+                    item = item,
+                    onOpen = { if (!service.openDownload(item.id)) infoBanner = "无法打开此文件" },
+                    onRemove = { service.removeDownload(item.id) },
+                )
+            }
+        }
+    }
     FilledTonalButton(
-        onClick = onOpenSingleFile,
-        modifier = Modifier.fillMaxWidth(),
+        onClick = {
+            try {
+                context.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+            } catch (_: android.content.ActivityNotFoundException) {
+                infoBanner = "未找到系统下载管理器"
+            }
+        },
     ) {
         Icon(WedgedIcons.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
-        Text("直接打开本地单文件 (HTML / SVG / JSON / 文本)")
+        Text("系统下载目录")
     }
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-    OutlinedTextField(
-        value = entry,
-        onValueChange = onEntryChange,
-        label = { Text("项目入口相对路径") },
-        singleLine = true,
-        modifier = Modifier.fillMaxWidth(),
-    )
-    Button(
-        onClick = { onAuthorizeFolder(entry, null) },
-        enabled = projectsAvailable && entry.isNotBlank(),
-        modifier = Modifier.fillMaxWidth(),
+}
+
+@Composable
+private fun DownloadCard(item: DownloadRecord, onOpen: () -> Unit, onRemove: () -> Unit) {
+    val context = LocalContext.current
+    val complete = item.state == DownloadState.Succeeded
+    val active = item.state == DownloadState.Running || item.state == DownloadState.Queued ||
+        item.state == DownloadState.Paused
+    val status = when (item.state) {
+        DownloadState.Queued -> "等待中"
+        DownloadState.Running -> "下载中"
+        DownloadState.Paused -> "已暂停"
+        DownloadState.Succeeded -> "已完成"
+        DownloadState.Failed -> "失败"
+        DownloadState.Cancelled -> "已取消"
+    }
+    val source = remember(item.url) { formatDisplayAddress(item.url, null) }
+    Card(
+        modifier = Modifier.fillMaxWidth().then(if (complete) Modifier.clickable(onClick = onOpen) else Modifier),
+        shape = RoundedCornerShape(20.dp),
     ) {
-        Text("授权本地项目文件夹")
-    }
-    for (project in model.localProjects) key(project.id) {
-        val revoked = project.id in revokedIds
-        Surface(
-            shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                if (revoked) {
-                    Text(
-                        text = "${project.displayName} (权限已失效)",
-                        modifier = Modifier.weight(1f),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    TextButton(
-                        onClick = {
-                            val projectEntry = project.entryRelativePathOrDefault(entry)
-                            val activePage = current()?.takeIf {
-                                model.tab?.url?.startsWith("https://${project.virtualHost}/") == true
-                            }
-                            onAuthorizeFolder(projectEntry, activePage)
-                        },
-                        enabled = projectsAvailable,
-                    ) { Text("重新授权") }
-                } else {
-                    TextButton(
-                        onClick = {
-                            closePanel()
-                            open(project.entryUrl, focusEditorWhenBlank = false)
-                        },
-                        modifier = Modifier.weight(1f),
-                    ) { Text(project.displayName) }
-                    TextButton(
-                        onClick = { onRevoke(project.id) },
-                        enabled = projectsAvailable,
-                    ) { Text("移除") }
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text(item.fileName, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
+                    if (source.isNotBlank()) {
+                        Text(source, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
                 }
+                IconButton(onClick = onRemove) {
+                    Icon(WedgedIcons.Close, contentDescription = if (active) "取消下载" else "移除下载")
+                }
+            }
+            if (active) {
+                if (item.totalBytes > 0) {
+                    LinearProgressIndicator(
+                        progress = { (item.bytesDownloaded.toFloat() / item.totalBytes).coerceIn(0f, 1f) },
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                } else {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                }
+            }
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = if (item.state == DownloadState.Failed) MaterialTheme.colorScheme.errorContainer
+                        else MaterialTheme.colorScheme.secondaryContainer,
+                ) {
+                    Text(status, Modifier.padding(horizontal = 10.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium)
+                }
+                val downloaded = android.text.format.Formatter.formatShortFileSize(context, item.bytesDownloaded)
+                val size = if (item.totalBytes > 0) {
+                    val total = android.text.format.Formatter.formatShortFileSize(context, item.totalBytes)
+                    "$downloaded / $total"
+                } else downloaded
+                Text(size, style = MaterialTheme.typography.bodySmall)
+            }
+            item.failureReason?.takeIf { it.isNotBlank() }?.let {
+                Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
         }
     }
@@ -1199,21 +1140,22 @@ private fun BrowserSession.Settings() {
 @Composable
 private fun BrowserSession.Extensions() {
     val runtime = services.extensions
-    val import = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
-        val uri = result.data?.data
-        if (runtime != null && uri != null && result.resultCode == android.app.Activity.RESULT_OK) {
-            perform { runtime.importPackage(uri) }
-        }
-    }
     if (runtime == null) Text("扩展服务不可用")
-    FilledTonalButton(
-        onClick = { runtime?.let { import.launch(it.packagePickerIntent()) } },
-        enabled = runtime != null,
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Icon(WedgedIcons.Extension, contentDescription = null, modifier = Modifier.size(18.dp))
-        Spacer(Modifier.width(8.dp))
-        Text("导入本地 .crx 或 .zip 扩展包")
+    if (runtime?.supportsPackageImport == true) {
+        val picker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val uri = result.data?.data
+            if (uri != null && result.resultCode == android.app.Activity.RESULT_OK) {
+                perform { runtime.importPackage(uri) }
+            }
+        }
+        FilledTonalButton(
+            onClick = { picker.launch(runtime.packagePickerIntent()) },
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Icon(WedgedIcons.Extension, contentDescription = null, modifier = Modifier.size(18.dp))
+            Spacer(Modifier.width(8.dp))
+            Text("导入本地 .crx 或 .zip 扩展包")
+        }
     }
     if (runtime?.supportsRemotePackageInstall == true) {
         var packageId by remember { mutableStateOf("") }
@@ -1341,84 +1283,111 @@ private fun BrowserSession.Auxiliary(surface: WebViewLease?, role: SurfaceRole) 
 @Composable
 private fun BrowserSession.Inspector(stage: Stage) {
     val tools = services.devTools ?: return
-    val target = current()
-    val lifecycle = (LocalActivity.current as? androidx.lifecycle.LifecycleOwner)?.lifecycle
-    DisposableEffect(tools, target, lifecycle) {
-        val observer = LifecycleEventObserver { _, event ->
-            if (event == Lifecycle.Event.ON_STOP) closePanel()
+    val frontend by tools.frontend.collectAsState()
+    val errorMessage = (tools as? AndroidDevToolsService)?.errorMessage?.collectAsState()?.value
+    // The core may have activated a different tab before Compose receives its
+    // projection. Wait for that tab's lease instead of opening on the old one.
+    val target = current()?.takeIf { it.owner.id == core.viewModel.value.activeTabId }
+    var attempt by remember { mutableIntStateOf(0) }
+    var openError by remember(target) { mutableStateOf<String?>(null) }
+    if (panel == Panel.Inspector) {
+        val lifecycle = (LocalActivity.current as? androidx.lifecycle.LifecycleOwner)?.lifecycle
+        var resumed by remember(lifecycle) { mutableStateOf(lifecycle == null) }
+        DisposableEffect(tools, target, lifecycle) {
+            val observer = LifecycleEventObserver { _, event ->
+                when (event) {
+                    Lifecycle.Event.ON_RESUME -> resumed = true
+                    Lifecycle.Event.ON_PAUSE -> resumed = false
+                    Lifecycle.Event.ON_STOP -> tools.close()
+                    else -> Unit
+                }
+            }
+            lifecycle?.addObserver(observer)
+            onDispose {
+                lifecycle?.removeObserver(observer)
+                tools.close()
+            }
         }
-        lifecycle?.addObserver(observer)
-        onDispose {
-            lifecycle?.removeObserver(observer)
-            tools.close()
-        }
-    }
-    LaunchedEffect(target) {
-        if (target == null) return@LaunchedEffect closePanel()
-        try {
-            tools.open(target)
-            if (target != current()) closePanel()
-        } catch (e: Exception) {
-            tools.close()
-            report(e)
-            closePanel()
+        LaunchedEffect(tools, target, resumed, attempt) {
+            if (!resumed || target == null || tools.frontend.value != null || panel != Panel.Inspector) {
+                return@LaunchedEffect
+            }
+            openError = null
+            try {
+                tools.open(target)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                tools.close()
+                openError = e.message ?: "无法连接到当前页面"
+            }
         }
     }
     var fraction by remember { mutableFloatStateOf(0.5f) }
     var dragging by remember { mutableStateOf(false) }
     val settled by animateFloatAsState(fraction, MaterialTheme.motionScheme.defaultSpatialSpec())
-    Box(Modifier.fillMaxSize()) {
-        val wide = stage.wide
-        val width = if (wide) Modifier.fillMaxWidth(0.42f) else Modifier.fillMaxWidth()
-        val visible = if (wide) 1f else (if (dragging) fraction else settled).coerceIn(0f, 1f)
-        Surface(
-            modifier = width
-                .fillMaxHeight(visible)
-                .align(Alignment.BottomEnd)
-                .graphicsLayer {
-                    if (wide) translationX = motion.backProgress * size.width
-                    else translationY = motion.backProgress * size.height
-                },
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
-            shadowElevation = 8.dp,
-        ) {
-            Column(Modifier.safeDrawingPadding()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .draggable(
-                            rememberDraggableState {
-                                fraction = (fraction - it / stage.height).coerceIn(0f, 1f)
-                            },
-                            Orientation.Vertical,
-                            enabled = !wide,
-                            onDragStarted = { dragging = true },
-                            onDragStopped = { velocity ->
-                                dragging = false
-                                val projected = fraction - 0.18f * velocity / stage.height
-                                if (projected < 0.25f) closePanel()
-                                else fraction = if (projected > 0.75f) 1f else 0.5f
-                            },
-                        )
-                        .padding(horizontal = 12.dp, vertical = 4.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "开发者工具",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        modifier = Modifier.weight(1f),
+    val wide = stage.wide
+    val width = if (wide) Modifier.fillMaxWidth(0.42f) else Modifier.fillMaxWidth()
+    val visible = if (wide) 1f else (if (dragging) fraction else settled).coerceIn(0f, 1f)
+    Surface(
+        modifier = width
+            .fillMaxHeight(visible)
+            .graphicsLayer {
+                if (wide) translationX = motion.backProgress * size.width
+                else translationY = motion.backProgress * size.height
+            },
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shadowElevation = 8.dp,
+    ) {
+        Column(Modifier.safeDrawingPadding()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .draggable(
+                        rememberDraggableState {
+                            fraction = (fraction - it / stage.height).coerceIn(0f, 1f)
+                        },
+                        Orientation.Vertical,
+                        enabled = !wide,
+                        onDragStarted = { dragging = true },
+                        onDragStopped = { velocity ->
+                            dragging = false
+                            val projected = fraction - 0.18f * velocity / stage.height
+                            if (projected < 0.25f) closePanel()
+                            else fraction = if (projected > 0.75f) 1f else 0.5f
+                        },
                     )
-                    if (!wide) {
-                        TextButton({ fraction = if (fraction > 0.75f) 0.5f else 1f }) {
-                            Text(if (fraction > 0.75f) "半屏" else "全屏")
-                        }
-                    }
-                    IconButton({ closePanel() }) {
-                        Icon(WedgedIcons.Close, contentDescription = "关闭开发者工具", modifier = Modifier.size(18.dp))
+                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "开发者工具",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.weight(1f),
+                )
+                if (!wide) {
+                    TextButton({ fraction = if (fraction > 0.75f) 0.5f else 1f }) {
+                        Text(if (fraction > 0.75f) "半屏" else "全屏")
                     }
                 }
-                Auxiliary(tools.frontend.collectAsState().value, SurfaceRole.DevTools)
+                IconButton({ closePanel() }) {
+                    Icon(WedgedIcons.Close, contentDescription = "关闭开发者工具", modifier = Modifier.size(18.dp))
+                }
+            }
+            val failure = errorMessage ?: openError
+            if (frontend == null && target != null && failure != null) {
+                Column(
+                    modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(20.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Text("无法连接开发者工具", style = MaterialTheme.typography.titleMedium)
+                    Text(failure, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
+                    FilledTonalButton(onClick = { attempt++ }) { Text("重试") }
+                }
+            } else {
+                Auxiliary(frontend, SurfaceRole.DevTools)
             }
         }
     }

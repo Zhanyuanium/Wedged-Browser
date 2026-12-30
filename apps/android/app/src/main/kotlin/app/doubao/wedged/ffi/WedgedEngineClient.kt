@@ -57,7 +57,7 @@ interface WedgedEngineClient : AutoCloseable {
     fun parsePwaManifest(manifestJson: String, pageUrl: String): ByteArray
 
     // Keep platform selection inside the adapter.
-    fun installExtensionPackage(sourcePath: String, extensionsRootDir: String): ByteArray
+    fun unpackExtensionArchive(sourcePath: String, extensionsRootDir: String): ByteArray
     fun registerLocalProject(folderIdentity: String, displayName: String, entryRelativePath: String): ByteArray
     fun preparePwaInstall(candidate: ByteArray, iconsRootDir: String): ByteArray
 }

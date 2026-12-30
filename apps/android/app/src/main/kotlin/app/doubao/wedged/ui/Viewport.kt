@@ -1,5 +1,6 @@
 package app.doubao.wedged.ui
 
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
@@ -17,7 +18,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalLayoutDirection
+import kotlin.math.abs
 import androidx.compose.ui.unit.dp
 import app.doubao.wedged.core.*
 import app.doubao.wedged.localfiles.LocalDocument
@@ -121,9 +122,9 @@ private fun BrowserSession.BindSurface(host: WebViewHost) {
                 if (tab.isLocalProject) {
                     val project = model.localProjects.find {
                         tab.localOrigin == "https://" + it.virtualHost || tab.url.startsWith("https://" + it.virtualHost + "/")
-                    } ?: error("Authorize this project folder again")
+                    } ?: error("文件已不可用，请重新打开")
                     attachedProjectId = project.id
-                    val localService = services.localProjects ?: error("Local projects unavailable")
+                    val localService = services.localProjects ?: error("无法读取本地文件")
                     if (project.id in localService.revokedProjectIds.value) {
                         authorized = false
                         try { localService.attach(project.id, target).close() } catch (_: SecurityException) {}
@@ -195,20 +196,20 @@ internal fun BrowserSession.Pages(
     val target = current()
     val scroll = remember(target) { ViewportScroll(motion) }
     val density = LocalDensity.current
-    val direction = LocalLayoutDirection.current
-    val bars = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+    val start = with(density) { maxOf(layout.webStartInsetPx, stage.safeLeftInsetPx).toDp() }
+    val inspectorWidth by animateFloatAsState(
+        targetValue = if (inspecting) 0.42f else 0f,
+        animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
+        label = "Inspector split",
+    )
+    val end = with(density) { (stage.safeRightInsetPx - inspectorWidth * stage.width).coerceAtLeast(0f).toDp() }
 
-    val start = with(density) { maxOf(layout.webStartInsetPx, bars.getLeft(density, direction).toFloat()).toDp() }
-    val end = if (inspecting) 0.dp else with(density) { bars.getRight(density, direction).toDp() }
-    val top = with(density) { bars.getTop(density).toDp() }
-    val bottom = with(density) { bars.getBottom(density).toDp() }
-
-    // Doc 07 §7: Update page bottom-control clearance ONCE per settled state, never per frame!
     val settled = motion.isMotionSettled
-    val clearanceDp = layout.settledBottomClearanceDp
-    LaunchedEffect(target, settled, clearanceDp) {
+    val topClearanceDp = layout.settledTopClearanceDp
+    val bottomClearanceDp = layout.settledBottomClearanceDp
+    LaunchedEffect(target, settled, topClearanceDp, bottomClearanceDp) {
         if (settled && target != null && host != null) {
-            host.updateBottomClearance(target, clearanceDp)
+            host.updateViewportClearance(target, topClearanceDp, bottomClearanceDp)
         }
     }
 
@@ -221,17 +222,18 @@ internal fun BrowserSession.Pages(
             retryVisible = true
         }
     }
-    val track = stage.tabs
+    val tabProgress = motion.tabProgress()
+    val gapPx = stage.tabs.gap
     val activeSeqIdx = swipeSequence.indexOf(model.activeTabId)
 
     Box(
         modifier = Modifier
-            .fillMaxWidth(if (inspecting) 0.58f else 1f)
+            .fillMaxWidth(1f - inspectorWidth.coerceIn(0f, 0.42f))
             .fillMaxHeight()
-            .padding(start = start, top = top, end = end, bottom = bottom)
+            .padding(start = start, end = end)
             .clipToBounds()
             .graphicsLayer {
-                val back = if (!focused && panel == null && floatingMenu == null && motion.drawerProgress == 0f) {
+                val back = if (!focused && panel == null && floatingMenu == null && (!motion.lifted || motion.drawerProgress == 0f)) {
                     motion.backProgress
                 } else 0f
                 translationX = size.width * 0.08f * back
@@ -243,7 +245,7 @@ internal fun BrowserSession.Pages(
         val liveModifier = Modifier
             .fillMaxSize()
             .graphicsLayer {
-                translationX = track.offset(liveRelativeIndex, motion.tabProgress())
+                translationX = (liveRelativeIndex - tabProgress) * (size.width + gapPx)
             }
         val activeTabNode = model.tab
         val isBlankNewTab = activeTabNode != null &&
@@ -281,6 +283,7 @@ internal fun BrowserSession.Pages(
 
         // Adjacent tab snapshots & trailing swipe-past-last-tab New Tab preview card (Doc 07 §2.3)
         for (i in -1..1) {
+            if (i != 0 && abs(tabProgress) < 0.001f) continue
             val slotId = swipeSequence.getOrNull(centerIndex + i) ?: continue
             if (slotId == model.activeTabId && (target != null || retryVisible || host == null)) continue
             key(slotId) {
@@ -289,7 +292,7 @@ internal fun BrowserSession.Pages(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
-                                translationX = track.offset(i, motion.tabProgress())
+                                translationX = (i - tabProgress) * (size.width + gapPx)
                             }
                             .background(MaterialTheme.colorScheme.surfaceContainerLowest),
                         contentAlignment = Alignment.Center,
@@ -303,7 +306,7 @@ internal fun BrowserSession.Pages(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
-                                translationX = track.offset(i, motion.tabProgress())
+                                translationX = (i - tabProgress) * (size.width + gapPx)
                             }
                             .background(MaterialTheme.colorScheme.surface),
                         contentAlignment = Alignment.Center,
@@ -320,7 +323,7 @@ internal fun BrowserSession.Pages(
                             NewTabCanvasPlaceholder(onSearchClick = null)
                         } else {
                             Text(
-                                text = tab.title.ifBlank { tab.url },
+                                text = tab.displayTitle(formatDisplayAddress(tab.url, localLabel(tab))),
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -330,16 +333,17 @@ internal fun BrowserSession.Pages(
             }
         }
 
-        // Subtle status-bar safe-area legibility scrim in narrow mode without backdrop blur (zero WebView flicker!)
-        if (!stage.wide && top > 0.dp) {
+        // Keep the status bar legible over the edge-to-edge page.
+        if (stage.lifted && stage.top > 0f) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .fillMaxWidth()
-                    .height(28.dp)
+                    .height(with(density) { (stage.top + 18f * stage.density).toDp() })
                     .background(
                         Brush.verticalGradient(
-                            0f to MaterialTheme.colorScheme.surface.copy(alpha = 0.35f),
+                            0f to MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
+                            0.62f to MaterialTheme.colorScheme.surface.copy(alpha = 0.42f),
                             1f to Color.Transparent,
                         ),
                     ),
@@ -385,5 +389,5 @@ private fun NewTabCanvasPlaceholder(onSearchClick: (() -> Unit)?) {
 
 internal fun BrowserMotionController.tabProgress(): Float {
     val position = progress
-    return if (flight.value?.track == MotionTrack.Tabs) position else 0f
+    return if (activeFlight?.track == MotionTrack.Tabs) position else 0f
 }
