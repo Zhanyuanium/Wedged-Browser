@@ -11,7 +11,7 @@ final class BrowserWindow: NSWindow {
   }
 }
 
-@MainActor final class Input: NSObject {
+@MainActor final class Input: NSObject, NSGestureRecognizerDelegate {
   unowned let browser: Browser
   var c: Chrome { browser.c }
   private enum Mode { case tabs, spaces, strip, drawer, divider, pane, page, corner }
@@ -94,16 +94,91 @@ final class BrowserWindow: NSWindow {
     let g = c.ui.layout
     if c.ui.showStrip && g.strip.contains(p) { return .strip }
     if c.pill(at: p) { return c.ui.open > 0.5 ? .spaces : .tabs }
-    if !c.wide && g.handle.contains(p) { return .drawer }
+    if !c.sidebar && c.ui.open > 0 && g.handle.contains(p) { return .drawer }
     if c.ui.open > 0 && c.panel.contains(p) { return .spaces }
     return nil
   }
 
+  // Let AppKit hit-test and dispatch every touch, including taps, text
+  // selection and WebKit pans. Claim only directional chrome gestures.
+  private var contact = CGPoint.zero
+  func installTouch() {
+    let pan = NSPanGestureRecognizer(target: self, action: #selector(touchPan(_:)))
+    pan.maximumNumberOfTouches = 1
+    pan.allowedTouchTypes = [.direct]
+    pan.delegate = self
+    browser.stage.addGestureRecognizer(pan)
+  }
+
+  func gestureRecognizer(_ gestureRecognizer: NSGestureRecognizer,
+                         shouldAttemptToRecognizeWith event: NSEvent) -> Bool {
+    event.type == .directTouch
+  }
+
+  func gestureRecognizer(_ gestureRecognizer: NSGestureRecognizer, shouldReceive touch: NSTouch) -> Bool {
+    guard touch.type == .direct else { return false }
+    contact = touch.location(in: browser.stage)
+    return zone(contact) != nil || corner(contact)
+  }
+
+  private func corner(_ p: CGPoint) -> Bool {
+    !c.sidebar && !c.focused && p.x < 210 && p.y < 18
+  }
+
+  func gestureRecognizerShouldBegin(_ gestureRecognizer: NSGestureRecognizer) -> Bool {
+    guard let pan = gestureRecognizer as? NSPanGestureRecognizer else { return false }
+    let v = pan.velocity(in: browser.stage)
+    let horizontal = abs(v.x) > abs(v.y)
+    if corner(contact) { return true }
+    switch zone(contact) {
+    case .spaces, .tabs: return horizontal || (!c.sidebar && c.pill(at: contact))
+    case .strip: return c.ui.layout.vertical != horizontal
+    case .drawer, .pane: return !horizontal
+    case .divider: return horizontal
+    default: return false
+    }
+  }
+
+  @objc private func touchPan(_ pan: NSPanGestureRecognizer) {
+    if pan.state == .began {
+      source = .touch
+      mode = corner(contact) ? .corner : zone(contact)
+      start = contact
+      last = contact
+      previous = CACurrentMediaTime()
+      velocity = 0
+    }
+    guard source == .touch else { return }
+    let point = pan.location(in: browser.stage)
+    switch mode {
+    case .corner:
+      if max(point.y - start.y, point.x - start.x) > 16 { reveal(); reveal(3) }
+    case .divider: resize(to: point)
+    case .pane: c.paneHeight = min(0.95, max(0.3, 1 - point.y / c.bounds.height))
+    default:
+      _ = move(dx: point.x - last.x, dy: point.y - last.y, at: CACurrentMediaTime())
+    }
+    last = point
+    if [.ended, .cancelled, .failed].contains(pan.state) { finish() }
+  }
+
+  private func resize(to point: CGPoint) {
+    pulled = true
+    if c.collapsed && point.x > start.x + 3 { c.collapsed = false }
+    if point.x < 130 && point.x < start.x - 3 { c.collapsed = true }
+    if point.x >= 188 { c.sidebarWidth = min(460, max(216, point.x - 8)) }
+    browser.layout()
+  }
+
   func receive(_ e: NSEvent) -> Bool {
+    if e.type == .directTouch {
+      c.ui.touch = true
+      return false
+    }
     let p = browser.stage.convert(e.locationInWindow, from: nil)
     switch e.type {
     case .mouseMoved, .mouseExited:
-      c.ui.touch = false
+      if e.type == .mouseMoved { c.ui.touch = false }
       if !c.sidebar && e.type == .mouseMoved
         && ((p.y < 14 && p.x < 210) || (c.controls && c.buttonRect.contains(p)))
       {
@@ -111,31 +186,8 @@ final class BrowserWindow: NSWindow {
       } else if c.controls && hide == nil {
         reveal(0.32)
       }
-    case .directTouch:
-      c.ui.touch = true
-      if let touch = e.touches(matching: .any, in: browser.stage).first {
-        let point = touch.location(in: browser.stage)
-        if touch.phase == .began {
-          source = .touch
-          mode = point.x < 210 && point.y < 18 && !c.sidebar ? .corner : zone(point)
-          last = point
-          previous = e.timestamp
-          velocity = 0
-        } else if touch.phase == .moved && source == .touch {
-          if mode == .corner {
-            if max(point.y - last.y, point.x - last.x) > 16 {
-              reveal()
-              reveal(3)
-            }
-          } else {
-            _ = move(dx: point.x - last.x, dy: point.y - last.y, at: e.timestamp)
-            last = point
-          }
-        } else if touch.phase == .ended || touch.phase == .cancelled {
-          finish()
-        }
-      }
     case .leftMouseDown:
+      if source == .touch { return false }
       c.ui.touch = e.subtype == .touch
       if c.controls && !c.buttonRect.contains(p) { c.controls = false }
       if !c.ui.touch
@@ -144,7 +196,7 @@ final class BrowserWindow: NSWindow {
         browser.window?.performDrag(with: e)
         return true
       }
-      if !c.focused && c.drawer.open && !c.panel.contains(p) && !c.ui.layout.strip.contains(p)
+      if !c.focused && c.drawer.open && !c.divider.contains(p) && !c.panel.contains(p) && !c.ui.layout.strip.contains(p)
         && !c.ui.layout.back.contains(p) && !c.ui.layout.more.contains(p)
       {
         browser.dismissDrawer()
@@ -161,10 +213,7 @@ final class BrowserWindow: NSWindow {
     case .leftMouseDragged:
       guard source == .mouseDrag, let mode else { return false }
       if mode == .divider {
-        pulled = true
-        c.collapsed = p.x < 130
-        c.sidebarWidth = min(460, max(216, p.x - 8))
-        browser.layout()
+        resize(to: p)
         return true
       }
       if mode == .pane {
@@ -228,11 +277,12 @@ final class BrowserWindow: NSWindow {
     let along = vertical || (mode == .strip && abs(dy) > abs(dx)) ? dy : dx
     if c.pager?.input == nil && !c.drawer.tracking {
       if mode == .drawer || (mode != .strip && abs(dy) > abs(dx)) {
-        guard !c.wide, mode == .drawer || c.pill(at: last), c.pager == nil else {
+        guard !c.sidebar, mode == .drawer || c.pill(at: last), c.pager == nil else {
           mode = .page
           return false
         }
         mode = .drawer
+        browser.handle(.restore)
         browser.pool.beginTracking()
         c.drawer.begin()
       } else {
@@ -295,7 +345,7 @@ final class BrowserWindow: NSWindow {
   }
 
   func setDrawer(_ open: Bool) {
-    guard !c.wide, c.drawer.open != open else { return }
+    guard !c.sidebar, c.drawer.open != open else { return }
     let travel = c.travel
     browser.pool.beginTracking()
     c.drawer.begin()
@@ -345,15 +395,15 @@ final class BrowserWindow: NSWindow {
     if let current = browser.pool.current {
       current.scroll.frame(at: time)
       moving = current.scroll.progress != current.scroll.target
-      if !c.wide && c.drawer.progress == 0 {
+      if !c.sidebar && !c.focused && c.drawer.progress == 0 {
         c.scroll = current.scroll
       } else if c.scroll.progress != 0 {
         c.scroll = .init()
       }
     }
-    if c.ui.toolbar.flying { c.ui.toolbar.frame(at: time) }
+    c.ui.frame(at: time)
     if !moving { browser.clearance() }
     display.isPaused =
-      !c.ui.toolbar.flying && !moving && !c.drawer.flying && c.pager?.flying != true
+      !c.ui.moving && !moving && !c.drawer.flying && c.pager?.flying != true
   }
 }

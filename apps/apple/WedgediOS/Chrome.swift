@@ -12,17 +12,7 @@ struct MobileChrome: View {
     let state: PanelState
     private var owner: BrowserController? { state.actions as? BrowserController }
     var body: some View {
-        ZStack {
-            if state.open > 0 && !state.wide {
-                Color.black.opacity(0.15 * state.open)
-                    .onTapGesture { owner?.dismissChrome() }
-            }
-            OnePanel(state) {
-                page
-            } browser: {
-                more
-            }
-        }.ignoresSafeArea()
+        OnePanel(state) { page } browser: { more }.ignoresSafeArea()
     }
 
     @ViewBuilder private var page: some View {
@@ -47,7 +37,7 @@ struct MobileChrome: View {
                 }
             }
             Button("Content Blocking", systemImage: "hand.raised") { b.shield() }
-            if !b.isPrivate && b.project == nil {
+            if !b.isPrivate {
                 Button("Extensions", systemImage: "puzzlepiece.extension") { b.extensionsMenu() }
                 if url?.scheme == "https" {
                     Button("Install as Web App", systemImage: "plus.app") { b.appsMenu() }
@@ -60,7 +50,7 @@ struct MobileChrome: View {
 
     @ViewBuilder private var more: some View {
         if let b = owner {
-            if b.isPrivate || b.project != nil {
+            if b.isPrivate {
                 Button("Close Window", systemImage: "xmark") { b.dismiss(animated: true) }
             } else {
                 Button("Private Window", systemImage: "eyeglasses") {
@@ -74,14 +64,11 @@ struct MobileChrome: View {
                 if titles.isEmpty { Text("No Previous Pages") }
                 ForEach(titles.indices, id: \.self) { i in Button(titles[i]) { b.go(-1 - i) } }
             }.disabled(titles.isEmpty)
-            if !b.isPrivate && b.project == nil {
-                Button("Downloads", systemImage: "arrow.down.circle") {
-                    b.pick(.file, directory: .downloadsDirectory)
-                }
+            Button("Downloads", systemImage: "arrow.down.circle") {
+                b.present(UIHostingController(rootView: DownloadsView(b.store.downloads)), animated: true)
+            }
+            if !b.isPrivate {
                 Button("Open File…", systemImage: "doc") { b.pick(.file) }
-                if !LocalProject.saved.isEmpty {
-                    Button("Local Projects", systemImage: "folder") { b.projectsMenu() }
-                }
                 if state.model?.pwaApps.isEmpty == false {
                     Menu("Web Apps", systemImage: "square.grid.2x2") {
                         ForEach(state.model?.pwaApps ?? []) { app in
@@ -91,7 +78,7 @@ struct MobileChrome: View {
                 }
             }
             Divider()
-            Button(state.open > 0.5 ? "Close Tab List" : "Open Tab List", systemImage: "sidebar.left") {
+            Button(b.exposed ? "Close Tab List" : "Open Tab List", systemImage: "sidebar.left") {
                 b.handle(.tabs)
             }.disabled(b.wide && !b.store.sidebarCollapsible)
             Button("Settings", systemImage: "gearshape") { [weak b] in

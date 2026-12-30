@@ -17,7 +17,11 @@ default: fatalError("WEDGED_DISTRIBUTION must be direct or store")
 }
 let artifacts = store ? storeRoot : "Artifacts"
 let bindings = store ? "\(storeRoot)/Generated" : "Sources/WedgedFFI/Generated"
-let distribution: [SwiftSetting] = [.define(store ? "STORE_COMPLIANT" : "DIRECT_DIST")]
+let track = store ? "STORE_COMPLIANT" : "DIRECT_DIST"
+let distribution: [SwiftSetting] = [.define(track)]
+// Swift Build stages both XCFramework headers at the same path. Give the
+// Clang importer a distinct module cache key for each generated C interface.
+let ffiSettings: [CSetting] = [.define("WEDGED_FFI_" + track)]
 
 let package = Package(
     name: "WedgedAppleCore",
@@ -31,16 +35,17 @@ let package = Package(
     ],
     targets: [
         .binaryTarget(name: "WedgedFFI_C", path: "\(artifacts)/WedgedFFI.xcframework"),
-        .target(name: "WedgedFFI", dependencies: ["WedgedFFI_C"], path: bindings),
+        .target(name: "WedgedFFI", dependencies: ["WedgedFFI_C"], path: bindings, cSettings: ffiSettings),
         .target(name: "WedgedCoreBridge", dependencies: ["WedgedFFI"], resources: [.process("Resources")],
-                swiftSettings: distribution),
+                cSettings: ffiSettings, swiftSettings: distribution),
         .target(name: "WedgedMotion"),
-        .target(name: "WedgedDesignSystem", dependencies: ["WedgedMotion", "WedgedCoreBridge"]),
+        .target(name: "WedgedDesignSystem", dependencies: ["WedgedMotion", "WedgedCoreBridge"],
+                cSettings: ffiSettings),
         .target(name: "WedgedLocalServer"),
-        .target(name: "WedgedContentBlocking", dependencies: ["WedgedCoreBridge"]),
+        .target(name: "WedgedContentBlocking", dependencies: ["WedgedCoreBridge"], cSettings: ffiSettings),
         .testTarget(name: "WedgedAppleCoreTests", dependencies: [
             "WedgedCoreBridge", "WedgedMotion", "WedgedDesignSystem", "WedgedLocalServer", "WedgedContentBlocking"
-        ], swiftSettings: distribution),
+        ], cSettings: ffiSettings, swiftSettings: distribution),
     ],
     swiftLanguageModes: [.v6]
 )

@@ -33,6 +33,9 @@ public struct PanelLayout: Equatable, Sendable {
     public let panel, list, handle, divider, bar, hit, suggestions, back, more, strip, forward: CGRect
     public let vertical, above, top, wide, merged: Bool
     public let openness, minimized, travel: CGFloat
+    public let rail, lights: CGRect
+    public let dock, turn, stripOffset, webTop, webBottom: CGFloat
+    public static let radius: CGFloat = 22 + 10
     public let sideStrip: CGRect?
     public var stripStep: CGFloat { vertical ? 44 : min(76, max(44, strip.width / 2 - 18)) }
     public var sign: CGFloat { top ? -1 : 1 }
@@ -41,7 +44,7 @@ public struct PanelLayout: Equatable, Sendable {
         bounds: CGRect, safe: CGRect, wide: Bool, desktop: Bool,
         width: CGFloat, open: CGFloat, morph: CGFloat, top: Bool, integrated: Bool,
         activeRow: CGRect?, focus: Bool, keyboard: CGFloat?, shrink: CGFloat,
-        canForward: Bool, island: Bool, suggestionCount: Int, status: CGRect = .zero
+        canForward: Bool, island: Bool, suggestionCount: Int, status: CGRect = .zero, pose: CGFloat? = nil, pins: Int = 0, activePin: Bool = false
     ) {
         func clamp(_ x: CGFloat) -> CGFloat { max(0, min(1, x)) }
         func mix(_ a: CGFloat, _ b: CGFloat, _ t: CGFloat) -> CGFloat { a + (b - a) * t }
@@ -55,112 +58,163 @@ public struct PanelLayout: Equatable, Sendable {
         sideStrip = duo ? CGRect(x: side, y: safe.minY, width: max(left, right), height: safe.height) : nil
         self.top = top
         self.wide = wide
-        openness = open
-        let b = duo ? 1 : wide ? morph : 0
+        let d = wide ? clamp(pose ?? 1) : 0
+        let o = clamp(open)
+        let sideOpen = d * o
+        dock = d
+        openness = o
+        let pad: CGFloat = 10
+        let gap: CGFloat = 52
+        let col: CGFloat = 80
+        let item: CGFloat = duo ? min(64, max(left, right) - 8) : 60
+        let b = duo ? 1 : clamp(morph) * sideOpen
+        turn = b
         let fold = clamp(b * 2)
         let unfold = clamp(b * 2 - 1)
         vertical = b >= 0.5
-        let col: CGFloat = desktop ? 84 : 60
-        let reserve = duo ? 0 : col * clamp(b * 8)
-        let lights: CGFloat = desktop && (wide || island) ? 52 : 0
-        let y0 = safe.minY + margin
-        let bottom = safe.maxY - margin - h
-        let narrowGap = max(64, safe.height * 0.15)
+        let settle = clamp((b - 0.8) * 5)
+        let landing = duo ? 1 : clamp((morph - 0.8) * 5)
+        let reserve = duo ? 0 : col * clamp(morph * 5) * sideOpen
         let x = safe.minX + margin
-        let w = wide ? min(width, safe.width - 70) : safe.width - 2 * margin
-        let y = y0 + (!wide && !top ? narrowGap : 0)
-        let end = safe.maxY - margin - (!wide && top ? narrowGap : 0)
-        let dx = wide ? (open - 1) * (w + 20) : 0
-        let dy = wide ? 0 : (1 - open) * (top ? bounds.minY - end - 24 : bounds.maxY - y + 24)
-        panel = CGRect(x: x + dx, y: y + dy, width: w, height: max(h, end - y))
-        handle =
-            wide
-            ? .zero
-            : CGRect(
-                x: panel.midX - 50, y: top ? panel.maxY - 28 : panel.minY,
-                width: 100, height: 28)
-        divider = wide ? CGRect(x: safe.minX + w * open, y: safe.minY, width: 16, height: safe.height) : .zero
-        let padding: CGFloat = 10
-        let row = duo || (!wide && top) ? 0 : 52 * (1 - clamp((unfold - 0.65) / 0.35))
-        let listX = x + padding + reserve
-        let listW = max(1, w - reserve - 2 * padding)
-        let head = y + padding + (!wide && !top ? 24 : 0)
-        let tail = end - padding - row - (!wide && top ? 24 : 0)
-        let listY = head + (top && !integrated ? 52 : lights * (1 - clamp(b * 8)))
-        let listEnd = tail - (!top && !integrated ? 52 : 0)
+        let y = safe.minY + margin
+        let end = safe.maxY - margin
+        lights = CGRect(x: x, y: y + pad, width: col, height: h)
+        let width = max(1, min(width, safe.width - 70))
+        let room = max(1, safe.width - 2 * (margin + pad))
+        let start = desktop && top ? lights.maxX + 6 : x + pad
+        let group = max(1, min(420, safe.maxX - margin - pad - start))
+        let gx = max(start, min(safe.midX - group / 2, safe.maxX - margin - pad - group))
+        let bottom = end - pad - h
+        let flank = duo || top ? 0 : gap
+        let rest = CGRect(x: gx + flank, y: top ? y + pad : bottom,
+                          width: max(1, group - 2 * flank), height: h)
+        let restingPanel = CGRect(x: gx - pad, y: y, width: group + 2 * pad, height: max(h, end - y))
+        let visiblePage = max(72, safe.height * 0.16)
+        let inset = min(visiblePage, max(0, restingPanel.height - 148))
+        let liftedY = y + (top ? 0 : inset)
+        let liftedEnd = end - (top ? inset : 0)
+        let distance = top ? liftedEnd - bounds.minY : bounds.maxY - liftedY
+        travel = distance + 24
+        let dx = (o - 1) * (x - bounds.minX + width + 28) * d
+        let dy = (1 - o) * travel * (top ? -1 : 1) * (1 - d)
+        let px = mix(restingPanel.minX, x, d)
+        let py = mix(liftedY, y, d)
+        let pe = mix(liftedEnd, end, d)
+        let pw = mix(restingPanel.width, width, d)
+        panel = CGRect(x: px + dx, y: py + dy, width: pw, height: max(h, pe - py))
+        let grip = 32 * (1 - d)
+        handle = CGRect(x: panel.midX - 70, y: top ? panel.maxY - grip : panel.minY,
+                        width: 140, height: grip)
+        // AppKit needs a target clear of the resize border. On iOS only
+        // draw a hint beside the page; the directional pan has its own range.
+        let restingGrip = desktop ? safe.minX + 28 : max(bounds.minX + 4, safe.minX - 5)
+        let gripX = mix(restingGrip, x + width, sideOpen)
+        let gripHeight = min(144, safe.height * 0.55)
+        divider = wide ? CGRect(x: gripX - (sideOpen > 0.5 ? 9 : 22),
+                                y: safe.midY - gripHeight / 2,
+                                width: sideOpen > 0.5 ? 24 : 44, height: gripHeight) : .zero
+        rail = duo ? sideStrip! : CGRect(x: panel.minX, y: panel.minY, width: reserve, height: panel.height)
+
+        // Advance both ends of the list on the same clock. Its pinned block
+        // and traffic-light clearance are outside the scroll viewport.
+        let lightRow: CGFloat = desktop && (integrated || !top) ? gap * d * (1 - landing) : 0
+        let tools = duo ? 0 : gap * (top ? d * (1 - landing) : 1 - settle)
+        let head = py + pad + lightRow + (top ? 0 : grip)
+        let tail = pe - pad - tools - (top ? grip : 0)
+        let listX = px + pad + reserve
+        let listW = max(1, pw - 2 * pad - reserve)
+        let listY = head + (top && !integrated ? gap : 0)
+        let listEnd = tail - (!top && !integrated ? gap : 0)
         list = CGRect(x: listX + dx, y: listY + dy, width: listW, height: max(1, listEnd - listY))
-        let spare = desktop && (wide || island) && top && !integrated ? col - reserve : 0
-        var dock = CGRect(x: listX + spare, y: top ? head : tail - h, width: max(1, listW - spare), height: h)
+        let spare = desktop && top ? max(0, col * d - reserve) : 0
+        var target = CGRect(x: listX + spare, y: top ? head : tail - h, width: max(1, listW - spare), height: h)
+        let fixed = Self.pinHeight(count: pins, height: list.height, active: integrated && activePin)
         if integrated {
-            let ry = activeRow?.minY ?? (top ? 0 : list.height - 52)
-            dock = CGRect(x: listX, y: listY + max(0, min(list.height - 52, ry)), width: listW, height: 52)
+            let lo = top ? fixed : 0
+            let hi = max(lo, list.height - 52 - (top ? 0 : fixed))
+            let row = activePin ? (top ? fixed : list.height - fixed - 52)
+                : max(lo, min(hi, activeRow?.minY ?? (top ? lo : hi)))
+            target = CGRect(x: listX, y: listY + row, width: listW, height: 52)
         }
-        let restingWidth = min(safe.width - 28, 460)
-        let groupX = safe.midX - restingWidth / 2
-        let flank: CGFloat = duo || top ? 0 : 52
-        let minX = desktop && top && island ? max(groupX, safe.minX + 100) : groupX
-        let rest = CGRect(
-            x: minX + flank, y: top ? y0 : bottom,
-            width: max(1, groupX + restingWidth - flank - minX - flank), height: h)
-        travel = max(240, abs(dock.midY - rest.midY))
-        let t = focus || wide ? 0 : shrink * (1 - open)
+        let t = focus ? 0 : clamp(shrink) * (1 - o)
         minimized = t
-        merged = integrated && open > 0.5 && !focus
+        let compact = t >= 0.5
+        let clearance: CGFloat = compact ? 32 : 70
+        webTop = top ? clearance : 0
+        webBottom = top && (compact || duo) ? 0 : clearance
+        merged = integrated && o > 0.5 && !focus
         let rect = CGRect(
-            x: mix(rest.minX, dock.minX, open), y: mix(rest.minY, dock.minY, open),
-            width: mix(rest.width, dock.width, open), height: mix(h, dock.height, open))
-        hit = rect
-        let ceiling = y0 + (desktop && (island || open > 0) && rect.minX < 96 ? lights : 0)
+            x: mix(rest.minX, target.minX, o), y: mix(rest.minY, target.minY, o),
+            width: mix(rest.width, target.width, o), height: mix(h, target.height, o))
+        let ceiling = y + (desktop && (island || sideOpen > 0) && rect.minX < lights.maxX ? gap : 0)
         let floor = max(ceiling + h, min(safe.maxY, keyboard ?? safe.maxY) - margin)
         let sh = min(252, CGFloat(suggestionCount) * 56 + 12, max(0, floor - ceiling - h - 8))
         above = rect.midY > (ceiling + floor) / 2
         if focus {
-            let editX = wide ? rect.minX : max(safe.minX + 12, desktop && island && top ? 100 : 0)
+            let editWidth = min(560, room)
+            let editX = d > 0 ? rect.minX : max(start, safe.midX - editWidth / 2)
             let low = ceiling + (above && suggestionCount > 0 ? sh + 8 : 0)
             let high = floor - h - (!above && suggestionCount > 0 ? sh + 8 : 0)
-            bar = CGRect(
-                x: editX, y: max(low, min(high, rect.minY)),
-                width: max(1, min(600, safe.maxX - editX - 12)), height: h)
+            bar = CGRect(x: editX, y: max(low, min(high, rect.minY)),
+                         width: max(1, min(editWidth, safe.maxX - editX - margin)), height: h)
         } else {
-            let miniWidth = max(1, rect.width - min(58, rect.width * 0.24) * t)
-            bar = CGRect(
-                x: rect.midX - miniWidth / 2, y: rect.minY + (top ? 0 : 20 * t),
-                width: miniWidth, height: rect.height - 20 * t)
+            let miniWidth = min(rect.width, max(144, rect.width * 0.8))
+            let w = mix(rect.width, miniWidth, t)
+            let miniY = top ? safe.minY + 3 : safe.maxY - 27
+            bar = CGRect(x: rect.midX - w / 2, y: mix(rect.minY, miniY, t),
+                         width: w, height: mix(rect.height, 24, t))
         }
+        hit = CGRect(x: rect.minX, y: top ? bar.minY : bar.maxY - rect.height,
+                     width: rect.width, height: rect.height).union(bar).union(rect)
         suggestions = CGRect(x: bar.minX, y: above ? bar.minY - sh - 8 : bar.maxY + 8, width: bar.width, height: sh)
 
-        // Collapse horizontally to one square. Keep its bottom edge attached to
-        // More while unfolding vertically. The address row moves last.
-        let tx = x + padding
-        let ty = safe.maxY - margin - padding - h
-        let columnX = duo ? side + (max(left, right) - h) / 2 : x + (col - h) / 2
-        // A scene can report the entire strip as its status frame. In that
-        // case reserve two strip widths for the camera, clock and indicators.
+        // Back rises first. Fold toward the leading edge, move the square
+        // above More, then unfold upward. Forward crops only the leading end.
         let statusEnd = status.height < safe.height / 2 ? status.maxY : 0
         let cameraEnd = safe.minY + 2 * max(left, right)
-        let columnY = duo ? max(statusEnd, cameraEnd) + margin : y0 + padding + lights
-        let lastY = duo ? bottom : ty
-        let follow = clamp(unfold * 3)
-        let firstX = mix(tx, columnX, clamp(fold * 2))
-        let firstY = mix(ty, columnY, clamp((fold - 0.25) * 1.8))
-        let sx = mix(tx + 52, columnX, fold)
-        let sw = mix(max(h, w - 2 * padding - 104), h, fold)
-        let sy = columnY + 52 + (canForward ? 52 : 0)
-        let stripBottom = mix(ty + h, lastY - 8, follow)
-        let stripHeight = mix(h, max(h, lastY - 8 - sy), unfold)
-        let toolOpen = duo ? 1 : open
-        let restY = bottom
-        back = CGRect(x: mix(groupX, firstX, toolOpen), y: mix(restY, firstY, toolOpen), width: h, height: h)
-        more = CGRect(
-            x: mix(groupX + restingWidth - h, mix(sx + sw + 8, columnX, clamp((unfold - 0.33) * 3)), toolOpen),
-            y: mix(restY, lastY, toolOpen), width: h, height: h)
-        strip = CGRect(
-            x: sx + (wide && !duo ? dx : 0), y: stripBottom - stripHeight, width: sw, height: stripHeight)
-        forward = CGRect(x: columnX, y: columnY + 52, width: h, height: h)
+        let columnY = duo ? max(statusEnd, cameraEnd) + margin : y + pad + (desktop ? gap : 0)
+        let tx = mix(gx, x + pad, sideOpen)
+        let span = mix(group, width - 2 * pad, sideOpen)
+        let center = duo ? side + max(left, right) / 2 : tx + col / 2 - pad
+        let bw = mix(h, item, fold)
+        let sx = mix(tx + gap, center - item / 2, fold)
+        let sw = mix(max(h, span - 2 * gap), item, fold)
+        let rise = clamp((fold - 0.32) * 1.9)
+        back = CGRect(x: mix(tx, center - item / 2, fold), y: mix(bottom, columnY, rise), width: bw, height: h)
+        forward = CGRect(x: center - item / 2, y: columnY + gap, width: item, height: h)
+        let liftSquare = clamp(unfold * 3)
+        let follow = clamp((unfold - 0.34) * 3)
+        more = CGRect(x: mix(sx + sw + 8, center - item / 2, follow), y: bottom,
+                      width: mix(h, item, follow), height: h)
+        let stripEnd = bottom + h - gap * liftSquare
+        let available = max(h, bottom - 8 - columnY - gap)
+        let crop = canForward ? min(gap, max(0, (available - h) / 2)) * unfold : 0
+        let stripHeight = mix(h, available, unfold) - crop
+        strip = CGRect(x: sx, y: stripEnd - stripHeight, width: sw, height: stripHeight)
+        stripOffset = -crop / 2
+    }
+
+    public static func pinHeight(count: Int, height: CGFloat, active: Bool) -> CGFloat {
+        guard count > 0 else { return 0 }
+        return min(CGFloat((count + 3) / 4) * 48, max(0, height - (active ? 108 : 60)))
     }
 
     public func slice(slot: Int, progress: CGFloat) -> CGRect {
         let offset = (CGFloat(slot) - progress) * (bar.width + 8)
         return bar.intersection(bar.offsetBy(dx: offset, dy: 0))
+    }
+}
+
+/// When a merged row sticks, the remaining list ends at its inner edge.
+public struct RowOcclusion: Equatable, Sendable {
+    public let head, tail, start, end: CGFloat
+
+    public init(row: CGRect?, origin: CGFloat, height: CGFloat, overflow: CGPoint) {
+        let up = row.map { origin - $0.minY } ?? 0
+        let down = row.map { $0.maxY - origin - height } ?? 0
+        head = up > 0 ? 52 : 0
+        tail = down > 0 && up <= 0 ? 52 : 0
+        start = head > 0 ? up : overflow.x
+        end = tail > 0 ? down : overflow.y
     }
 }

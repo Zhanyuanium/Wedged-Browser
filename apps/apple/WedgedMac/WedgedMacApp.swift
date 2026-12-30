@@ -29,6 +29,13 @@ final class WedgedMacApp: NSObject, NSApplicationDelegate, UNUserNotificationCen
 
   func applicationDidFinishLaunching(_ notification: Notification) {
     launched = true
+    #if DIRECT_DIST
+      if let start = Launcher.standaloneStart {
+        open(start: start, standalone: true)
+      } else {
+        Launcher.upgradeLegacyShortcuts()
+      }
+    #endif
     for url in pending { route(url) }
     pending.removeAll()
     if browsers.isEmpty { open() }
@@ -36,6 +43,18 @@ final class WedgedMacApp: NSObject, NSApplicationDelegate, UNUserNotificationCen
     buildMenu()
     UNUserNotificationCenter.current().delegate = self
     #if WEDGED_SMOKE
+      if CommandLine.arguments.contains("--wedged-extension-smoke"), let browser = browsers.first {
+        Task { await MacSmoke.verifyFileExtensions(browser) }
+      }
+      if CommandLine.arguments.contains("--wedged-handoff-smoke"), browsers.first?.standalone == true {
+        Task {
+          try? await Task.sleep(for: .seconds(2))
+          if let file = NSApp.mainMenu?.item(withTitle: "File")?.submenu,
+             let index = file.items.firstIndex(where: { $0.title == "New Window" }) {
+            file.performActionForItem(at: index)
+          }
+        }
+      }
       let seed = CommandLine.arguments.contains("--wedged-persistence-seed")
       if seed || CommandLine.arguments.contains("--wedged-persistence-verify"),
         let browser = browsers.first
@@ -52,25 +71,32 @@ final class WedgedMacApp: NSObject, NSApplicationDelegate, UNUserNotificationCen
   ) async -> UNNotificationPresentationOptions { [.banner, .sound] }
 
   @discardableResult
-  func open(start: URL? = nil, profile: Profile = .primary, standalone: Bool = false) -> Browser {
-    // Standalone windows share website data but must never replace the browser's active tab.
-    let shared = browsers.first { !$0.standalone && $0.profile == profile }
-    let store =
-      standalone
-      ? BrowserStore(configuration: .init(dbPath: ":memory:"))
-      : shared?.store
-        ?? BrowserStore(configuration: .init(dbPath: profile.database?.path ?? ":memory:"))
-    let browser = Browser(store: store, start: start, profile: profile, standalone: standalone)
+  func open(start: URL? = nil, profile requested: Profile = .primary, standalone: Bool = false,
+            document: URL? = nil) -> Browser {
+    // The store and extension registry must agree on the profile. An empty
+    // workspace must never reconcile against the primary approval file.
+    let profile = standalone ? Profile.workspace(UUID()) : requested
+    let shared = browsers.first { $0.profile == profile }
+    let store = shared?.store ?? BrowserStore(configuration: .init(dbPath: profile.database?.path ?? ":memory:"))
+    let browser = Browser(store: store, start: start, profile: profile, standalone: standalone,
+                          document: document)
     browsers.append(browser)
     return browser
   }
   func application(_ application: NSApplication, open urls: [URL]) {
     if launched { urls.forEach(route) } else { pending.append(contentsOf: urls) }
   }
-  func openDocument(_ url: URL) {
-    let browser = open(profile: .ephemeral(UUID()))
-    browser.pendingDocument = url
-    browser.loadPendingDocument()
+  func openDocument(_ url: URL, privately: Bool = false) {
+    #if DIRECT_DIST
+      if !privately, Launcher.standaloneStart != nil { Launcher.openBrowser(url); return }
+    #endif
+    open(profile: privately ? .ephemeral(UUID()) : .primary, document: url)
+  }
+  func openBrowser(_ url: URL? = nil) {
+    #if DIRECT_DIST
+      if Launcher.standaloneStart != nil { Launcher.openBrowser(url); return }
+    #endif
+    open(start: url)
   }
   private func route(_ url: URL) {
     if url.isFileURL {
@@ -78,6 +104,11 @@ final class WedgedMacApp: NSObject, NSApplicationDelegate, UNUserNotificationCen
       return
     }
     #if DIRECT_DIST
+      if url.scheme == "wedged", url.host == "new-window", Launcher.standaloneStart == nil {
+        let input = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "url" }
+        openBrowser(URL.web(input?.value))
+        return
+      }
       if let start = Launcher.resolve(url) { open(start: start, standalone: true) }
     #endif
   }
@@ -190,13 +221,14 @@ final class WedgedMacApp: NSObject, NSApplicationDelegate, UNUserNotificationCen
     command(view, "Settings…", ",", #selector(options))
     NSApp.mainMenu = main
   }
-  @objc func newWindow() { open() }
+  @objc func newWindow() { openBrowser() }
   @objc func newPrivate() { open(profile: .ephemeral(UUID())) }
   @objc func chooseFile() {
+    let privately = active?.profile.isPrivate == true
     let panel = NSOpenPanel()
     panel.allowedContentTypes = [.html, .plainText, .pdf, .svg, .init("public.xhtml") ?? .xml]
     panel.begin { [weak self] result in
-      if result == .OK, let url = panel.url { self?.openDocument(url) }
+      if result == .OK, let url = panel.url { self?.openDocument(url, privately: privately) }
     }
   }
   @objc func newTab() { active?.handle(.newTab) }

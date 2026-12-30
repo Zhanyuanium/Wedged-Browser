@@ -30,7 +30,7 @@ extension BrowserController: PanelActions {
             if store.model?.activeTabId == nil {
                 try await store.send(
                     .openTab(
-                        url: workspace?.absoluteString ?? project?.entryURL ?? "about:blank",
+                        url: workspace?.absoluteString ?? "about:blank",
                         spaceId: store.model?.activeSpaceId,
                         parentTabId: nil, activate: true, pinned: false))
             }
@@ -57,7 +57,7 @@ extension BrowserController: PanelActions {
         let label = url?.isFileURL == true ? url?.lastPathComponent : url?.host
         chrome.text = editingAddress ? draft : (label ?? (isPrivate ? "Private" : ""))
         chrome.model = store.model
-        chrome.shrink = wide || editingAddress ? 0 : active?.follower.progress ?? 0
+        chrome.shrink = exposed || editingAddress ? 0 : active?.follower.progress ?? 0
         chrome.suggestions = editingAddress ? store.suggestions : []
     }
 
@@ -80,11 +80,9 @@ extension BrowserController: PanelActions {
             query(value)
         case .submit(let value):
             handle(.dismiss)
-            if !wide && drawer.open { togglePanel() }
+            if !docked && drawer.open { dismissChrome() }
             let address = value
-            if let project, let web = active?.web, address.hasPrefix("wedged-project://") {
-                project.load(address, in: web)
-            } else if let url = URL.address(address, search: store.searchTemplate) {
+            if let url = URL.address(address, search: store.searchTemplate) {
                 if url.isFileURL {
                     openDocument(url)
                 } else if allows(url) {
@@ -97,14 +95,13 @@ extension BrowserController: PanelActions {
             handle(.dismiss)
             if let id = choice.tabId {
                 activate(id)
-            } else if choice.kind == .localProject {
-                reopenProject(choice.urlOrAction)
             } else {
                 handle(.submit(choice.urlOrAction))
             }
         case .newTab:
             newTab()
         case .tabs: togglePanel()
+        case .closeList: dismissChrome()
         case .reload: active?.web.reload()
         case .restore:
             active?.follower = .init()
@@ -123,16 +120,14 @@ extension BrowserController: PanelActions {
         }
     }
 
-    // Project capabilities are only valid for this listener. Pass logical URLs to Rust.
     func storedAddress(_ url: URL) -> String? {
-        if let project { return project.logicalURL(url) }
         return allows(url) ? url.absoluteString : nil
     }
 
     func newTab(_ url: URL? = nil, parent: String? = nil) {
         let address = url.flatMap(storedAddress)
         if url != nil && address == nil { return }
-        if !wide && drawer.open { togglePanel() }
+        if !docked && drawer.open { dismissChrome() }
         Task {
             await send(
                 .openTab(

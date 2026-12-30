@@ -21,7 +21,6 @@ final class BrowserController: UIViewController {
     let pool: SurfacePool
     let chrome = PanelState()
     let bar = BarContainer()
-    let backgroundView = UIBackgroundExtensionView()
     let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
     let gradient = CAGradientLayer()
     private var previousWidthClass: Bool?
@@ -37,7 +36,6 @@ final class BrowserController: UIViewController {
     var grab: Grab?
     var source = PagingInput.touch
     var keyboardTop: CGFloat?
-    var project: LocalProject?
     var pickerPurpose = PickerPurpose.file
     var workspace: URL?
     var ready = false
@@ -52,7 +50,8 @@ final class BrowserController: UIViewController {
         return view.bounds.intersection(view.convert(window.safeAreaLayoutGuide.layoutFrame, from: window))
     }
     var active: Surface? { pool.current }
-    var exposed: Bool { wide ? sidebar : drawer.progress > 0 }
+    var docked: Bool { wide && sidebar }
+    var exposed: Bool { docked || drawer.progress > 0 }
     var busy: Bool { pool.tracking || spacePager?.flying == true || spacePager?.input != nil }
     var travel: CGFloat { chrome.layout.travel }
 
@@ -71,9 +70,7 @@ final class BrowserController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
-        backgroundView.automaticallyPlacesContentView = false
-        backgroundView.contentView = pool
-        view.addSubview(backgroundView)
+        view.addSubview(pool)
         blur.isUserInteractionEnabled = false
         gradient.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
         gradient.locations = [0, 0.45, 1]
@@ -88,7 +85,7 @@ final class BrowserController: UIViewController {
         banner.isHidden = true
         banner.addAction(
             UIAction { [weak self] _ in
-                if self?.workspace != nil { self?.exitWorkspace() } else { self?.pick(.folder) }
+                self?.exitWorkspace()
             }, for: .touchUpInside)
         view.addSubview(banner)
         installInput()
@@ -138,7 +135,6 @@ final class BrowserController: UIViewController {
     private func startProfile() async {
         guard !isBackground else { return }
         await send(.refresh)
-        project?.resume(in: self)
         if let incoming {
             self.incoming = nil
             route(incoming)
@@ -152,7 +148,6 @@ final class BrowserController: UIViewController {
             drawer = .init()
             bindSpaces()
         }
-        backgroundView.frame = view.bounds
         blur.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: safe.minY + 20)
         gradient.frame = blur.bounds
         bar.bounds = view.bounds
@@ -169,37 +164,42 @@ final class BrowserController: UIViewController {
         bar.isHidden = hidden
         blur.isHidden = hidden
         chrome.focused = editingAddress
-        chrome.wide = wide
         chrome.bounds = view.bounds
         chrome.safe = safe
-        chrome.open = wide ? (sidebar ? 1 : 0) : drawer.progress
+        chrome.sync(wide: wide, sidebar: sidebar, lift: drawer.progress)
+        if chrome.moving { wake() }
         chrome.keyboard = keyboardTop
         if let scene = view.window?.windowScene, let status = scene.statusBarManager?.statusBarFrame {
             chrome.status = view.convert(status, from: scene.effectiveGeometry.coordinateSpace)
         }
-        let left = wide && sidebar && !hidden ? chrome.layout.panel.maxX + 8 : safe.minX
-        let frame = CGRect(x: left, y: 0, width: max(1, safe.maxX - left), height: view.bounds.height)
+        let extend = chrome.layout.sideStrip != nil
+        let left = docked && !hidden ? safe.minX + min(chrome.width, safe.width - 70) + 16
+            : (extend ? view.bounds.minX : safe.minX)
+        let right = extend ? view.bounds.maxX : safe.maxX
+        let frame = CGRect(x: left, y: 0, width: max(1, right - left), height: view.bounds.height)
         if pool.frame != frame { pool.frame = frame }
         clearance()
     }
 
     func clearance() {
-        guard !drawer.tracking && !drawer.flying && !pool.tracking && !pool.keyboardAnimating else { return }
-        let covered = workspace == nil && !(wide && sidebar)
-        let mini = chrome.layout.minimized >= 0.5
-        let top: CGFloat = covered && chrome.top ? (mini ? 38 : 60) : 0
-        let hasBottom = !chrome.top || chrome.layout.sideStrip == nil
-        let bottom: CGFloat = covered && hasBottom ? (mini ? (chrome.top ? 0 : 38) : 60) : 0
+        guard !chrome.moving && !drawer.tracking && !drawer.flying && !pool.tracking && !pool.keyboardAnimating else { return }
+        let covered = workspace == nil && !docked
+        let layout = chrome.layout
+        let top: CGFloat = covered ? layout.webTop : 0
+        let bottom: CGFloat = covered ? layout.webBottom : 0
         let insets = UIEdgeInsets(
-            top: safe.minY + top, left: 0, bottom: view.bounds.maxY - safe.maxY + bottom, right: 0)
+            top: safe.minY + top, left: max(0, safe.minX - pool.frame.minX),
+            bottom: view.bounds.maxY - safe.maxY + bottom, right: max(0, pool.frame.maxX - safe.maxX))
         for surface in pool.live.values where surface.web.obscuredContentInsets != insets {
             // WebKit moves fixed/sticky content with obscuredContentInsets.
             // The scroll view uses .never, so also make both document edges
             // reachable without moving a reader who is already mid-page.
             let scroll = surface.web.scrollView
+            let atLeft = abs(scroll.contentOffset.x + scroll.adjustedContentInset.left) < 1
             let atTop = abs(scroll.contentOffset.y + scroll.adjustedContentInset.top) < 1
             surface.web.obscuredContentInsets = insets
             scroll.contentInset = insets
+            if atLeft { scroll.contentOffset.x = -insets.left }
             if atTop { scroll.contentOffset.y = -insets.top }
         }
     }
@@ -233,7 +233,6 @@ final class BrowserController: UIViewController {
         }
         isBackground = true
         link.isPaused = true
-        project?.suspend()
         pool.background(until: deadline)
     }
 
@@ -261,7 +260,6 @@ final class BrowserController: UIViewController {
     func close() {
         closeInspector()
         link.invalidate()
-        project?.suspend()
         pool.close()
     }
 }

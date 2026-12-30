@@ -29,7 +29,19 @@ import WedgedMotion
     public var safe = CGRect.zero
     public var width: CGFloat = 284
     public var wide = false
-    public var open: CGFloat = 0
+    public private(set) var dock = DockMotion()
+    public var open: CGFloat { dock.open }
+    public var lifted: Bool { !dock.docked && open > 0 && dock.pose < 1 }
+    public func sync(wide: Bool, sidebar: Bool, lift: CGFloat) {
+        let resized = wide != self.wide
+        self.wide = wide
+        dock.update(docked: wide && sidebar, lifted: lift, snap: resized, at: CACurrentMediaTime())
+    }
+    public func frame(at time: TimeInterval) {
+        if toolbar.flying { toolbar.frame(at: time) }
+        if dock.flying { dock.frame(at: time) }
+    }
+    public var moving: Bool { toolbar.flying || dock.flying }
     public var shrink: CGFloat = 0
     public var status = CGRect.zero
     public var keyboard: CGFloat?
@@ -48,18 +60,26 @@ import WedgedMotion
             width: width, open: open, morph: toolbar.progress, top: top, integrated: integrated,
             activeRow: activeRow, focus: focused, keyboard: keyboard, shrink: shrink,
             canForward: model?.selected?.canGoForward == true, island: island, suggestionCount: suggestions.count,
-            status: status)
+            status: status, pose: dock.pose, pins: model?.selectedSpace?.pinnedTabs.count ?? 0,
+            activePin: model?.selected?.isPinned == true)
     }
     #if os(macOS)
         static let desktop = true
     #else
         static let desktop = false
     #endif
-    public var showStrip: Bool { layout.sideStrip != nil || open > 0 || (top && !wide) }
+    public var canResize: Bool { wide && actions?.store.sidebarCollapsible == true }
+    // On iOS the collapsed grip is only a hint. Its pan lives on the common
+    // ancestor of the web view and chrome, so hit testing can stay with WebKit.
+    private var dividerInteractive: Bool { canResize && (Self.desktop || dock.docked) }
+    public var showStrip: Bool {
+        let g = layout
+        return g.sideStrip != nil || (g.minimized < 0.5 && (open > 0 || top))
+    }
     public func hits(_ p: CGPoint) -> Bool {
         let g = layout
-        return focused || g.hit.contains(p) || (open > 0 && (!wide || g.panel.contains(p)))
-            || (wide && g.divider.contains(p)) || g.sideStrip?.contains(p) == true
+        return focused || g.hit.contains(p) || (open > 0 && (lifted || g.panel.contains(p)))
+            || (dividerInteractive && g.divider.contains(p)) || g.sideStrip?.contains(p) == true
             || (g.minimized < 0.5
                 && (g.back.contains(p) || g.more.contains(p) || (showStrip && g.strip.contains(p))))
     }
@@ -121,9 +141,10 @@ private struct TabList: View {
         TabMenu(tab, store: actions?.store, perform: { actions?.perform($0) }, report: { actions?.report($0) })
     }
 
-    @ViewBuilder var pins: some View {
-        if !space.pinnedTabs.isEmpty {
-            if !state.top, state.integrated, let pin = space.pinnedTabs.first(where: \.isActive) { row(pin) }
+    private var activePin: Bool { state.integrated && space.pinnedTabs.contains(where: \.isActive) }
+
+    private var pins: some View {
+        ScrollView {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 6) {
                 ForEach(space.pinnedTabs) { tab in
                     Button {
@@ -134,21 +155,16 @@ private struct TabList: View {
                             .background(
                                 tab.isActive ? Color.accentColor.opacity(0.24) : .primary.opacity(0.07),
                                 in: .capsule)
-                    }.help(tab.title).accessibilityLabel(tab.title).modifier(tabMenu(tab))
+                    }.help(tab.displayTitle).accessibilityLabel(tab.displayTitle).modifier(tabMenu(tab))
                 }
-            }.modifier(Region(state: state, key: "pins" + space.id))
-            if state.top, state.integrated, let pin = space.pinnedTabs.first(where: \.isActive) { row(pin) }
-        }
+            }
+        }.scrollBounceBehavior(.basedOnSize).scrollIndicators(.hidden).scrollEdges()
+            .modifier(Region(state: state, key: "pins" + space.id))
     }
 
     @ViewBuilder func row(_ tab: TabNodeSnapshot) -> some View {
         if state.integrated && tab.id == state.model?.activeTabId {
             Color.clear.frame(height: 52)
-                .onGeometryChange(for: CGRect.self) {
-                    $0.frame(in: .named(space.id))
-                } action: { frame in
-                    if state.model?.activeTabId == tab.id { state.activeRow = frame }
-                }
         } else {
             HStack(spacing: 4) {
                 Button {
@@ -156,7 +172,7 @@ private struct TabList: View {
                 } label: {
                     HStack(spacing: 10) {
                         SiteIcon(tab: tab)
-                        Text(tab.title.isEmpty || tab.url == "about:blank" ? "New Tab" : tab.title)
+                        Text(tab.displayTitle)
                             .font(.system(size: 14, weight: tab.isActive ? .medium : .regular)).lineLimit(1)
                         Spacer(minLength: 0)
                     }.padding(.leading, 12 + CGFloat(min(6, tab.depth)) * 12)
@@ -177,11 +193,36 @@ private struct TabList: View {
         }
     }
 
+    @State private var edges = CGPoint.zero
+
     var body: some View {
+        GeometryReader { proxy in
+            let height = proxy.size.height
+            let fixed = PanelLayout.pinHeight(count: space.pinnedTabs.count, height: height, active: activePin)
+            let reserved = fixed + (activePin ? 56 : 0)
+            let viewport = max(1, height - reserved)
+            let origin = state.top ? reserved : 0
+            let row = state.integrated && space.id == state.model?.activeSpaceId && !activePin
+                ? state.activeRow : nil
+            let cut = RowOcclusion(row: row, origin: origin, height: viewport, overflow: edges)
+            ZStack(alignment: .topLeading) {
+                if fixed > 0 {
+                    pins.frame(height: fixed).offset(y: state.top ? 0 : height - fixed)
+                }
+                tabs(origin: origin, height: viewport)
+                    .frame(height: viewport)
+                    .frame(height: max(0, viewport - cut.head - cut.tail),
+                           alignment: cut.head > 0 ? .bottom : .top)
+                    .clipped().fadeEdges(cut.start, cut.end, vertical: true)
+                    .offset(y: origin + cut.head)
+            }.frame(width: proxy.size.width, height: height, alignment: .topLeading)
+        }.buttonStyle(.plain)
+    }
+
+    private func tabs(origin: CGFloat, height: CGFloat) -> some View {
         ScrollViewReader { reader in
             ScrollView {
                 VStack(spacing: 4) {
-                    if state.top { pins }
                     ForEach(space.treeTabs) { tab in row(tab).id(tab.id) }
                     Button {
                         actions?.handle(.newTab)
@@ -191,14 +232,37 @@ private struct TabList: View {
                             .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
                             .padding(.leading, 12).contentShape(Rectangle())
                     }.foregroundStyle(.secondary).modifier(Region(state: state, key: "new" + space.id))
-                    if !state.top { pins }
                 }
             }.defaultScrollAnchor(state.top ? .top : .bottom)
-                .scrollIndicators(.hidden).scrollEdges().coordinateSpace(name: space.id)
+                .scrollIndicators(.hidden)
+                .onScrollGeometryChange(for: CGRect.self) { geometry in
+                    let visible = geometry.visibleRect
+                    return CGRect(x: 0, y: visible.minY, width: geometry.contentSize.height, height: visible.height)
+                } action: { _, metrics in
+                    edges = CGPoint(x: metrics.minY, y: metrics.width - metrics.maxY)
+                    if space.id == state.model?.activeSpaceId {
+                        state.activeRow = rowPosition(origin: origin, height: height)
+                    }
+                }
+                .onChange(of: rowPosition(origin: origin, height: height), initial: true) { _, frame in
+                    if space.id == state.model?.activeSpaceId { state.activeRow = frame }
+                }
                 .onChange(of: state.model?.activeTabId, initial: true) { _, id in
                     if let id, space.treeTabs.contains(where: { $0.id == id }) { reader.scrollTo(id) }
                 }
-        }.buttonStyle(.plain)
+        }
+    }
+
+    // All rows have fixed metrics. Use the very same scroll sample to clip
+    // the occluded region and position the live address field.
+    private func rowPosition(origin: CGFloat, height: CGFloat) -> CGRect? {
+        guard state.integrated, space.id == state.model?.activeSpaceId else { return nil }
+        if activePin { return CGRect(x: 0, y: state.top ? origin - 56 : height + 4, width: 1, height: 52) }
+        guard let index = space.treeTabs.firstIndex(where: { $0.id == state.model?.activeTabId }) else { return nil }
+        let step: CGFloat = PanelState.desktop ? 40 : 48
+        let content = CGFloat(space.treeTabs.count - 1) * step + 56 + 40
+        let gravity = state.top ? 0 : max(0, height - content)
+        return CGRect(x: 0, y: origin + gravity + CGFloat(index) * step - max(0, edges.x), width: 1, height: 52)
     }
 }
 
@@ -218,13 +282,14 @@ private struct SpaceStrip: View {
             #else
                 let font = UIFont.systemFont(ofSize: 13, weight: .medium)
             #endif
-            return (space.name as NSString).size(withAttributes: [.font: font]).width <= (vertical ? 36 : step - 8)
+            return (space.name as NSString).size(withAttributes: [.font: font]).width <= (vertical ? g.strip.width - 8 : step - 8)
         }
         ZStack {
             Capsule().fill(Color.accentColor.opacity(0.19))
-                .frame(width: vertical ? 38 : min(g.strip.width - 6, step), height: 38)
+                .frame(width: vertical ? g.strip.width : min(g.strip.width - 6, step), height: 38)
+                .offset(y: g.stripOffset)
             ForEach(0...model.spaces.count, id: \.self) { index in
-                let d = (CGFloat(index) - position) * step
+                let d = (CGFloat(index) - position) * step + g.stripOffset
                 if abs(d) < (length + step) / 2 {
                     Group {
                         if index == model.spaces.count {
@@ -240,7 +305,7 @@ private struct SpaceStrip: View {
                                 }
                             } label: {
                                 Text(full ? space.name : String(space.name.prefix(1))).lineLimit(1)
-                                    .frame(width: vertical ? 42 : step, height: 42).contentShape(Rectangle())
+                                    .frame(width: vertical ? g.strip.width : step, height: 42).contentShape(Rectangle())
                             }.accessibilityLabel(space.name).help(space.name)
                         }
                     }.offset(x: vertical ? 0 : d, y: vertical ? d : 0)
@@ -249,12 +314,12 @@ private struct SpaceStrip: View {
         }.buttonStyle(.plain).font(.system(size: 13, weight: .medium))
             .frame(width: g.strip.width, height: g.strip.height)
             .fadeEdges(
-                position * step + (step - length) / 2,
-                (CGFloat(model.spaces.count) - position) * step + (step - length) / 2, vertical: vertical
+                position * step + (step - length) / 2 - g.stripOffset,
+                (CGFloat(model.spaces.count) - position) * step + (step - length) / 2 + g.stripOffset, vertical: vertical
             )
-            .clipShape(.capsule).contentShape(.capsule)
-            .glassEffect(.regular, in: .capsule)
-            .scaleEffect(g.sideStrip != nil || g.top && !g.wide ? 1 : max(0.001, g.openness))
+            .clipped().contentShape(Rectangle())
+            .background { Capsule().fill(.clear).glassEffect().opacity(1 - min(1, g.turn * 2)) }
+            .scaleEffect(g.sideStrip != nil || g.top ? 1 : max(0.001, g.openness * 2 - 1))
             .position(x: g.strip.midX, y: g.strip.midY)
     }
 }
@@ -277,18 +342,37 @@ public struct OnePanel<Page: View, Browser: View>: View {
         let g = state.layout
         ZStack(alignment: .topLeading) {
             if let model = state.model, state.bounds.width > 80 {
-                RoundedRectangle(cornerRadius: 26).fill(.clear)
-                    .glassEffect(.regular, in: .rect(cornerRadius: 26)).at(g.panel)
+                if state.lifted {
+                    Color.black.opacity(0.15 * g.openness).contentShape(Rectangle())
+                        .onTapGesture { actions?.handle(.closeList) }
+                }
+                let shape = RoundedRectangle(cornerRadius: PanelLayout.radius)
+                shape.fill(.clear).glassEffect(.regular, in: shape)
+                    .overlay(alignment: .leading) {
+                        if g.sideStrip == nil {
+                            Rectangle().fill(.primary.opacity(0.055)).frame(width: g.rail.width)
+                                .overlay(alignment: .trailing) { Divider() }.clipped()
+                        }
+                    }.clipShape(shape).at(g.panel).allowsHitTesting(false)
+                if let side = g.sideStrip {
+                    let leading = side.midX < state.bounds.midX
+                    Rectangle().fill(.ultraThinMaterial)
+                        .mask(LinearGradient(colors: [.black, .black, .clear],
+                                             startPoint: leading ? .leading : .trailing,
+                                             endPoint: leading ? .trailing : .leading))
+                        .at(g.rail).allowsHitTesting(false)
+                }
                 pages(model, g).accessibilityHidden(g.openness == 0)
-                if !g.wide {
+                if g.dock < 1 {
                     Button {
-                        actions?.handle(.tabs)
+                        actions?.handle(.closeList)
                     } label: {
                         Capsule().fill(.secondary.opacity(0.55)).frame(width: 40, height: 5)
-                            .frame(width: 100, height: 28).contentShape(Rectangle())
+                            .frame(width: g.handle.width, height: g.handle.height).contentShape(Rectangle())
                     }.buttonStyle(.plain).accessibilityLabel("Close Tab List").at(g.handle).accessibilityHidden(
                         g.openness == 0)
-                } else {
+                }
+                if state.canResize {
                     Capsule().fill(.secondary.opacity(0.45)).frame(width: 4, height: 42)
                         .at(g.divider).accessibilityLabel("Resize Tab List")
                 }
@@ -301,7 +385,6 @@ public struct OnePanel<Page: View, Browser: View>: View {
                 AddressBar(state: state, g: g, page: page)
             }
         }.frame(width: state.bounds.width, height: state.bounds.height)
-            .animation(.interactiveSpring(), value: state.wide && state.open > 0)
             .coordinateSpace(name: "stage")
     }
 
@@ -325,20 +408,27 @@ public struct OnePanel<Page: View, Browser: View>: View {
     @ViewBuilder private func toolbar(_ model: BrowserViewModel, _ g: PanelLayout) -> some View {
         let titles = actions?.history ?? []
         let forward = model.selected?.canGoForward == true
-        Button {
-            actions?.go(-1)
-        } label: {
-            Image(systemName: "chevron.backward").frame(width: 44, height: 44).contentShape(Circle())
-        }.buttonStyle(.plain).glassEffect().accessibilityLabel("Back")
-            .disabled(titles.isEmpty && !forward)
+        let back = Image(systemName: "chevron.backward")
+            .frame(width: g.back.width, height: 44).contentShape(Capsule())
+        Group {
+            if titles.isEmpty && forward && !g.vertical {
+                Menu {
+                    Button("Forward", systemImage: "chevron.forward") { actions?.go(1) }
+                } label: { back }.menuStyle(.button).menuIndicator(.hidden)
+            } else {
+                Button { actions?.go(-1) } label: { back }
+            }
+        }.buttonStyle(.plain).toolSurface(g.turn).accessibilityLabel("Back")
+            .disabled(titles.isEmpty && (!forward || g.vertical))
             .contextMenu {
                 if forward && !g.vertical { Button("Forward", systemImage: "chevron.forward") { actions?.go(1) } }
                 ForEach(titles.indices, id: \.self) { i in Button(titles[i]) { actions?.go(-1 - i) } }
-            }.opacity(titles.isEmpty ? 0.5 : 1).at(g.back)
-        if forward && g.vertical && state.showStrip {
-            Button("Forward", systemImage: "chevron.forward") { actions?.go(1) }
-                .buttonStyle(.plain).labelStyle(.iconOnly).frame(width: 44, height: 44)
-                .glassEffect().at(g.forward)
+            }.opacity(titles.isEmpty && (!forward || g.vertical) ? 0.5 : 1).at(g.back)
+        if forward && g.turn > 0.85 && state.showStrip {
+            Button { actions?.go(1) } label: {
+                Image(systemName: "chevron.forward").frame(width: g.forward.width, height: 44)
+                    .contentShape(Capsule())
+            }.buttonStyle(.plain).accessibilityLabel("Forward").toolSurface(1).at(g.forward)
         }
         if state.showStrip {
             SpaceStrip(state: state, model: model, g: g)
@@ -348,8 +438,17 @@ public struct OnePanel<Page: View, Browser: View>: View {
             Divider()
             browser()
         } label: {
-            Image(systemName: "ellipsis").frame(width: 44, height: 44).contentShape(Circle())
+            Image(systemName: "ellipsis").frame(width: g.more.width, height: 44).contentShape(Capsule())
         }.menuOrder(.fixed).menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
-            .glassEffect().accessibilityLabel("More").at(g.more)
+            .toolSurface(g.turn).accessibilityLabel("More").at(g.more)
+    }
+}
+
+private extension View {
+    func toolSurface(_ turn: CGFloat) -> some View {
+        background {
+            Capsule().fill(.primary.opacity(0.09 * turn))
+                .background { Capsule().fill(.clear).glassEffect().opacity(1 - turn) }
+        }
     }
 }

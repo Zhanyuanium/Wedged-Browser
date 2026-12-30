@@ -1,3 +1,4 @@
+import Foundation
 // Wire records from wedged-core/schema.rs and wedged-adblock.
 // Serde emits a key with JSON null for every absent Option<String>.
 extension KeyedEncodingContainer {
@@ -419,5 +420,21 @@ public struct CosmeticFilterResult: Codable, Sendable, Equatable {
     ) {
         self.hideSelectors = hideSelectors
         self.injectedScript = injectedScript
+    }
+}
+
+extension TabNodeSnapshot {
+    public var shortAddress: String? {
+        guard let address = URL(string: url) else { return nil }
+        if address.isFileURL { return address.lastPathComponent }
+        return address.host
+    }
+
+    public var displayTitle: String {
+        if url == "about:blank" { return "New Tab" }
+        if title.isEmpty || title == url || URL.web(title) != nil {
+            return URL.web(title)?.host ?? shortAddress ?? "New Tab"
+        }
+        return title
     }
 }

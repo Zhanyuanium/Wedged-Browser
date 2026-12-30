@@ -15,6 +15,7 @@ final class Chrome {
     }
   }
   var settingsVisible = false
+  var downloadsVisible = false
   var suggestions: [OmniBarSuggestion] {
     get { ui.suggestions }
     set { ui.suggestions = newValue }
@@ -32,7 +33,6 @@ final class Chrome {
     set {
       ui.bounds = newValue
       ui.safe = newValue
-      ui.wide = wide
       syncPanel()
     }
   }
@@ -58,8 +58,11 @@ final class Chrome {
       ui.spaces = pager?.scope == .spaces ? pager : nil
     }
   }
-  func syncPanel() { ui.open = wide ? (sidebar ? 1 : 0) : drawer.progress }
-  var scroll = ScrollFollower() { didSet { ui.shrink = wide ? 0 : scroll.progress } }
+  func syncPanel() {
+    ui.sync(wide: wide, sidebar: sidebar, lift: drawer.progress)
+    if ui.moving { owner?.input.wake() }
+  }
+  var scroll = ScrollFollower() { didSet { ui.shrink = sidebar ? 0 : scroll.progress } }
   var pane: InspectorSession?
   var paneHeight = 0.5
   var banner: String?
@@ -86,7 +89,7 @@ final class Chrome {
   var travel: Double { ui.layout.travel }
   var tabGeometry: PageGeometry { .init(viewportWidth: max(1, bar.width), gap: 8) }
   var spaceGeometry: PageGeometry { .init(viewportWidth: max(1, ui.layout.list.width), gap: 12) }
-  var buttonRect: CGRect { CGRect(x: 10, y: 18, width: 80, height: 44) }
+  var buttonRect: CGRect { ui.layout.lights }
   var bannerRect: CGRect {
     CGRect(
       x: max(96, inset + 12), y: 12, width: max(1, bounds.width - max(96, inset + 12) - 12),
@@ -145,6 +148,11 @@ struct ChromeOverlay: View {
           .transition(.move(edge: .top))
       }
     }.frame(width: c.bounds.width, height: c.bounds.height).coordinateSpace(name: "stage")
+      .sheet(isPresented: Bindable(c).downloadsVisible) {
+        if let browser = c.owner {
+          DownloadsView(browser.store.downloads).frame(width: 480, height: 420)
+        }
+      }
       .sheet(isPresented: Bindable(c).settingsVisible) {
         if let browser = c.owner {
           BrowserSettings(store: browser.store) { browser.send($0) }.frame(width: 480, height: 560)
@@ -192,7 +200,7 @@ struct ChromeOverlay: View {
           Button(ext.name) { b.pool.extensions.perform(ext.extensionId) }
         }
       }
-      if !b.profile.isPrivate && b.project == nil && url != nil {
+      if !b.profile.isPrivate && url != nil {
         Button("Open as Web App") { b.webApp() }
         #if DIRECT_DIST
           Button("Install as Web App…", systemImage: "plus.app") { b.install() }
@@ -216,7 +224,7 @@ struct ChromeOverlay: View {
         ForEach(history.indices, id: \.self) { i in Button(history[i]) { b.go(-i - 1) } }
       }.disabled(history.isEmpty)
       Button("Downloads", systemImage: "arrow.down.circle") {
-        NSWorkspace.shared.open(URL.downloadsDirectory)
+        c.downloadsVisible = true
       }
       Divider()
       Button(c.ui.open > 0.5 ? "Close Tab List" : "Open Tab List", systemImage: "sidebar.left") {
@@ -226,10 +234,6 @@ struct ChromeOverlay: View {
       Button("Settings…", systemImage: "gearshape") { b.showSettings() }
       Divider()
       Button("Open File…") { (NSApp.delegate as? WedgedMacApp)?.chooseFile() }
-      Button("Authorize Local Project Folder…") { b.openProject() }
-      if !b.profile.isPrivate && UserDefaults.standard.string(forKey: "lastProject") != nil {
-        Button("Reopen Last Project") { b.reopenProject() }
-      }
       Button("New Window", systemImage: "macwindow.badge.plus") {
         (NSApp.delegate as? WedgedMacApp)?.newWindow()
       }
@@ -239,6 +243,6 @@ struct ChromeOverlay: View {
 
 final class ChromeHost: NSHostingView<ChromeOverlay> {
   override func hitTest(_ point: NSPoint) -> NSView? {
-    rootView.c.hits(point) ? super.hitTest(point) : nil
+    rootView.c.hits(convert(point, from: superview)) ? super.hitTest(point) : nil
   }
 }

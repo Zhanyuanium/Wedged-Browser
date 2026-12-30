@@ -115,7 +115,7 @@
       }
       let recording = WindowRecording()
       await recording.start(window: window)
-      check(window.isVisible && window.styleMask.contains(.titled) == false, "frameless launch")
+      check(window.isVisible && window.styleMask.contains([.titled, .fullSizeContentView]), "native full-size window")
       check(
         c.draggable(.init(x: 22, y: 280)) && !c.draggable(.init(x:c.bar.midX, y:c.bar.midY)),
         "blank drag and address exclusion")
@@ -156,20 +156,54 @@
       await wait { c.model?.selected?.isPinned == false }
       browser.toggleSidebar()
       check(buttons.isHidden, "hidden island")
+      await wait { !c.ui.moving }
+      let wideRest = c.ui.layout
+      check(wideRest.more.maxX - wideRest.back.minX <= 420, "bounded closed group")
+      browser.input.setDrawer(true)
+      await wait { !c.drawer.flying && c.drawer.open }
+      check(c.ui.lifted && c.ui.layout.list.width <= 420 && c.ui.layout.back == wideRest.back,
+            "lift while wide without moving Back")
       c.controls = true
       check(!buttons.isHidden && buttons.frame == lights, "revealed island")
       browser.toggleSidebar()
+      await wait { !c.ui.moving }
+      func lightPixels() -> [NSRect] {
+        buttons.arrangedSubviews.map { window.convertToBacking($0.convert($0.bounds, to: nil)) }
+      }
+      buttons.layoutSubtreeIfNeeded()
+      let baseline = lightPixels()
       for width in [368.0, 318, 362, 284] {
         c.sidebarWidth = width
         browser.layout()
-        try? await Task.sleep(for: .milliseconds(width == 318 ? 75 : 650))
-        check(buttons.frame == lights && c.panel.minX == 8, "stable sidebar and lights")
+        var stable = true
+        var intermediate = false
+        for _ in 0..<200 where c.ui.toolbar.flying {
+          try? await Task.sleep(for: .milliseconds(8))
+          stable = stable && lightPixels() == baseline && !buttons.isHidden
+          intermediate = intermediate || (0 < c.ui.layout.turn && c.ui.layout.turn < 1)
+        }
+        check(intermediate && stable && buttons.frame == lights && !c.ui.moving && c.panel.minX == 8,
+              "traffic light pixels throughout morph to \(width)")
+        let rail = c.ui.layout.rail
+        check(width >= 350 ? rail.width == 80 && rail.midX == buttons.frame.midX : rail.width == 0,
+              "rail geometry at \(width)")
       }
       let web = original.web
       web.loadHTMLString(
         "<title>Probe</title><body style='height:9000px;background:#daefea'><p style='margin-top:3500px'>Deep viewport</p></body>",
         baseURL: nil)
       await wait { web.title == "Probe" && !web.isLoading }
+      browser.toggleSidebar()
+      await wait { !c.ui.moving }
+      check(c.wide && !c.sidebar && c.bar.height == 44, "wide collapsed address")
+      _ = try? await web.evaluateJavaScript("scrollTo(0,3400)")
+      await wait { c.ui.layout.minimized > 0.99 }
+      check(c.bar.height <= 25 && c.ui.layout.minimized > 0.99, "wide collapsed scroll shrink")
+      _ = try? await web.evaluateJavaScript("scrollTo(0,0)")
+      await wait { c.ui.layout.minimized == 0 }
+      check(c.bar.height == 44, "wide collapsed scroll restoration")
+      browser.toggleSidebar()
+      await wait { !c.ui.moving }
       _ = try? await web.evaluateJavaScript("scrollTo(0,3400)")
       browser.handle(.focus)
       for width in [460, 860, 500, 940, 480] {
@@ -240,7 +274,8 @@
         }
         mouse(.leftMouseUp, at: point)
       }
-      let middle = CGPoint(x: c.bar.midX, y: c.bar.midY)
+      // A scrolled page has a different capsule center than a fresh tab.
+      var middle: CGPoint { CGPoint(x: c.bar.midX, y: c.bar.midY) }
       await flick(middle, distance: -160)
       check(c.pager?.flightTarget == 1, "AppKit tab flight")
       await wait { c.pager == nil && c.model?.activeTabId == second }
@@ -260,13 +295,13 @@
       let fourth = c.model?.activeTabId
       browser.send(.activateTab(first))
       await wait { c.model?.activeTabId == first }
-      func repeatFlicks(_ point: CGPoint) async {
+      func repeatFlicks(_ point: @autoclosure () -> CGPoint) async {
         let began = ContinuousClock.now
         for step in 0...2 {
           try? await Task.sleep(
             until: began.advanced(by: .milliseconds(step * 125)), clock: .continuous)
           print("REGRAB", step, began.duration(to: .now))
-          await flick(point, distance: -180)
+          await flick(point(), distance: -180)
         }
       }
       await repeatFlicks(middle)
@@ -317,6 +352,32 @@
         let root = FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: root) }
+        let local = root.appending(component: "title.html")
+        try "<title>QA TITLE 321</title><p>Document</p>".write(to: local, atomically: true, encoding: .utf8)
+        (NSApp.delegate as? WedgedMacApp)?.application(NSApp, open: [local])
+        func documentWindow() -> Browser? {
+          NSApp.windows.compactMap { ($0 as? BrowserWindow)?.browser }.first { $0 !== browser }
+        }
+        await wait { documentWindow() != nil }
+        guard let opened = documentWindow() else { throw CocoaError(.fileReadUnknown) }
+        check(opened.profile == .primary && opened.store === browser.store && !opened.standalone,
+              "external file uses the ordinary browser profile")
+        await wait { opened.pool.current?.web.title == "QA TITLE 321" && opened.pool.current?.web.isLoading == false }
+        guard let document = opened.pool.current?.web,
+              let title = try await document.evaluateJavaScript("document.title") as? String
+        else { throw CocoaError(.fileReadUnknown) }
+        await wait { opened.c.model?.selected?.displayTitle == title }
+        check(title == "QA TITLE 321" && opened.c.model?.selected?.displayTitle == title &&
+              opened.c.model?.selected?.shortAddress == local.lastPathComponent, "external HTML tab title")
+        _ = try await document.evaluateJavaScript("document.title = 'New document title'")
+        await wait { opened.c.model?.selected?.displayTitle == "New document title" }
+        try await opened.store.send(.refresh)
+        check(opened.store.model?.selected?.title == "New document title" &&
+              opened.c.model?.selected?.displayTitle == "New document title", "file title KVO and Rust readback")
+        opened.window?.close()
+        window.makeKeyAndOrderFront(nil)
+        try await browser.store.send(.activateTab(first))
+        browser.refresh()
         try "<title>Local</title><script type=module src='probe.mjs'></script>".write(
           to: root.appending(path: "index.html"), atomically: true, encoding: .utf8)
         try "if(isSecureContext)document.title='Secure Module'".write(
@@ -327,6 +388,22 @@
         await wait { web.title == "Secure Module" }
         check(web.title == "Secure Module", "loopback secure context + ES module")
         check(web.interactionState is Data, "WebKit interaction state representation")
+        let file = "Wedged-\(UUID()).bin"
+        _ = try await web.evaluateJavaScript("""
+          (() => {
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(new Blob([new Uint8Array([0,1,254,255])]));
+            link.download = '\(file)';
+            link.click();
+          })()
+          """)
+        let saved = Downloads.directory.appending(component: file)
+        defer { try? FileManager.default.removeItem(at: saved) }
+        await wait {
+          if case .saved(let url) = browser.store.downloads.entries.first?.status { return url == saved }
+          return false
+        }
+        check((try? Data(contentsOf: saved)) == Data([0, 1, 254, 255]) && c.banner == nil, "binary download")
         let content = web.configuration.userContentController
         let ordinary = content.userScripts.map(\.source)
         check(!ordinary.contains { $0.contains("Runtime.enable") }, "no browsing instrumentation")

@@ -7,7 +7,7 @@ public enum AddressIntent: Sendable {
     case edit(String)
     case submit(String)
     case choose(OmniBarSuggestion)
-    case tabs, newTab, reload, restore
+    case tabs, closeList, newTab, reload, restore
 }
 
 @MainActor
@@ -157,7 +157,6 @@ struct AddressBar<Page: View>: View {
         .frame(width: state.bounds.width, height: state.bounds.height)
         .animation(.interactiveSpring(), value: state.focused)
         .animation(.interactiveSpring(), value: state.keyboard)
-        .animation(.interactiveSpring(), value: state.wide)
         .animation(.interactiveSpring(), value: state.model?.activeTabId)
         .onChange(of: state.focused, initial: true) { _, value in
             if value { draft = state.text }
@@ -167,7 +166,7 @@ struct AddressBar<Page: View>: View {
 
     @ViewBuilder private func content(tab: TabNodeSnapshot?, slot: Int, new: Bool) -> some View {
         let bad = URL.web(tab?.url)?.scheme == "http" && tab?.isLocalProject != true
-        let host = URL.web(tab?.url)?.host
+        let host = tab?.shortAddress
         let address = new ? "New Tab" : (host ?? (slot == 0 ? state.text : tab?.title) ?? "")
         let label = address.isEmpty || address == "about:blank" ? "Search or enter address" : address
         let t = g.minimized
@@ -203,14 +202,15 @@ struct AddressBar<Page: View>: View {
                 Button {
                     actions?.handle(t > 0.5 ? .restore : .focus)
                 } label: {
-                    VStack(spacing: 1) {
+                    VStack(alignment: g.merged ? .leading : .center, spacing: 1) {
                         if g.merged {
-                            Text(tab?.url == "about:blank" ? "New Tab" : tab?.title ?? "New Tab").font(
+                            Text(tab?.displayTitle ?? "New Tab").font(
                                 .system(size: 14, weight: .medium)
                             ).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        Text(label).lineLimit(1).minimumScaleFactor(0.25)
-                            .font(.system(size: g.merged ? 11 : 15 - 4 * t))
+                        Text(label).lineLimit(1).truncationMode(.tail)
+                            .font(.system(size: g.merged ? 12 : 15 - 4 * t))
+                            .frame(maxWidth: .infinity, alignment: g.merged ? .leading : .center)
                             .foregroundStyle(bad ? Color.red : g.merged ? .secondary : .primary)
                     }.frame(maxWidth: .infinity, maxHeight: .infinity)
                         .contentShape(Rectangle())

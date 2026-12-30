@@ -23,10 +23,26 @@ final class Preview: NSView {
   }
 }
 
+// An attached inspector is a sibling of the page. Move their common parent
+// without interfering with WebKit's resizing of the split or detached window.
+private final class WebViewport: NSView {
+  override func didAddSubview(_ subview: NSView) {
+    super.didAddSubview(subview)
+    superview?.needsLayout = true
+  }
+  override func willRemoveSubview(_ subview: NSView) {
+    super.willRemoveSubview(subview)
+    superview?.needsLayout = true
+  }
+}
+
 @MainActor
 final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
   let key: SurfaceKey
   let web: WKWebView
+  private let viewport = WebViewport()
+  private var clearance = NSEdgeInsetsZero
+  private var dividerEnd: CGFloat = 0
   var document: LocalDocument?
   let store: BrowserStore
   let blocker: ContentBlocker
@@ -52,16 +68,10 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
   private var restoreURL: URL?
   let history = PageHistory()
   let signals = PageSignals()
-  var projectOrigin: ProjectOrigin?
   private var fallbackOffset = CGPoint.zero
   private(set) var dirty = false
   private var revision = 0
   private var tracking: Bool { (superview as? SurfacePool)?.tracking == true }
-  private func logicalURL(_ url: URL) -> URL? {
-    guard let projectOrigin else { return url }
-    return projectOrigin.logicalURL(url)
-  }
-
   init(
     key: SurfaceKey, store: BrowserStore, blocker: ContentBlocker,
     dataStore: WKWebsiteDataStore, extensions: WebExtensions
@@ -93,7 +103,10 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
     web.navigationDelegate = self
     web.uiDelegate = self
     web.allowsBackForwardNavigationGestures = true
-    addSubview(web)
+    web.autoresizingMask = [.width, .height]
+    viewport.clipsToBounds = true
+    addSubview(viewport)
+    viewport.addSubview(web)
     welcome.alignment = .center
     welcome.textColor = .secondaryLabelColor
     welcome.isHidden = true
@@ -106,10 +119,29 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
   }
   required init?(coder: NSCoder) { fatalError() }
 
+  func setClearance(_ insets: NSEdgeInsets, dividerEnd: CGFloat) {
+    guard !NSEdgeInsetsEqual(clearance, insets) || self.dividerEnd != dividerEnd else { return }
+    clearance = insets
+    self.dividerEnd = dividerEnd
+    fitViewport()
+  }
+
+  private func fitViewport() {
+    let attached = viewport.subviews.contains { $0 is WKWebView && $0 !== web }
+    let insets = attached ? NSEdgeInsetsZero : clearance
+    let left = max(clearance.left, dividerEnd)
+    let frame = attached
+      ? CGRect(x: left, y: clearance.bottom, width: max(1, bounds.width - left),
+               height: max(1, bounds.height - clearance.top - clearance.bottom))
+      : bounds
+    if viewport.frame != frame { viewport.frame = frame }
+    if !NSEdgeInsetsEqual(web.obscuredContentInsets, insets) { web.obscuredContentInsets = insets }
+  }
+
   override func layout() {
     super.layout()
-    if web.frame != bounds {
-      web.frame = bounds
+    fitViewport()
+    if cover.frame != bounds {
       cover.frame = bounds
       welcome.frame = CGRect(x: 0, y: bounds.midY - 22, width: bounds.width, height: 44)
       refreshImage()
@@ -176,16 +208,17 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
     if url.isFileURL {
       return action.targetFrame?.isMainFrame == true && document?.allows(url) == true ? .allow : .cancel
     }
+    if action.shouldPerformDownload && (url.isWebPage || url.scheme == "blob" || url.scheme == "data") {
+      return .download
+    }
     guard action.targetFrame?.isMainFrame == true else { return .allow }
-    guard url.isWebPage, let host = url.host, logicalURL(url) != nil else {
+    guard url.isWebPage, let host = url.host else {
       return url.scheme == "about" ? .allow : .cancel
     }
     let generation = UUID()
     request = generation
     do {
-      let filters =
-        projectOrigin?.owns(url) == true
-        ? nil : try await store.cosmeticFilters(pageURL: url.absoluteString)
+      let filters = try await store.cosmeticFilters(pageURL: url.absoluteString)
       guard request == generation, live else { return .cancel }
       try blocker.attach(web.configuration.userContentController, host: host, filters: filters) {
         [weak web] in
@@ -201,6 +234,20 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
   ) -> WKWebView? {
     if let url = URL.web(navigationAction.request.url?.absoluteString) { onOpen?(url) }
     return nil
+  }
+
+  func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async
+    -> WKNavigationResponsePolicy
+  {
+    Downloads.shouldDownload(response.response, canDisplay: response.canShowMIMEType) ? .download : .allow
+  }
+
+  func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+    store.downloads.receive(download)
+  }
+
+  func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+    store.downloads.receive(download)
   }
 
   func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
@@ -244,7 +291,7 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
     _ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
     withError error: Error
   ) {
-    guard (error as NSError).code != NSURLErrorCancelled else { return }
+    guard !Downloads.interrupted(error) else { return }
     if restoreURL != nil {
       retryRestore()
     } else {
@@ -264,11 +311,11 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
   private func publish() {
     deferredPublication = tracking
     guard !deferredPublication else { return }
-    guard live, let actual = URL.web(web.url?.absoluteString), let url = logicalURL(actual) else {
+    guard live, let url = web.url, url.isWebPage || document?.allows(url) == true else {
       return
     }
     let value = Navigation(
-      url: url.absoluteString, title: web.title ?? url.host ?? url.absoluteString,
+      url: url.absoluteString, title: web.title ?? (url.isFileURL ? url.lastPathComponent : url.host ?? url.absoluteString),
       isLoading: web.isLoading, canGoBack: history.canMove(-1, in: web),
       canGoForward: history.canMove(1, in: web), isAudible: signals.isAudible)
     Task { [weak self, store, token] in
@@ -335,10 +382,7 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
     let point = clip?.bounds.origin ?? fallbackOffset
     guard !tracking, live, !Task.isCancelled, let url = web.url, !bounds.isEmpty,
       let snapshotHistory = history.snapshot(in: web, offset: point),
-      snapshotHistory.entries.allSatisfy({ entry in
-        guard let actual = URL.web(entry.url) else { return false }
-        return logicalURL(actual) == actual
-      })
+      snapshotHistory.isRestorable
     else { return nil }
     let start = token
     let version = revision
@@ -393,7 +437,6 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
     let content = web.configuration.userContentController
     blocker.detach(content)
     signals.detach(content)
-    content.removeAllScriptMessageHandlers(from: .world(name: "WedgedProject"))
     content.removeAllScriptMessageHandlers()
     content.removeAllUserScripts()
     web.stopLoading()

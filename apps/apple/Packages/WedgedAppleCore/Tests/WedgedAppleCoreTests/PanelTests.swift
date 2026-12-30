@@ -94,3 +94,81 @@ func panelGeometry(top: Bool, integrated: Bool) {
         }
     }
 }
+
+@Test(arguments: [true, false], [true, false])
+func liftedTravelAndHitArea(top: Bool, wide: Bool) {
+    let bounds = CGRect(x: 0, y: 0, width: wide ? 844 : 390, height: wide ? 390 : 844)
+    let safe = bounds.insetBy(dx: wide ? 47 : 0, dy: wide ? 12 : 40)
+    func layout(_ progress: CGFloat, shrink: CGFloat = 0) -> PanelLayout {
+        PanelLayout(bounds: bounds, safe: safe, wide: wide, desktop: false, width: 380, open: progress,
+                    morph: 1, top: top, integrated: false, activeRow: nil, focus: false, keyboard: nil,
+                    shrink: shrink, canForward: false, island: false, suggestionCount: 0, pose: 0)
+    }
+    let rest = layout(0)
+    let mini = layout(0, shrink: 1)
+    #expect(!bounds.intersects(rest.panel))
+    #expect(rest.more.maxX - rest.back.minX <= 420)
+    #expect(mini.bar.height < rest.bar.height && mini.hit.height >= 44)
+    #expect(mini.hit.contains(mini.bar))
+    #expect(top ? mini.bar.minY < rest.bar.minY : mini.bar.maxY > rest.bar.maxY)
+    #expect(layout(1).list.width <= 420)
+    #expect(!layout(1).panel.contains(safe))
+    var lift = DrawerMotion()
+    lift.begin()
+    for delta in [80.0, 24, -49, 83] {
+        let before = layout(lift.progress)
+        lift.drag(stageDeltaY: -delta, travel: before.travel)
+        let after = layout(lift.progress)
+        #expect(abs(after.panel.minY - before.panel.minY + delta * rest.sign) < 1e-6)
+        #expect(after.more == rest.more && after.back == rest.back)
+    }
+}
+
+@Test func railAnchorsAndForwardCrop() {
+    let bounds = CGRect(x: 0, y: 0, width: 1100, height: 740)
+    func layout(_ turn: CGFloat, forward: Bool = false) -> PanelLayout {
+        PanelLayout(bounds: bounds, safe: bounds, wide: true, desktop: true, width: 380, open: 1,
+                    morph: turn, top: false, integrated: true, activeRow: nil, focus: false, keyboard: nil,
+                    shrink: 0, canForward: forward, island: false, suggestionCount: 0)
+    }
+    var previous = layout(0)
+    #expect(previous.list.minY > previous.lights.maxY)
+    for index in 1...100 {
+        let next = layout(CGFloat(index) / 100)
+        #expect(next.lights == previous.lights && next.panel.minX == previous.panel.minX)
+        #expect(next.list.minX >= previous.list.minX && next.list.maxY >= previous.list.maxY)
+        previous = next
+    }
+    let forward = layout(1, forward: true)
+    #expect(forward.rail.width == 80 && forward.rail.midX == forward.lights.midX)
+    #expect(forward.back.width == 60 && forward.more.midX == forward.rail.midX)
+    #expect(forward.strip.midY + forward.stripOffset == previous.strip.midY)
+    #expect(forward.strip.minY >= forward.forward.maxY)
+}
+
+@Test func stickyRowBecomesTheScrollingEdge() {
+    let overflow = CGPoint(x: 60, y: 120)
+    func clip(_ y: CGFloat) -> RowOcclusion {
+        RowOcclusion(row: CGRect(x: 0, y: y, width: 280, height: 52), origin: 48, height: 200, overflow: overflow)
+    }
+    #expect(clip(38).head == 52 && clip(38).start == 10)
+    #expect(clip(100).head == 0 && clip(100).tail == 0)
+    #expect(clip(210).tail == 52 && clip(210).end == 14)
+}
+
+@MainActor @Test func downloadsRespectDispositionNamesAndFailures() throws {
+    let response = try #require(HTTPURLResponse(url: URL(string: "https://example.org")!, statusCode: 200,
+        httpVersion: nil, headerFields: ["Content-Disposition": "Attachment; filename=foo.txt"]))
+    #expect(Downloads.shouldDownload(response, canDisplay: true))
+    #expect(Downloads.interrupted(NSError(domain: "WebKitErrorDomain", code: 102)))
+    #expect(!Downloads.interrupted(URLError(.timedOut)))
+    let root = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
+    defer { try? FileManager.default.removeItem(at: root) }
+    let first = try Downloads.destination(for: "../test.bin", in: root, reserved: [])
+    #expect(first == root.appending(component: "test.bin"))
+    try Data([0, 1]).write(to: first)
+    let second = try Downloads.destination(for: "test.bin", in: root, reserved: [])
+    let third = try Downloads.destination(for: "test.bin", in: root, reserved: [second])
+    #expect(second.lastPathComponent == "test (2).bin")
+    #expect(third.lastPathComponent == "test (3).bin")
+}

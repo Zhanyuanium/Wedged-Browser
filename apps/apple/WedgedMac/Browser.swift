@@ -24,7 +24,6 @@ final class Stage: NSView {
 final class Browser: NSWindowController, NSWindowDelegate {
   let c = Chrome()
   let stage = Stage()
-  private let extensionView = NSBackgroundExtensionView()
   private let lights = NSStackView()
   let store: BrowserStore
   let profile: Profile
@@ -33,30 +32,38 @@ final class Browser: NSWindowController, NSWindowDelegate {
   private var overlay: ChromeHost?
   private(set) var closed = false
   private var ready = false
-  var project: LocalProject?
   var pendingDocument: URL?
   var standalone: Bool { c.standalone }
 
   private let initialURL: URL?
 
   init(
-    store: BrowserStore, start: URL? = nil, profile: Profile = .primary, standalone: Bool = false
+    store: BrowserStore, start: URL? = nil, profile: Profile = .primary, standalone: Bool = false,
+    document: URL? = nil
   ) {
     self.profile = profile
     self.store = store
     initialURL = start
+    pendingDocument = document
     let window = BrowserWindow(
       contentRect: NSRect(x: 0, y: 0, width: 1100, height: 740),
-      styleMask: [.borderless, .resizable, .closable, .miniaturizable],
+      styleMask: [.titled, .fullSizeContentView, .resizable, .closable, .miniaturizable],
       backing: .buffered, defer: false)
     super.init(window: window)
     c.standalone = standalone
     c.owner = self
     c.ui.actions = self
     c.ui.touch = false
+    window.titleVisibility = .hidden
+    window.titlebarAppearsTransparent = true
+    window.titlebarSeparatorStyle = .none
+    window.isMovableByWindowBackground = false
+    for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
+      window.standardWindowButton(kind)?.isHidden = true
+    }
     window.isReleasedWhenClosed = false
     window.minSize = .init(width: 350, height: 360)
-    window.title = "Wedged"
+    window.title = standalone ? Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Wedged" : "Wedged"
     window.acceptsMouseMovedEvents = true
     window.contentView = stage
     window.delegate = self
@@ -74,9 +81,8 @@ final class Browser: NSWindowController, NSWindowDelegate {
     let host = ChromeHost(rootView: ChromeOverlay(c: c))
     host.sizingOptions = []
     overlay = host
-    extensionView.automaticallyPlacesContentView = false
-    extensionView.contentView = pool
-    stage.addSubview(extensionView)
+    host.safeAreaRegions = []
+    stage.addSubview(pool)
     stage.addSubview(host)
     lights.spacing = 7
     for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
@@ -93,7 +99,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
       }
     }
     stage.addSubview(lights)
-    stage.allowedTouchTypes = [.direct, .indirect]
+    input.installTouch()
     pool.onChange = { [weak self] in self?.refresh() }
     pool.onOpen = { [weak self] url in self?.openPage(url) }
     pool.onScroll = { [weak self] in self?.input.wake() }
@@ -105,7 +111,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
       do {
         try await store.send(.refresh)
         try await store.getSettings()
-        if initialURL != nil || store.model?.activeTabId == nil {
+        if initialURL != nil || pendingDocument != nil || store.model?.activeTabId == nil {
           try await store.send(
             .openTab(
               url: initialURL?.absoluteString ?? "about:blank", spaceId: nil,
@@ -121,9 +127,8 @@ final class Browser: NSWindowController, NSWindowDelegate {
   func layout() {
     guard ready, !closed else { return }
     c.bounds = stage.bounds
-    extensionView.frame = stage.bounds
     placeLights()
-    if c.wide {
+    if c.sidebar {
       c.drawer = .init()
       if c.pager == nil && pool.tracking { pool.endTracking() }
     }
@@ -131,7 +136,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
     clearance()
     let right = c.wide ? c.tools.width : 0
     pool.frame = CGRect(
-      x: c.inset, y: 0, width: max(1, stage.bounds.width - c.inset - right),
+      x: 0, y: 0, width: max(1, stage.bounds.width - right),
       height: stage.bounds.height)
     pool.layoutSubtreeIfNeeded()
     if c.pager == nil { pool.current?.frame = pool.bounds }
@@ -139,19 +144,19 @@ final class Browser: NSWindowController, NSWindowDelegate {
 
   func placeLights() {
     let r = c.buttonRect
-    lights.frame = CGRect(x: r.minX + 11, y: r.midY - 8, width: 58, height: 16)
+    let size = lights.fittingSize
+    lights.frame = CGRect(x: r.midX - size.width / 2, y: r.midY - size.height / 2,
+                          width: size.width, height: size.height)
     lights.isHidden = !(c.sidebar || c.controls)
   }
 
   func clearance() {
-    guard let web = pool.current?.web else { return }
-    let mini = c.ui.layout.minimized >= 0.5
-    let bottom: CGFloat = standalone || c.sidebar ? 0 : mini ? (c.ui.top ? 0 : 38) : 60
-    let top: CGFloat = !standalone && !c.sidebar && c.ui.top ? (mini ? 38 : 60) : 0
-    let current = web.obscuredContentInsets
-    if current.bottom != bottom || current.top != top {
-      web.obscuredContentInsets = NSEdgeInsets(top: top, left: 0, bottom: bottom, right: 0)
-    }
+    guard !c.drawer.tracking, !c.drawer.flying, let surface = pool.current else { return }
+    let layout = c.ui.layout
+    let top: CGFloat = standalone || c.sidebar ? 0 : layout.webTop
+    let bottom: CGFloat = standalone || c.sidebar ? 0 : layout.webBottom
+    surface.setClearance(NSEdgeInsets(top: top, left: c.inset, bottom: bottom, right: 0),
+                         dividerEnd: c.sidebar ? c.divider.maxX : 0)
   }
 
   func windowDidResize(_ notification: Notification) { layout() }
@@ -170,8 +175,6 @@ final class Browser: NSWindowController, NSWindowDelegate {
   }
   func shutdown() {
     if ready { pool.close() }
-    project?.stop()
-    project = nil
     c.owner = nil
   }
 
@@ -222,7 +225,6 @@ final class Browser: NSWindowController, NSWindowDelegate {
   var label: String {
     let tab = c.model?.selected
     if let url = pool.current?.web.url, url.isFileURL { return url.lastPathComponent }
-    if let project { return project.title }
     return URL.web(tab?.url)?.host ?? tab?.title ?? "Wedged"
   }
   func report(_ error: Error) {
@@ -238,8 +240,8 @@ final class Browser: NSWindowController, NSWindowDelegate {
   }
   func dismissDrawer() { input.setDrawer(false) }
   func openPage(_ url: URL) {
-    if standalone || project != nil {
-      (NSApp.delegate as? WedgedMacApp)?.open(start: url)
+    if standalone {
+      (NSApp.delegate as? WedgedMacApp)?.openBrowser(url)
       return
     }
     send(
@@ -247,7 +249,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
         url: url.absoluteString, spaceId: nil, parentTabId: nil, activate: true, pinned: false))
   }
   func closeTab(_ id: String) {
-    if standalone || project != nil || store.model?.tabs.count == 1 {
+    if standalone || store.model?.tabs.count == 1 {
       window?.close()
     } else {
       send(.closeTab(id))
@@ -288,29 +290,24 @@ final class Browser: NSWindowController, NSWindowDelegate {
       handle(.dismiss)
       dismissDrawer()
       if url.isFileURL {
-        (NSApp.delegate as? WedgedMacApp)?.openDocument(url)
-      } else if project != nil || pool.current == nil {
+        (NSApp.delegate as? WedgedMacApp)?.openDocument(url, privately: profile.isPrivate)
+      } else if pool.current == nil {
         openPage(url)
       } else {
         pool.current?.web.load(URLRequest(url: url))
       }
     case .choose(let item):
-      if item.kind == .localProject {
-        handle(.dismiss)
-        openRegisteredProject(item.urlOrAction)
-      } else if let id = item.tabId {
+      if let id = item.tabId {
         handle(.dismiss)
         send(.activateTab(id))
       } else {
         handle(.submit(item.urlOrAction))
       }
+    case .closeList: dismissDrawer()
     case .tabs:
-      if c.wide { toggleSidebar() } else { input.setDrawer(!c.drawer.open) }
+      if c.drawer.open { dismissDrawer() }
+      else if c.wide { toggleSidebar() } else { input.setDrawer(true) }
     case .newTab:
-      if project != nil {
-        (NSApp.delegate as? WedgedMacApp)?.open()
-        return
-      }
       dismissDrawer()
       send(
         .openTab(url: "about:blank", spaceId: nil, parentTabId: nil, activate: true, pinned: false)
@@ -407,19 +404,22 @@ final class Browser: NSWindowController, NSWindowDelegate {
 
   @objc func inspect() {
     guard let web = pool.current?.web else { return }
-    if c.pane != nil {
-      closeInspector()
-      return
-    }
     #if DIRECT_DIST
-      if NativeInspector.show(web, detached: false) { return }
+      // Opening the native frontend is asynchronous. Never start a second
+      // inspector based on a timeout or on the visibility of the first frame.
+      if !NativeInspector.show(web, detached: false) { report(URLError(.resourceUnavailable)) }
+    #else
+      if c.pane != nil {
+        closeInspector()
+        return
+      }
+      do {
+        let session = InspectorSession()
+        try session.attach(web)
+        c.pane = session
+        layout()
+      } catch { report(error) }
     #endif
-    do {
-      let session = InspectorSession()
-      try session.attach(web)
-      c.pane = session
-      layout()
-    } catch { report(error) }
   }
   func closeInspector() {
     guard let inspector = c.pane else { return }
@@ -430,7 +430,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
 
   func manifest() async throws -> WebAppManifest {
     guard let web = pool.current?.web, let url = URL.web(web.url?.absoluteString),
-      !profile.isPrivate, project == nil
+      !profile.isPrivate
     else { throw URLError(.badURL) }
     let result = try await store.manifest(in: web)
     guard web === pool.current?.web, web.url == url, !closed else { throw CancellationError() }
@@ -455,7 +455,6 @@ final class Browser: NSWindowController, NSWindowDelegate {
       } catch { report(error) }
     }
   }
-  @objc func openProject() { authorize() }
 }
 
 extension Browser: PanelActions {
