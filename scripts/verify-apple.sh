@@ -108,16 +108,20 @@ store_bins=(
     "$derived_store/Build/Products/Store-iphoneos/Wedged.app/Wedged"
 )
 
+# ObjC adds a separator before public names (CLASS_$_WKWebView,
+# METHODS_WKDownloadDelegate). Private names retain their own underscore
+# (CLASS_$__WKInspector, METHODS__WK...) or start a symbol/selector.
+store_pattern='((^|[^[:alpha:]$])_WK[[:alnum:]_]*|_WKInspector|_inspector|[Dd]eveloperExtrasEnabled|install_extension_package|installExtensionPackage|Cr24|clients2\.google\.com)'
 for bin in "${store_bins[@]}"; do
     if [[ ! -f "$bin" ]]; then
         echo "[Wedged][Apple] FAIL: Expected Store Mach-O binary missing: $bin" >&2
         exit 1
     fi
-    if nm -a "$bin" | grep -E '(_WK[A-Za-z0-9_]*|install_extension_package|installExtensionPackage|Cr24)'; then
+    if nm -a "$bin" | grep -E "$store_pattern"; then
         echo "[Wedged][Apple] FAIL: Prohibited symbols found via nm in Store binary: $bin" >&2
         violations=1
     fi
-    if strings -a "$bin" | grep -E '(^_WK[A-Za-z0-9_]+|_WKInspector|developerExtrasEnabled|install_extension_package|installExtensionPackage|Cr24|clients2\.google\.com)'; then
+    if strings -a "$bin" | grep -E "$store_pattern"; then
         echo "[Wedged][Apple] FAIL: Prohibited strings/selectors found in Store binary: $bin" >&2
         violations=1
     fi

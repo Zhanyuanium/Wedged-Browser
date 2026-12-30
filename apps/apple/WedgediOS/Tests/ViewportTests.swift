@@ -220,6 +220,37 @@
             }
         }
 
+        func testLandscapeWebInputAndDownload() async throws {
+            continueAfterFailure = false
+            let server = try fixture()
+            defer { server.cancel(); XCUIDevice.shared.orientation = .portrait }
+            for _ in 0..<100 where (server.port?.rawValue ?? 0) == 0 { try await Task.sleep(for: .milliseconds(20)) }
+            let port = try XCTUnwrap(server.port)
+            XCUIDevice.shared.orientation = .landscapeLeft
+            app.launchEnvironment["WEDGED_DB_PATH"] = ":memory:"
+            app.launch()
+            open("one", port: port)
+            let page = app.webViews.firstMatch
+            let button = page.buttons["Tap probe"]
+            XCTAssertTrue(button.waitForExistence(timeout: 4))
+            button.tap()
+            XCTAssertTrue(page.buttons["Tapped"].waitForExistence(timeout: 4))
+            page.links["Get binary"].tap()
+            app.buttons["More"].firstMatch.tap()
+            app.buttons["Downloads"].firstMatch.tap()
+            let files = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'probe' AND label ENDSWITH '.bin'"))
+            XCTAssertTrue(files.firstMatch.waitForExistence(timeout: 5))
+            XCTAssertTrue(app.staticTexts["Completed"].waitForExistence(timeout: 5))
+            app.buttons["Done"].tap()
+            page.textFields.firstMatch.tap()
+            XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 4))
+            page.textFields.firstMatch.typeText("Wedged\n")
+            XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 4))
+            page.swipeUp()
+            XCTAssertFalse(page.buttons["Tapped"].isHittable)
+            XCTAssertFalse(app.alerts.firstMatch.exists)
+        }
+
         private func fixture() throws -> NWListener {
             let parameters = NWParameters.tcp
             parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
@@ -229,7 +260,12 @@
                 connection.receive(minimumIncompleteLength: 16, maximumLength: 4096) { bytes, _, _, _ in
                     let request = String(decoding: bytes ?? Data(), as: UTF8.self)
                     let path: String
-                    if request.hasPrefix("GET /one ") {
+                    if request.hasPrefix("GET /probe.bin ") {
+                        let header = "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Disposition: attachment; filename=probe.bin\r\nContent-Length: 4\r\nConnection: close\r\n\r\n"
+                        connection.send(content: Data(header.utf8) + Data([0, 1, 254, 255]),
+                                        completion: .contentProcessed { _ in connection.cancel() })
+                        return
+                    } else if request.hasPrefix("GET /one ") {
                         path = "one"
                     } else if request.hasPrefix("GET /two ") {
                         path = "two"
@@ -242,7 +278,10 @@
                         <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
                         <title>Page \(path)</title><style>body{font:30px system-ui;text-align:center}div{height:150px}</style>
                         <button style="position:fixed;bottom:0;left:25%;width:50%;height:38px">Page footer</button>
-                        <h2>Page \(path)</h2>\(rows)
+                        <h2>Page \(path)</h2>
+                        <button onclick="this.textContent='Tapped'">Tap probe</button>
+                        <a href="/probe.bin">Get binary</a>
+                        <input onkeydown="if(event.key==='Enter')this.blur()">\(rows)
                         """
                     let header =
                         "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(html.utf8.count)\r\nConnection: close\r\n\r\n"

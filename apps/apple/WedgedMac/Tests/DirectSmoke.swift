@@ -7,8 +7,12 @@
     static func verifyDirect(_ browser: Browser, root: URL, check: (Bool, String) -> Void)
       async throws
     {
-      check(
-        NativeInspector.show(browser.pool.current!.web, detached: false), "native Inspector attach")
+      let web = browser.pool.current!.web
+      browser.inspect()
+      for _ in 0..<100 where !NativeInspector.visible(web) {
+        try await Task.sleep(for: .milliseconds(30))
+      }
+      check(NativeInspector.visible(web), "native Inspector visible")
       check(
         NativeInspector.show(browser.pool.current!.web, detached: true), "native Inspector detach")
       let start = URL(string: "https://probe.invalid/\(UUID())")!

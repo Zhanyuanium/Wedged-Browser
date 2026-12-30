@@ -60,7 +60,7 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
     private var observers: [NSKeyValueObservation] = []
     private let cover = Preview()
     private(set) var lastURL: URL?
-    var eligibleForPersistence: Bool { key.profile == .primary && pool?.host?.project == nil }
+    var eligibleForPersistence: Bool { key.profile == .primary }
 
     init(key: SurfaceKey, pool: SurfacePool, frame: CGRect) {
         self.key = key
@@ -113,10 +113,6 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
 
     func hydrate(_ tab: TabNodeSnapshot, from checkpoint: Checkpoint?) {
         guard let pool else { return }
-        if let project = pool.host?.project, tab.url.hasPrefix("wedged-project://") {
-            project.load(tab.url, in: web)
-            return
-        }
         guard let url = URL(string: tab.url), url.isWebPage, pool.host?.allows(url) == true else {
             startedWithWelcome = true
             web.loadHTMLString(Self.welcome, baseURL: nil)
@@ -247,6 +243,9 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
         if url.isFileURL {
             return action.targetFrame?.isMainFrame == true && document?.allows(url) == true ? .allow : .cancel
         }
+        if action.shouldPerformDownload && (pool.host?.allows(url) == true || url.scheme == "blob" || url.scheme == "data") {
+            return .download
+        }
         guard let frame = action.targetFrame else {
             if url.isWebPage { pool.host?.newTab(url, parent: key.tab) }
             return .cancel
@@ -257,8 +256,7 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
         pendingPolicy &+= 1
         let request = pendingPolicy
         do {
-            let filters =
-                pool.host?.project == nil ? try await pool.store.cosmeticFilters(pageURL: url.absoluteString) : nil
+            let filters = try await pool.store.cosmeticFilters(pageURL: url.absoluteString)
             guard request == pendingPolicy, self.pool != nil else { return .cancel }
             try pool.blocker.attach(
                 webView.configuration.userContentController, host: url.host ?? "", filters: filters
@@ -269,6 +267,20 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
             return .cancel
         } catch { pool.host?.report(error) }
         return .allow
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor response: WKNavigationResponse) async
+        -> WKNavigationResponsePolicy
+    {
+        Downloads.shouldDownload(response.response, canDisplay: response.canShowMIMEType) ? .download : .allow
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+        pool?.store.downloads.receive(download)
+    }
+
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+        pool?.store.downloads.receive(download)
     }
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
@@ -315,12 +327,16 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         guard navigation === self.navigation else { return }
         self.navigation = nil
-        if let restoringNative, (error as NSError).code != NSURLErrorCancelled {
+        if Downloads.interrupted(error) {
+            committed = webView.backForwardList.currentItem != nil
+            return
+        }
+        if let restoringNative {
             restoreHistory(restoringNative)
             return
         }
         clearCover()
-        if (error as NSError).code != NSURLErrorCancelled, pool?.active == key { pool?.host?.report(error) }
+        if pool?.active == key { pool?.host?.report(error) }
     }
 
     func webView(
@@ -347,7 +363,7 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
         guard !deferredPublication,
             let update = Navigation(
                 url: address,
-                title: pool.host?.project == nil ? (web.title ?? url.host ?? "") : url.lastPathComponent,
+                title: web.title ?? url.host ?? "",
                 isLoading: web.isLoading,
                 canGoBack: history.canMove(-1, in: web), canGoForward: history.canMove(1, in: web),
                 isAudible: signals.isAudible

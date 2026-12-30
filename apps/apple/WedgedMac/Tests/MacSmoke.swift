@@ -115,7 +115,7 @@
       }
       let recording = WindowRecording()
       await recording.start(window: window)
-      check(window.isVisible && window.styleMask.contains(.titled) == false, "frameless launch")
+      check(window.isVisible && window.styleMask.contains([.titled, .fullSizeContentView]), "native full-size window")
       check(
         c.draggable(.init(x: 22, y: 280)) && !c.draggable(.init(x:c.bar.midX, y:c.bar.midY)),
         "blank drag and address exclusion")
@@ -156,6 +156,13 @@
       await wait { c.model?.selected?.isPinned == false }
       browser.toggleSidebar()
       check(buttons.isHidden, "hidden island")
+      await wait { !c.ui.moving }
+      let wideRest = c.ui.layout
+      check(wideRest.more.maxX - wideRest.back.minX <= 420, "bounded closed group")
+      browser.input.setDrawer(true)
+      await wait { !c.drawer.flying && c.drawer.open }
+      check(c.ui.lifted && c.ui.layout.list.width <= 420 && c.ui.layout.back == wideRest.back,
+            "lift while wide without moving Back")
       c.controls = true
       check(!buttons.isHidden && buttons.frame == lights, "revealed island")
       browser.toggleSidebar()
@@ -240,7 +247,8 @@
         }
         mouse(.leftMouseUp, at: point)
       }
-      let middle = CGPoint(x: c.bar.midX, y: c.bar.midY)
+      // A scrolled page has a different capsule center than a fresh tab.
+      var middle: CGPoint { CGPoint(x: c.bar.midX, y: c.bar.midY) }
       await flick(middle, distance: -160)
       check(c.pager?.flightTarget == 1, "AppKit tab flight")
       await wait { c.pager == nil && c.model?.activeTabId == second }
@@ -260,13 +268,13 @@
       let fourth = c.model?.activeTabId
       browser.send(.activateTab(first))
       await wait { c.model?.activeTabId == first }
-      func repeatFlicks(_ point: CGPoint) async {
+      func repeatFlicks(_ point: @autoclosure () -> CGPoint) async {
         let began = ContinuousClock.now
         for step in 0...2 {
           try? await Task.sleep(
             until: began.advanced(by: .milliseconds(step * 125)), clock: .continuous)
           print("REGRAB", step, began.duration(to: .now))
-          await flick(point, distance: -180)
+          await flick(point(), distance: -180)
         }
       }
       await repeatFlicks(middle)
@@ -327,6 +335,22 @@
         await wait { web.title == "Secure Module" }
         check(web.title == "Secure Module", "loopback secure context + ES module")
         check(web.interactionState is Data, "WebKit interaction state representation")
+        let file = "Wedged-\(UUID()).bin"
+        _ = try await web.evaluateJavaScript("""
+          (() => {
+            const link = document.createElement('a');
+            link.href = URL.createObjectURL(new Blob([new Uint8Array([0,1,254,255])]));
+            link.download = '\(file)';
+            link.click();
+          })()
+          """)
+        let saved = Downloads.directory.appending(component: file)
+        defer { try? FileManager.default.removeItem(at: saved) }
+        await wait {
+          if case .saved(let url) = browser.store.downloads.entries.first?.status { return url == saved }
+          return false
+        }
+        check((try? Data(contentsOf: saved)) == Data([0, 1, 254, 255]) && c.banner == nil, "binary download")
         let content = web.configuration.userContentController
         let ordinary = content.userScripts.map(\.source)
         check(!ordinary.contains { $0.contains("Runtime.enable") }, "no browsing instrumentation")

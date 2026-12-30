@@ -191,7 +191,7 @@ final class SurfacePool: UIView {
             guard valid(), url == view.url, view.scrollView.contentOffset == offset else { return false }
             // A preview is useful even for a new tab or an incomplete history.
             page.preview = image
-            guard let url, url == page.lastURL, host?.project == nil,
+            guard let url, url == page.lastURL,
                 let history = page.history.snapshot(
                     in: view, offset: offset, skipWelcome: page.startedWithWelcome),
                 history.isRestorable
@@ -290,8 +290,7 @@ final class SurfacePool: UIView {
             if limit != nil {
                 let revision = page.revision
                 if page.dirty && page.web.url?.isWebPage == true {
-                    guard host?.project == nil,
-                        let history = page.history.snapshot(
+                    guard let history = page.history.snapshot(
                             in: page.web, offset: page.web.scrollView.contentOffset,
                             skipWelcome: page.startedWithWelcome),
                         (try? await store.saveLocalCheckpoint(history, native: nil, for: page.token)) == true,

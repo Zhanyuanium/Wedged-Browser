@@ -171,6 +171,7 @@ public final class BrowserStore {
     @ObservationIgnored private var navigations: [String: UUID] = [:]
     private let worker: ProfileWorker
     public let motion = MotionFence()
+    public private(set) var downloads = Downloads()
 
     public init(factory: @escaping @Sendable () throws -> any WedgedEngineClient) {
         worker = ProfileWorker(factory)
@@ -178,6 +179,7 @@ public final class BrowserStore {
 
     public convenience init(configuration: ProfileConfiguration) {
         self.init { try RustEngineClient(configuration: configuration) }
+        if configuration.dbPath == Profile.primary.database?.path { downloads = .primary }
     }
 
     public func closeWithTimeoutMs(_ timeout: UInt64 = 320) async -> Bool {
@@ -229,7 +231,7 @@ public final class BrowserStore {
         let generation = queryGeneration
         do {
             try await run({ try $0.queryOmniBar(query, limit: limit) }) { rows in
-                if self.queryGeneration == generation { self.suggestions = rows }
+                if self.queryGeneration == generation { self.suggestions = rows.filter { $0.kind != .localProject } }
             }
         } catch  where generation != queryGeneration {
             return

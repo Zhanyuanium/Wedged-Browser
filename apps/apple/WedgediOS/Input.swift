@@ -9,8 +9,10 @@ enum Grab { case capsule, tabs, drawer, spaces, strip, divider }
 /// A tap or failed recognition must release that capture as well.
 final class StagePan: UIPanGestureRecognizer {
     weak var browser: BrowserController?
+    var contact: CGPoint?
     override func reset() {
         browser?.release(self)
+        contact = nil
         super.reset()
     }
 }
@@ -71,7 +73,7 @@ extension BrowserController: UIGestureRecognizerDelegate {
             return true
         }
         guard safe.contains(point), point.x >= 24, point.x <= view.bounds.width - 24 else { return false }
-        if !wide && drawer.progress > 0 && g.handle.contains(point) {
+        if !docked && drawer.progress > 0 && g.handle.contains(point) {
             grab = .drawer
             drawer.begin()
             return true
@@ -97,11 +99,12 @@ extension BrowserController: UIGestureRecognizerDelegate {
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         chrome.touch = touch.type != .indirectPointer
         if gestureRecognizer is UITapGestureRecognizer {
-            return workspace == nil && wide && !editingAddress
+            return workspace == nil && wide && store.sidebarCollapsible && !editingAddress
                 && chrome.layout.divider.contains(touch.location(in: view))
         }
         if gestureRecognizer is UISwipeGestureRecognizer { return editingAddress }
-        guard gestureRecognizer is StagePan else { return false }
+        guard let pan = gestureRecognizer as? StagePan else { return false }
+        pan.contact = touch.location(in: view)
         return start(at: touch.location(in: view), input: touch.type == .indirectPointer ? .mouseDrag : .touch)
     }
 
@@ -128,7 +131,7 @@ extension BrowserController: UIGestureRecognizerDelegate {
                     tabPager?.begin(source)
                 }
             } else {
-                guard !wide else { return false }
+                guard !docked else { return false }
                 grab = .drawer
                 active?.follower = .init()
                 chrome.shrink = 0
@@ -140,7 +143,7 @@ extension BrowserController: UIGestureRecognizerDelegate {
         case .spaces:
             guard horizontal, spacePager != nil else { return false }
             spacePager?.begin(source)
-        case .divider: break
+        case .divider: guard horizontal else { return false }
         case .tabs, .drawer: break
         case nil: return false
         }
@@ -148,7 +151,12 @@ extension BrowserController: UIGestureRecognizerDelegate {
     }
 
     @objc func drag(_ pan: StagePan) {
-        let delta = pan.translation(in: view)
+        let point = pan.location(in: view)
+        var delta = pan.translation(in: view)
+        if let contact = pan.contact {
+            delta = CGPoint(x: point.x - contact.x, y: point.y - contact.y)
+            pan.contact = point
+        }
         pan.setTranslation(.zero, in: view)
         switch grab {
         case .tabs:
@@ -161,9 +169,14 @@ extension BrowserController: UIGestureRecognizerDelegate {
             spacePager?.drag(source, stageDeltaX: stripDelta(delta), geometry: stripGeometry, multiple: true)
             positionSpaces()
         case .divider:
-            let width = pan.location(in: view).x - safe.minX - 8
-            sidebar = width > 130
-            chrome.width = min(460, max(216, width))
+            let width = point.x - safe.minX - 8
+            if !sidebar && delta.x > 0 {
+                sidebar = true
+                drawer = .init()
+            } else if sidebar && width < 130 && delta.x < 0 {
+                sidebar = false
+            }
+            if width >= 180 { chrome.width = min(460, max(216, width)) }
             chrome.toolbar.resize(chrome.width, at: CACurrentMediaTime())
             positionChrome()
             wake()
@@ -232,14 +245,14 @@ extension BrowserController: UIGestureRecognizerDelegate {
         if let active {
             active.follower.frame(at: time)
             following = active.follower.progress != active.follower.target
-            if !wide && !editingAddress && !exposed && !pool.tracking && chrome.shrink != active.follower.progress {
+            if !docked && !editingAddress && !exposed && !pool.tracking && chrome.shrink != active.follower.progress {
                 chrome.shrink = active.follower.progress
             }
         }
+        chrome.frame(at: time)
         if !following { clearance() }
-        if chrome.toolbar.flying { chrome.toolbar.frame(at: time) }
         link.isPaused =
-            !following && !chrome.toolbar.flying && !drawer.flying && tabPager?.flying != true
+            !following && !chrome.moving && !drawer.flying && tabPager?.flying != true
             && spacePager?.flying != true
     }
 
@@ -270,12 +283,18 @@ extension BrowserController: UIGestureRecognizerDelegate {
     func positionSpaces() { chrome.spaces = spacePager }
 
     func togglePanel() {
+        if !docked && drawer.open { toggleLift(); return }
         if wide {
             guard store.sidebarCollapsible else { return }
             sidebar.toggle()
+            drawer = .init()
             positionChrome()
             return
         }
+        toggleLift()
+    }
+
+    private func toggleLift() {
         active?.follower = .init()
         chrome.shrink = 0
         drawer.begin()
@@ -285,6 +304,6 @@ extension BrowserController: UIGestureRecognizerDelegate {
     }
 
     func dismissChrome() {
-        if editingAddress { handle(.dismiss) } else if exposed && !wide { togglePanel() }
+        if editingAddress { handle(.dismiss) } else if !docked && drawer.open { toggleLift() }
     }
 }

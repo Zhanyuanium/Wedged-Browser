@@ -40,7 +40,7 @@ public struct CapsulePose: Sendable {
     }
 }
 
-/// Pull the pill into the active drawer row. Measure travel between their centers.
+/// The gesture and panel use the same signed displacement in stage coordinates.
 public struct DrawerMotion: Sendable {
     private var spring = Spring()
     private var lastFrame: TimeInterval?
@@ -78,6 +78,45 @@ public struct DrawerMotion: Sendable {
         if abs(progress - target) < 0.0001 && abs(spring.velocity) < 0.002 {
             spring = Spring(value: target)
             lastFrame = nil
+        }
+    }
+}
+
+/// Move an already lifted panel into the sidebar in one flight. When it
+/// starts closed, slide it in horizontally instead of flying across the page.
+public struct DockMotion: Sendable {
+    private var spring = Spring()
+    private var previous: TimeInterval?
+    private var initialized = false
+    private var lift: CGFloat = 0
+    public private(set) var docked = false
+    public var flying: Bool { previous != nil }
+    public var progress: CGFloat { min(1, max(0, spring.value)) }
+    public var open: CGFloat { progress + (1 - progress) * lift }
+    public var pose: CGFloat { open > 0 ? progress / open : 0 }
+
+    public init() {}
+
+    public mutating func update(docked: Bool, lifted: CGFloat, snap: Bool, at time: TimeInterval) {
+        if !initialized || snap {
+            initialized = true
+            spring = Spring(value: docked ? 1 : 0)
+            previous = nil
+        } else if self.docked != docked {
+            previous = time
+        }
+        if !docked { lift = lifted }
+        self.docked = docked
+    }
+
+    public mutating func frame(at time: TimeInterval) {
+        guard let previous, time > previous else { return }
+        let goal = docked ? 1.0 : 0.0
+        spring.advance(by: time - previous, toward: goal, frequency: 24)
+        self.previous = time
+        if abs(goal - progress) < 0.0001 && abs(spring.velocity) < 0.002 {
+            spring = Spring(value: goal)
+            self.previous = nil
         }
     }
 }

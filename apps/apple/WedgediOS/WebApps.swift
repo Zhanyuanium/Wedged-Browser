@@ -48,7 +48,6 @@ struct WebShortcuts: AppShortcutsProvider {
 
 extension BrowserController {
     func allows(_ url: URL) -> Bool {
-        if let project { return project.contains(url) }
         guard let workspace else { return url.isWebPage }
         return url.scheme == workspace.scheme && url.host == workspace.host && url.port == workspace.port
     }
@@ -129,7 +128,7 @@ extension BrowserController {
 
     func saveWebApp(_ page: URL) async throws -> PwaAppInfo {
         guard page.isWebPage, page.scheme == "https", let surface = active, surface.web.url == page,
-            let root = pool.profile.database?.deletingLastPathComponent(), project == nil
+            let root = pool.profile.database?.deletingLastPathComponent()
         else { throw URLError(.badURL) }
         let token = surface.token
         let manifest: WebAppManifest

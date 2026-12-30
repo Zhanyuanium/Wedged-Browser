@@ -6,7 +6,6 @@
     // [STORE-GATE: IOS-EXT] Only a Rust-validated Apple package may reach WebKit.
     extension BrowserController {
         var extensionDirectory: URL? {
-            guard project == nil else { return nil }
             return pool.profile.database?.deletingLastPathComponent().appending(path: "Extensions")
         }
 
