@@ -1,3 +1,5 @@
+using System.Globalization;
+using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -5,6 +7,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Navigation;
 using Wedged.WinUI.Contracts;
 using Wedged.WinUI.Controls;
@@ -12,6 +15,7 @@ using Wedged.WinUI.Motion;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
 using Windows.Graphics;
+using Windows.Storage.Streams;
 using Windows.System;
 using Windows.UI;
 
@@ -48,6 +52,11 @@ public sealed partial class MainPage : Page
 
     private double _lastPreviewScrollOffset;
     private PwaManifestCandidate? _detectedPwaManifest;
+    private bool _installingPwa;
+    private PwaAppInfo? _installedPwa;
+    private bool _pwaStatusHovered;
+    private bool _pwaStatusFocused;
+    private int _pwaStatusVersion;
     private bool _settingsDialogOpen;
     private bool _backHoldConsumed;
     private bool _nonClientUpdatePending;
@@ -67,6 +76,11 @@ public sealed partial class MainPage : Page
         LabelButton(DevToolsDockToggleButton, WedgedStrings.Pick("切换右侧或底部停靠", "Switch between right and bottom docking"));
         LabelButton(DevToolsCloseButton, WedgedStrings.Pick("关闭开发者工具", "Close Developer Tools"));
         PwaBannerInstallButton.Content = WedgedStrings.Pick("安装", "Install");
+        PwaOpenButton.Content = WedgedStrings.Pick("立即打开", "Open App");
+        PwaStatusBanner.PointerEntered += (_, _) => { _pwaStatusHovered = true; PausePwaDismissal(); };
+        PwaStatusBanner.PointerExited += (_, _) => { _pwaStatusHovered = false; _ = DismissPwaStatusLaterAsync(); };
+        PwaStatusBanner.GotFocus += (_, _) => { _pwaStatusFocused = true; PausePwaDismissal(); };
+        PwaStatusBanner.LostFocus += (_, _) => { _pwaStatusFocused = false; _ = DismissPwaStatusLaterAsync(); };
         LabelButton(PwaDismissButton, WedgedStrings.Pick("关闭安装提示", "Dismiss install prompt"));
 
         AutomationProperties.SetName(BackButton, WedgedStrings.Back);
@@ -152,6 +166,7 @@ public sealed partial class MainPage : Page
 
     private void OnPageUnloaded(object sender, RoutedEventArgs e)
     {
+        _pwaStatusVersion++;
         ShellRootGrid.RemoveHandler(PointerPressedEvent, _shellPointer);
         ShellRootGrid.RemoveHandler(PointerMovedEvent, _shellPointer);
         ActualThemeChanged -= OnActualThemeChanged;
@@ -186,6 +201,7 @@ public sealed partial class MainPage : Page
     private void WireWorkspaceEvents()
     {
         WorkspaceView.SetContextMenuProvider(tabId => CoreService.GetTabContextMenu(tabId));
+        WorkspaceView.ContextMenuCreated += TrackFlyout;
         WorkspaceView.SetNewTabAutomationId("NewTabButton");
         WorkspaceView.LayoutGeometryChanged += () =>
         {
@@ -477,6 +493,12 @@ public sealed partial class MainPage : Page
     // =========================================================================
     // Native Windows 11 Left Sidebar Blank-Space Drag Region (InputNonClientPointerSource)
     // =========================================================================
+    private void TrackFlyout(FlyoutBase flyout)
+    {
+        flyout.Opened += (_, _) => UpdateNonClientDragRegions();
+        flyout.Closed += (_, _) => ScheduleNonClientRegionUpdate();
+    }
+
     private void ScheduleNonClientRegionUpdate()
     {
         if (_nonClientUpdatePending) return;
@@ -509,7 +531,8 @@ public sealed partial class MainPage : Page
             !_settingsDialogOpen &&
             BrowserPanel.Visibility == Visibility.Visible &&
             BrowserPanel.ActualWidth > 1 &&
-            BrowserPanel.ActualHeight > 1;
+            BrowserPanel.ActualHeight > 1 &&
+            VisualTreeHelper.GetOpenPopupsForXamlRoot(XamlRoot).Count == 0;
 
         if (!enableSidebarDrag)
         {
@@ -679,6 +702,11 @@ public sealed partial class MainPage : Page
         }
 
         var tabChanged = _currentViewModel.ActiveTabId != vm.ActiveTabId;
+        if (tabChanged)
+        {
+            _detectedPwaManifest = null;
+            PwaHintBanner.Visibility = Visibility.Collapsed;
+        }
         var prevMerged = tabChanged && _currentViewModel.ActiveSpaceId == vm.ActiveSpaceId
             ? _motion.CaptureCurrentAddressBounds() : null;
         _currentViewModel = vm;
@@ -994,6 +1022,7 @@ public sealed partial class MainPage : Page
         var active = FindActiveTab(_currentViewModel);
         var state = new PageMenuState(active, _currentViewModel.Adblock);
         var flyout = BrowserMenus.CreatePageMenuFlyout(state, BuildMenuActions());
+        TrackFlyout(flyout);
         if (position is Point pt)
         {
             flyout.ShowAt(anchor, pt);
@@ -1010,6 +1039,7 @@ public sealed partial class MainPage : Page
         var pageState = new PageMenuState(active, _currentViewModel.Adblock);
         var moreState = new MoreMenuState(pageState, _motion.IsPanelOpen, _motion.CanTogglePanel);
         var flyout = BrowserMenus.CreateMoreMenuFlyout(moreState, BuildMenuActions());
+        TrackFlyout(flyout);
         flyout.Placement = _motion.IsVerticalToolbar
             ? FlyoutPlacementMode.RightEdgeAlignedBottom
             : FlyoutPlacementMode.TopEdgeAlignedRight;
@@ -1040,6 +1070,7 @@ public sealed partial class MainPage : Page
             CanGoBack: active?.CanGoBack == true,
             History: snap);
         var flyout = BrowserMenus.CreateBackHistoryMenuFlyout(state, BuildMenuActions());
+        TrackFlyout(flyout);
         flyout.Placement = _motion.IsVerticalToolbar
             ? FlyoutPlacementMode.RightEdgeAlignedTop
             : FlyoutPlacementMode.TopEdgeAlignedLeft;
@@ -1073,6 +1104,7 @@ public sealed partial class MainPage : Page
             Content = view,
         };
         ApplyFlyoutStyle(flyout);
+        TrackFlyout(flyout);
         view.HistoryItemSelected += async url =>
         {
             flyout.Hide();
@@ -1100,6 +1132,8 @@ public sealed partial class MainPage : Page
             Content = content,
         };
         ApplyFlyoutStyle(flyout);
+        TrackFlyout(flyout);
+        content.PopupCreated += TrackFlyout;
         content.AttachHostFlyout(flyout);
         flyout.ShowAt(anchor);
     }
@@ -1163,6 +1197,7 @@ public sealed partial class MainPage : Page
         };
 
         ApplyFlyoutStyle(flyout);
+        TrackFlyout(flyout);
         void Commit()
         {
             var name = nameInput.Text.Trim();
@@ -1216,10 +1251,12 @@ public sealed partial class MainPage : Page
 
     private void OnPwaManifestDetected(string tabId, PwaManifestCandidate? candidate)
     {
+        if (App.CurrentApp.IsPrivateWindow) return;
         DispatcherQueue.TryEnqueue(() =>
         {
+            if (_currentViewModel.ActiveTabId != tabId) return;
             _detectedPwaManifest = candidate;
-            if (candidate is not null)
+            if (candidate is not null && !_installingPwa)
             {
                 PwaBannerTitleText.Text = WedgedStrings.Pick($"将“{candidate.Name}”安装为应用", $"Install \"{candidate.Name}\" as an app");
                 PwaBannerSubtitleText.Text = candidate.StartUrl;
@@ -1529,30 +1566,181 @@ public sealed partial class MainPage : Page
 
     private async void OnInstallPwaClick(object sender, RoutedEventArgs e)
     {
-        PwaHintBanner.Visibility = Visibility.Collapsed;
-
-        if (PlatformServices is not null && _hostWindow is not null)
+        if (_installingPwa || _settingsDialogOpen) return;
+        _installingPwa = true;
+        try
         {
-            if (_detectedPwaManifest is not null)
-            {
-                await PlatformServices.Pwa.InstallPwaAsync(_detectedPwaManifest);
-            }
-            else
-            {
-                await PlatformServices.Pwa.InstallCurrentPageAsPwaAsync(_hostWindow);
-            }
-            return;
-        }
+            AddressBar.Close();
+            PwaHintBanner.Visibility = Visibility.Collapsed;
+            var services = PlatformServices ?? throw new InvalidOperationException(
+                WedgedStrings.Pick("Web App 服务不可用。", "Web App services are unavailable."));
+            var tab = FindActiveTab(_currentViewModel);
+            ShowPwaStatus(InfoBarSeverity.Informational, WedgedStrings.Pick("正在读取应用信息…", "Reading app details…"));
+            var candidate = _detectedPwaManifest ?? await services.WebViewHost.BuildInstallCandidateForActivePageAsync();
+            if (!IsLoaded) return;
+            if (tab?.Id != _currentViewModel.ActiveTabId)
+                throw new InvalidOperationException(WedgedStrings.Pick("页面已变更，请重新安装。", "The page changed. Try installing again."));
+            if (candidate is null && FindActiveTab(_currentViewModel) is { } current)
+                candidate = Services.WebView2HostService.PageCandidate(current.Url, current.Title, current.FaviconUrl);
+            if (candidate is null)
+                throw new InvalidOperationException(WedgedStrings.Pick("请在 HTTP 或 HTTPS 网页上安装。", "Open an HTTP or HTTPS page to install an app."));
 
-        var activeTab = FindActiveTab(_currentViewModel);
-        var candidate = _detectedPwaManifest ?? new PwaManifestCandidate(
-            activeTab?.Title ?? "Wedged Web App",
-            activeTab?.Url ?? "https://example.com",
-            activeTab?.Url ?? "https://example.com",
-            "#3B82F6",
-            null,
-            null);
-        CoreService.PreparePwaInstall(candidate, "pwa-icons");
+            PwaStatusBanner.IsOpen = false;
+            candidate = await ConfirmPwaInstallAsync(candidate);
+            if (candidate is null) return;
+
+            ShowPwaStatus(InfoBarSeverity.Informational, WedgedStrings.Pick("正在安装…", "Installing…"));
+            var installed = await services.Pwa.InstallPwaAsync(candidate);
+            ShowPwaStatus(InfoBarSeverity.Success,
+                WedgedStrings.Pick($"已安装“{installed.Name}”", $"Installed “{installed.Name}”"),
+                WedgedStrings.Pick("已添加到开始菜单和桌面。", "Added to Start and the desktop."), installed);
+        }
+        catch (Exception ex)
+        {
+            ShowPwaStatus(InfoBarSeverity.Error, WedgedStrings.Pick("安装失败", "Installation failed"), ex.Message);
+        }
+        finally { _installingPwa = false; }
+    }
+
+    private async Task<PwaManifestCandidate?> ConfirmPwaInstallAsync(PwaManifestCandidate candidate)
+    {
+        var name = new TextBox { Header = WedgedStrings.Pick("应用名称", "App name"), Text = candidate.Name };
+        var origin = new TextBlock
+        {
+            Text = new Uri(candidate.StartUrl).Authority,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            TextWrapping = TextWrapping.Wrap
+        };
+        ToolTipService.SetToolTip(origin, candidate.StartUrl);
+        var header = new Grid
+        {
+            ColumnSpacing = 12,
+            ColumnDefinitions = { new() { Width = GridLength.Auto }, new() }
+        };
+        var details = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
+        details.Children.Add(origin);
+        details.Children.Add(new TextBlock
+        {
+            Text = WedgedStrings.Pick("将在开始菜单和桌面创建快捷方式，应用将在独立无框窗口中打开。",
+                "Shortcuts will be added to Start and your desktop. The app opens in its own frameless window."),
+            TextWrapping = TextWrapping.Wrap,
+            Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"]
+        });
+        Grid.SetColumn(details, 1);
+        header.Children.Add(await CreatePwaBadgeAsync(candidate));
+        header.Children.Add(details);
+        var dialog = new ContentDialog
+        {
+            XamlRoot = XamlRoot,
+            Title = WedgedStrings.InstallAsWebApp,
+            Content = new StackPanel { Spacing = 16, Children = { header, name } },
+            PrimaryButtonText = WedgedStrings.Pick("安装", "Install"),
+            CloseButtonText = WedgedStrings.Pick("取消", "Cancel"),
+            DefaultButton = ContentDialogButton.Primary,
+            IsPrimaryButtonEnabled = !string.IsNullOrWhiteSpace(name.Text)
+        };
+        name.TextChanged += (_, _) => dialog.IsPrimaryButtonEnabled = !string.IsNullOrWhiteSpace(name.Text);
+        dialog.Opened += (_, _) =>
+        {
+            name.Focus(FocusState.Programmatic);
+            name.SelectAll();
+        };
+        _settingsDialogOpen = true;
+        try
+        {
+            UpdateNonClientDragRegions();
+            return await dialog.ShowAsync() == ContentDialogResult.Primary
+                ? candidate with { Name = name.Text.Trim() } : null;
+        }
+        finally
+        {
+            _settingsDialogOpen = false;
+            ScheduleNonClientRegionUpdate();
+        }
+    }
+
+    private static async Task<Border> CreatePwaBadgeAsync(PwaManifestCandidate candidate)
+    {
+        var badge = new Border { Width = 44, Height = 44, CornerRadius = new CornerRadius(10) };
+        if (candidate.IconPngBytes is { Length: > 0 } bytes)
+        {
+            try
+            {
+                using var stream = new InMemoryRandomAccessStream();
+                await stream.WriteAsync(bytes.AsBuffer());
+                stream.Seek(0);
+                var bitmap = new BitmapImage();
+                await bitmap.SetSourceAsync(stream);
+                badge.Background = new ImageBrush { ImageSource = bitmap, Stretch = Stretch.Uniform };
+                return badge;
+            }
+            catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
+        }
+        var hex = candidate.ThemeColor;
+        if (hex is { Length: 4 } && hex[0] == '#') hex = $"#{hex[1]}{hex[1]}{hex[2]}{hex[2]}{hex[3]}{hex[3]}";
+        var color = WedgedUiHelpers.ParseHexColor(hex, Color.FromArgb(255, 45, 106, 226));
+        var light = color.R * 299 + color.G * 587 + color.B * 114 >= 150000;
+        badge.Background = new SolidColorBrush(color);
+        badge.Child = new TextBlock
+        {
+            Text = StringInfo.GetNextTextElement(candidate.Name).ToUpperInvariant(),
+            FontSize = 20,
+            FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
+            Foreground = new SolidColorBrush(light ? Microsoft.UI.Colors.Black : Microsoft.UI.Colors.White),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center
+        };
+        return badge;
+    }
+
+    private void ShowPwaStatus(InfoBarSeverity severity, string title, string message = "", PwaAppInfo? app = null)
+    {
+        PausePwaDismissal();
+        PwaStatusBanner.Severity = severity;
+        PwaStatusBanner.Title = title;
+        PwaStatusBanner.Message = message;
+        PwaStatusBanner.IsClosable = severity != InfoBarSeverity.Informational;
+        PwaStatusBanner.IconSource = app is null ? null : new FontIconSource
+        {
+            Glyph = "\uE73E",
+            Foreground = WedgedUiHelpers.TryGetThemeBrush("SystemFillColorSuccessBrush", Microsoft.UI.Colors.SeaGreen)
+        };
+        _installedPwa = app;
+        PwaOpenButton.Visibility = app is null ? Visibility.Collapsed : Visibility.Visible;
+        PwaStatusBanner.IsOpen = true;
+        if (app is not null) _ = DismissPwaStatusLaterAsync();
+    }
+
+    private void PausePwaDismissal()
+    {
+        _pwaStatusVersion++;
+        PwaStatusBanner.Opacity = 1;
+    }
+
+    private async Task DismissPwaStatusLaterAsync()
+    {
+        if (_pwaStatusHovered || _pwaStatusFocused || !PwaStatusBanner.IsOpen || _installedPwa is null) return;
+        var version = ++_pwaStatusVersion;
+        await Task.Delay(TimeSpan.FromSeconds(6));
+        if (version != _pwaStatusVersion || !PwaStatusBanner.IsOpen) return;
+        PwaStatusBanner.Opacity = 0;
+        await Task.Delay(180);
+        if (version == _pwaStatusVersion) PwaStatusBanner.IsOpen = false;
+    }
+
+    private async void OnOpenPwaClick(object sender, RoutedEventArgs e)
+    {
+        try
+        {
+            if (_installedPwa is not { } app || PlatformServices is not { } services)
+                throw new InvalidOperationException(WedgedStrings.Pick("Web App 不可用。", "Web App unavailable."));
+            await services.Pwa.LaunchPwaWindowAsync(app);
+            PwaStatusBanner.IsOpen = false;
+        }
+        catch (Exception ex)
+        {
+            ShowPwaStatus(InfoBarSeverity.Error, WedgedStrings.Pick("无法打开应用", "Couldn’t open app"), ex.Message);
+        }
     }
 
     private void OnDismissPwaBannerClick(object sender, RoutedEventArgs e)
@@ -1562,13 +1750,13 @@ public sealed partial class MainPage : Page
 
     private async Task OpenSettingsDialogAsync()
     {
-        if (_settingsDialogOpen || XamlRoot is null) return;
+        if (_installingPwa || _settingsDialogOpen || XamlRoot is null) return;
 
         AddressBar.Close();
         _settingsDialogOpen = true;
-        UpdateNonClientDragRegions();
         try
         {
+            UpdateNonClientDragRegions();
             var dialog = new SettingsDialog(CoreService, PlatformServices)
             {
                 XamlRoot = XamlRoot,

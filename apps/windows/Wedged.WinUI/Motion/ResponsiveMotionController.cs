@@ -546,12 +546,10 @@ public sealed class ResponsiveMotionController : IDisposable
 
         ResetScrollShrinkWithSpring();
 
-        if (PagingMergedRows)
-        {
-            _rowHandoverDyVal = 0;
-            _rowHandoverDySpring = default;
-        }
-        else if (previousMergedBounds is { Height: > 0 } prev &&
+        // A second switch may land at the same viewport edge while the previous spring is still moving.
+        _rowHandoverDyVal = 0;
+        _rowHandoverDySpring = default;
+        if (!PagingMergedRows && previousMergedBounds is { Height: > 0 } prev &&
             _style == AddressBarStyle.Integrated &&
             _panelOpenVal > 0.5f &&
             TryResolveActiveMergedRowInStage(includeDy: false) is { Height: > 0 } next)
@@ -1388,7 +1386,8 @@ public sealed class ResponsiveMotionController : IDisposable
 
         var swipeProgress = _tabScrubActive ? _tabProgressVal : _addressBar.ActiveIndex;
         var embedded = Math.Clamp(_panelOpenVal, 0, 1) * (1 - frame.PanelPose) * (1 - frame.SuggestionsOpacity);
-        _addressBar.ApplyLayoutFrame(in addressFrame, swipeProgress, _inputMode, GetScrollBinding(), embedded);
+        var overList = _style == AddressBarStyle.Integrated && _panelOpenVal > 0;
+        _addressBar.ApplyLayoutFrame(in addressFrame, swipeProgress, _inputMode, GetScrollBinding(), embedded, overList);
 
         _frameApplied?.Invoke(frame);
 

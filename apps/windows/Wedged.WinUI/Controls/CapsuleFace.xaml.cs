@@ -87,7 +87,7 @@ public sealed partial class CapsuleFace : UserControl
     }
 
     internal void Place(in AddressBarLayoutFrame frame, double left, double visibleWidth,
-        bool active, ChromeInputMode inputMode, float? embeddedBlend = null)
+        bool active, ChromeInputMode inputMode, bool overList, float? embeddedBlend = null)
     {
         var w = frame.SlotBounds.Width;
         var h = frame.SlotBounds.Height;
@@ -107,15 +107,19 @@ public sealed partial class CapsuleFace : UserControl
             _clip?.UpdateCornerRadius(radius);
         }
         var embedded = embeddedBlend ?? (frame.IsEmbeddedFlat ? 1f : 0f);
-        Floating.Opacity = 1 - embedded;
+        var floatingOpacity = 1 - Math.Max(embedded, row);
+        Floating.Opacity = floatingOpacity;
         Docked.Opacity = embedded * (1 - row);
-        Selected.Opacity = row;
+        // Reveal the acrylic backdrop only in the last tenth of the transition.
+        Selected.Opacity = overList ? Math.Clamp((1 - floatingOpacity) / 0.1, 0, 1) : 0;
         var middle = h / 2;
         Canvas.SetTop(Indicator, middle - 8);
         Canvas.SetTop(Site, middle - 9);
         Canvas.SetTop(PageTitle, middle - 20);
         PageTitle.Width = Math.Max(0, w - 118);
-        Indicator.Opacity = PageTitle.Opacity = row;
+        Indicator.Opacity = row;
+        var textFade = Math.Clamp(1.0 - edit / 0.38, 0.0, 1.0);
+        PageTitle.Opacity = row * textFade;
 
         // Trim in text coordinates before scaling so the last glyph is always whole.
         var scale = 1 - (1 - OnePanelGeometry.MiniScale) * mini - (1 - 11.5 / 14) * row;
@@ -131,7 +135,7 @@ public sealed partial class CapsuleFace : UserControl
         var textLeft = double.Lerp(double.Lerp(center, 38, row), 38, edit);
         Canvas.SetLeft(Address, Math.Clamp(textLeft, leading, Math.Max(leading, w - trailing - textWidth * scale)));
         Canvas.SetTop(Address, middle - _textHeight * scale / 2 + 10 * row);
-        Address.Opacity = textWidth < Math.Min(_textWidth, Address.FontSize) ? 0 : 1 - edit;
+        Address.Opacity = textWidth < Math.Min(_textWidth, Address.FontSize) ? 0 : textFade;
 
         var side = Math.Clamp(1 - 1.5 * mini, 0, 1);
         Site.Opacity = side;

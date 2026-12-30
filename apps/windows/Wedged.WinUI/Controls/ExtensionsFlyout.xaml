@@ -6,6 +6,18 @@
     xmlns:controls="using:Wedged.WinUI.Controls"
     Width="360" MaxHeight="480"
     AutomationProperties.AutomationId="ExtensionsFlyoutRoot">
+    <UserControl.Resources>
+        <Style x:Key="ExtensionPopupPresenterStyle" TargetType="FlyoutPresenter">
+            <Setter Property="Background" Value="{ThemeResource WedgedFloatingAcrylicBrush}" />
+            <Setter Property="BorderBrush" Value="{ThemeResource WedgedFloatingStrokeBrush}" />
+            <Setter Property="Padding" Value="0" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="CornerRadius" Value="10" />
+            <Setter Property="MinWidth" Value="0" />
+            <Setter Property="MinHeight" Value="0" />
+        </Style>
+    </UserControl.Resources>
+
     <Grid Padding="8,12,8,8" RowSpacing="10">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />

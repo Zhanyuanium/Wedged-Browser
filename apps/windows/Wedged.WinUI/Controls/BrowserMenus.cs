@@ -70,7 +70,8 @@ public static class BrowserMenus
             $"{summary.TotalBlockedCount:N0} requests blocked"));
         items.Add(blocking);
         items.Add(Item(WedgedStrings.Extensions, "\uEA86", actions.Extensions));
-        if (web) items.Add(Item(WedgedStrings.InstallAsWebApp, "\uE896", actions.InstallAsWebApp));
+        items.Add(Item(WedgedStrings.InstallAsWebApp, "\uE896", actions.InstallAsWebApp,
+            enabled: web && !App.CurrentApp.IsPrivateWindow));
         if (tab != null)
         {
             items.Add(new MenuFlyoutSeparator());
@@ -132,9 +133,9 @@ public static class BrowserMenus
 
     private static MenuFlyoutSubItem Submenu(string text, string glyph) => new() { Text = text, Icon = Icon(glyph) };
 
-    private static MenuFlyoutItem Item(string text, string glyph, Action invoke, string? shortcut = null)
+    private static MenuFlyoutItem Item(string text, string glyph, Action invoke, string? shortcut = null, bool enabled = true)
     {
-        var item = new MenuFlyoutItem { Text = text, Icon = Icon(glyph) };
+        var item = new MenuFlyoutItem { Text = text, Icon = Icon(glyph), IsEnabled = enabled };
         if (shortcut != null) item.KeyboardAcceleratorTextOverride = shortcut;
         item.Click += (_, _) => invoke();
         return item;

@@ -74,8 +74,9 @@ internal sealed partial class WebView2HostService
                 }
                 if (!IsWebPage(page.Source)) return;
                 var url = page.Source;
+                var version = tab.NavigationVersion;
                 var candidate = await ProbeAsync(page);
-                if (tab.Closed || url != page.Source) return;
+                if (tab.Closed || version != tab.NavigationVersion || url != page.Source) return;
                 tab.Manifest = candidate;
                 if (_active == tab) PwaManifestDetected?.Invoke(tab.Id, candidate);
             }
@@ -243,6 +244,60 @@ internal sealed partial class WebView2HostService
     public Task<PwaManifestCandidate?> ProbeActivePageManifestAsync() =>
         _active is null ? Task.FromResult<PwaManifestCandidate?>(null) : ProbeAsync(_active.Page);
 
+    internal static PwaManifestCandidate? PageCandidate(string url, string? title, string? favicon)
+    {
+        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme is not ("http" or "https")) return null;
+        var name = string.Join(" ", (title ?? "").Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries));
+        if (name.Length == 0 || name == url)
+            name = uri.Host.StartsWith("www.", StringComparison.OrdinalIgnoreCase) ? uri.Host[4..] : uri.Host;
+        return new(name, url, new Uri(uri, "/").AbsoluteUri, null, favicon, null);
+    }
+
+    public async Task<PwaManifestCandidate?> BuildInstallCandidateForActivePageAsync()
+    {
+        if (_disposed || _active is not { Closed: false } tab) return null;
+        var page = tab.Page;
+        var url = page.Source;
+        if (!IsWebPage(url)) return null;
+        var version = tab.NavigationVersion;
+        bool IsActive() => !_disposed && _active == tab && !tab.Closed;
+        bool IsCurrent() => IsActive() && version == tab.NavigationVersion && page.Source == url;
+
+        try
+        {
+            var candidate = await ProbeInstallCandidateAsync().WaitAsync(TimeSpan.FromSeconds(4));
+            if (IsCurrent()) return candidate;
+        }
+        catch (Exception ex) { Debug.WriteLine(ex); }
+
+        return IsActive() ? PageCandidate(page.Source, page.DocumentTitle, page.FaviconUri) : null;
+
+        async Task<PwaManifestCandidate?> ProbeInstallCandidateAsync()
+        {
+            if (await ProbeAsync(page) is { } manifest) return manifest;
+            if (!IsCurrent()) return null;
+            var json = await page.ExecuteScriptAsync("""
+                (() => {
+                  const meta = selector => document.querySelector(selector)?.content.trim();
+                  const name = meta('meta[name="application-name" i]') || meta('meta[property="og:site_name" i]');
+                  const theme = meta('meta[name="theme-color" i]');
+                  const icon = document.querySelector('link[rel~="apple-touch-icon" i][href]')?.href ||
+                               document.querySelector('link[rel~="icon" i][href]')?.href;
+                  return [name, /^#(?:[0-9a-f]{3}|[0-9a-f]{6})$/i.test(theme) ? theme : null, icon];
+                })()
+                """);
+            if (!IsCurrent()) return null;
+            using var metadata = JsonDocument.Parse(json);
+            var values = metadata.RootElement;
+            var title = values[0].GetString() ?? page.DocumentTitle;
+            var theme = values[1].GetString();
+            var icon = values[2].GetString() ?? page.FaviconUri;
+            if (PageCandidate(url, title, icon) is not { } candidate) return null;
+            var png = await ReadIconAsync(page, icon);
+            return candidate with { ThemeColor = theme, IconPngBytes = png };
+        }
+    }
+
     private static async Task<PwaManifestCandidate?> ProbeAsync(CoreWebView2 page)
     {
         if (!Uri.TryCreate(page.Source, UriKind.Absolute, out var origin) || origin.Scheme is not ("http" or "https")) return null;
@@ -254,43 +309,63 @@ internal sealed partial class WebView2HostService
             })()
             """);
         if (links == "null") return null;
-        // ExecuteScriptAsync does not await promises. Fetch with page credentials and CORS,
-        // and let Chromium decode the icon into a bounded PNG before crossing the bridge.
+        // ExecuteScriptAsync does not await promises. Fetch with page credentials and CORS.
         var expression = $$"""
             (async ({manifest,icon}) => {
               const response = await fetch(manifest, {signal:AbortSignal.timeout(5000)});
               if (!response.ok) return null;
               const m = await response.json();
+              if (!m || typeof m !== 'object' || Array.isArray(m)) return null;
               const base = response.url;
               const start = new URL(m.start_url || location.href, base);
               if (start.origin !== location.origin) return null;
               const scope = new URL(m.scope || '.', m.scope ? base : start);
               const best = m.icons?.find(i => /512x512|any/.test(i.sizes)) || m.icons?.[0];
               const iconUrl = best?.src ? new URL(best.src, base).href : icon;
-              let iconPngBytes;
-              if (iconUrl) {
-                try {
-                  const image = new Image();
-                  image.crossOrigin = 'anonymous';
-                  image.src = iconUrl;
-                  await Promise.race([image.decode(),new Promise((_,reject)=>setTimeout(reject,4000))]);
-                  const c = document.createElement('canvas');
-                  c.width = c.height = 512;
-                  c.getContext('2d').drawImage(image,0,0,512,512);
-                  iconPngBytes = c.toDataURL('image/png').split(',')[1];
-                } catch {}
-              }
-              return {name:m.name || m.short_name || document.title,startUrl:start.href,scope:scope.href,
-                      themeColor:m.theme_color,iconUrl,iconPngBytes};
+              const name = m.name?.trim() || m.short_name?.trim() || document.title.trim() || location.hostname;
+              return {name,startUrl:start.href,scope:scope.href,themeColor:m.theme_color,iconUrl};
             })({{links}})
             """;
+        using var response = await EvaluateAsync(page, expression);
+        if (!response.RootElement.GetProperty("result").TryGetProperty("value", out var value)) return null;
+        var candidate = value.Deserialize(WedgedJsonContext.Default.PwaManifestCandidate);
+        if (candidate is null || !Uri.TryCreate(candidate.StartUrl, UriKind.Absolute, out var start) ||
+            start.GetLeftPart(UriPartial.Authority) != origin.GetLeftPart(UriPartial.Authority)) return null;
+        return candidate with { IconPngBytes = await ReadIconAsync(page, candidate.IconUrl) };
+    }
+
+    private static async Task<byte[]?> ReadIconAsync(CoreWebView2 page, string? iconUrl)
+    {
+        if (string.IsNullOrWhiteSpace(iconUrl)) return null;
+        try
+        {
+            var url = JsonSerializer.Serialize(iconUrl, WedgedJsonContext.Default.String);
+            var expression = $$"""
+                (async () => {
+                  const image = new Image();
+                  image.crossOrigin = 'anonymous';
+                  image.src = {{url}};
+                  await Promise.race([image.decode(), new Promise((_, reject) => setTimeout(reject, 2000))]);
+                  const canvas = document.createElement('canvas');
+                  canvas.width = canvas.height = 512;
+                  canvas.getContext('2d').drawImage(image, 0, 0, 512, 512);
+                  return canvas.toDataURL('image/png').split(',')[1];
+                })()
+                """;
+            using var response = await EvaluateAsync(page, expression).WaitAsync(TimeSpan.FromSeconds(2));
+            if (response.RootElement.GetProperty("result").TryGetProperty("value", out var value) &&
+                value.TryGetBytesFromBase64(out var png) && png.Length > 0) return png;
+        }
+        catch (Exception ex) { Debug.WriteLine(ex); }
+        // Rust synthesizes a multi-resolution monogram when decoding or CORS fails.
+        return null;
+    }
+
+    private static async Task<JsonDocument> EvaluateAsync(CoreWebView2 page, string expression)
+    {
         var literal = JsonSerializer.Serialize(expression, WedgedJsonContext.Default.String);
         var json = await page.CallDevToolsProtocolMethodAsync("Runtime.evaluate",
             $$"""{"expression":{{literal}},"awaitPromise":true,"returnByValue":true}""");
-        using var response = JsonDocument.Parse(json);
-        if (!response.RootElement.GetProperty("result").TryGetProperty("value", out var value)) return null;
-        var candidate = value.Deserialize(WedgedJsonContext.Default.PwaManifestCandidate);
-        return candidate != null && Uri.TryCreate(candidate.StartUrl, UriKind.Absolute, out var start)
-            && start.GetLeftPart(UriPartial.Authority) == origin.GetLeftPart(UriPartial.Authority) ? candidate : null;
+        return JsonDocument.Parse(json);
     }
 }

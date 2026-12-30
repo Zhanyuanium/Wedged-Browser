@@ -16,27 +16,48 @@ internal sealed class PwaService(IWedgedCoreService core, WebView2HostService ho
 
     public async Task<PwaAppInfo?> InstallCurrentPageAsPwaAsync(Window hostWindow)
     {
-        var candidate = await host.ProbeActivePageManifestAsync();
+        var candidate = await host.BuildInstallCandidateForActivePageAsync();
         return candidate is null ? null : await InstallPwaAsync(candidate);
     }
 
     public Task<PwaAppInfo> InstallPwaAsync(PwaManifestCandidate candidate)
     {
+        if (App.CurrentApp.IsPrivateWindow)
+            throw new InvalidOperationException(Controls.WedgedStrings.Pick(
+                "隐私窗口不支持安装 Web App。", "Web apps cannot be installed in a private window."));
+
+        // Check the execution alias before registering the app in Rust.
+        var executable = AppPaths.Executable();
         var icons = Directory.CreateDirectory(AppPaths.IconDirectory);
         var app = core.PreparePwaInstall(candidate, icons.FullName);
+        VerifyFile(app.IconPath);
+        // Page metadata can suggest a name already used by a different app.
+        bool Taken(string path) => File.Exists(path) && !PwaShell.IsAppShortcut(path, app.Id, host.CustomUserDataFolder);
         var (desktop, programs) = ShortcutPaths(app);
-        PwaShell.CreateShortcuts(app, host.CustomUserDataFolder, desktop, programs);
+        for (var copy = 2; Taken(desktop) || Taken(programs); copy++)
+            (desktop, programs) = ShortcutPaths(app, copy);
+        PwaShell.CreateShortcuts(app, executable, host.CustomUserDataFolder, desktop, programs);
+        VerifyFile(desktop);
+        VerifyFile(programs);
         core.UpdatePwaShortcutPath(app.Id, programs);
         return Task.FromResult(app with { ShortcutPath = programs });
     }
 
-    private static (string Desktop, string Programs) ShortcutPaths(PwaAppInfo app)
+    private static void VerifyFile(string path)
     {
-        var name = string.Concat(app.Name.Where(c => !Path.GetInvalidFileNameChars().Contains(c)).Take(80)).Trim(' ', '.');
+        if (new FileInfo(path) is not { Exists: true, Length: > 0 })
+            throw new IOException($"Missing or empty Web App file: {path}");
+    }
+
+    private static (string Desktop, string Programs) ShortcutPaths(PwaAppInfo app, int copy = 1)
+    {
+        var invalid = Path.GetInvalidFileNameChars();
+        var name = string.Concat(app.Name.Where(c => !invalid.Contains(c)).Take(80)).Trim(' ', '.');
         if (string.IsNullOrEmpty(name)) name = "Wedged App";
-        var file = $"{name}.lnk";
-        return (Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory), file),
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), file));
+        var file = copy == 1 ? $"{name}.lnk" : $"{name} ({copy}).lnk";
+        string In(Environment.SpecialFolder folder) =>
+            Path.Combine(Environment.GetFolderPath(folder, Environment.SpecialFolderOption.DoNotVerify), file);
+        return (In(Environment.SpecialFolder.DesktopDirectory), In(Environment.SpecialFolder.Programs));
     }
 
     // Upgrade only links attributable to this profile. Never replace another
@@ -52,17 +73,17 @@ internal sealed class PwaService(IWedgedCoreService core, WebView2HostService ho
                 if (app.ShortcutPath != programs || File.Exists(programs) || File.Exists(app.IconPath)) continue;
                 var original = Path.Combine(cache, "Roaming", "Microsoft", "Windows", "Start Menu", "Programs",
                     Path.GetFileName(programs));
-                if (!PwaShell.IsLegacyShortcut(original, app.Id)) continue;
+                if (!PwaShell.IsAppShortcut(original, app.Id)) continue;
                 var oldIcons = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                     "Wedged", "UserData", "PwaIcons");
                 if (Path.GetDirectoryName(app.IconPath) != oldIcons || Path.GetExtension(app.IconPath) != ".ico") continue;
                 var icon = Path.Combine(cache, "Local", "Wedged", "UserData", "PwaIcons", Path.GetFileName(app.IconPath));
                 if (!File.Exists(icon)) continue;
-                string[] paths = PwaShell.IsLegacyShortcut(desktop, app.Id) ? [desktop, programs] : [programs];
+                string[] paths = PwaShell.IsAppShortcut(desktop, app.Id) ? [desktop, programs] : [programs];
                 // The old database already references this now-unvirtualized path.
                 Directory.CreateDirectory(oldIcons);
                 File.Copy(icon, app.IconPath);
-                PwaShell.CreateShortcuts(app, null, paths);
+                PwaShell.CreateShortcuts(app, AppPaths.Executable(), null, paths);
             }
             catch (Exception ex) { Debug.WriteLine(ex); }
         }
@@ -80,11 +101,11 @@ internal sealed class PwaService(IWedgedCoreService core, WebView2HostService ho
         return window;
     }
 
-    public async Task LaunchPwaWindowAsync(PwaAppInfo app)
+    public Task LaunchPwaWindowAsync(PwaAppInfo app)
     {
-        var window = CreateWindow(app);
-        window.Activate();
-        await window.StartAsync(host);
+        using var process = Process.Start(AppPaths.Executable(), PwaShell.Arguments(app.Id, host.CustomUserDataFolder))
+            ?? throw new InvalidOperationException("Windows could not start the Web App.");
+        return Task.CompletedTask;
     }
 
     public void ShowForegroundToast(string title, string body, string? originHost = null)

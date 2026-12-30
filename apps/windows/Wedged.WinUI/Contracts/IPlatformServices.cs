@@ -43,6 +43,8 @@ public interface IWebViewHostService : IAsyncDisposable
     Task CloseTabAsync(string tabId);
     void SetViewportCornerRadius(float radiusDip);
     Task<PwaManifestCandidate?> ProbeActivePageManifestAsync();
+    /// <summary>Explicit installs can also use the active HTTP(S) page without a manifest.</summary>
+    Task<PwaManifestCandidate?> BuildInstallCandidateForActivePageAsync();
     Task<byte[]?> CaptureTabPreviewPngAsync(string tabId);
     byte[]? GetCachedTabPreviewPng(string tabId);
     string? GetDevToolsPortFilePath();

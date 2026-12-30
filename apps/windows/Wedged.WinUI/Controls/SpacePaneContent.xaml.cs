@@ -4,6 +4,7 @@ using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Media;
 using Wedged.WinUI.Contracts;
 using Wedged.WinUI.Motion;
 using Windows.Foundation;
@@ -32,6 +33,7 @@ public sealed partial class SpacePaneContent : UserControl
     private CapsuleFace? _mergedFace;
     private AddressBarLayoutFrame? _placedFrame;
     private bool _alignOnLoad = true;
+    private bool _revealAfterLayout;
     private ListMotion _motion;
     private double? _anchorOffset;
     private Rect _lastMergedBounds;
@@ -101,6 +103,11 @@ public sealed partial class SpacePaneContent : UserControl
         LayoutUpdated += (_, _) =>
         {
             if (!IsLoaded || Visibility != Visibility.Visible) return;
+            if (_revealAfterLayout && TabsScrollViewer.ViewportHeight > 0)
+            {
+                _revealAfterLayout = false;
+                RevealActiveRow();
+            }
             RefreshPinEdges();
             RefreshListEdges();
             if (_style == AddressBarStyle.Integrated && IsHitTestVisible &&
@@ -202,21 +209,32 @@ public sealed partial class SpacePaneContent : UserControl
     private void RefreshPinEdges() =>
         _pinEdges.UpdateScroll(PinsScrollViewer.VerticalOffset, PinsScrollViewer.ScrollableHeight);
 
+    private void RevealActiveRow(bool alignOnLoad = false)
+    {
+        var scroll = TabsScrollViewer;
+        if (scroll.ViewportHeight <= 0) return;
+        var offset = scroll.VerticalOffset;
+        if (alignOnLoad)
+            offset = _position == AddressBarPosition.Top ? 0 : scroll.ScrollableHeight;
+        if (_activeIndex >= 0)
+        {
+            var top = _rows.RowTop(_activeIndex);
+            var bottom = top + _rows.RowHeight(_activeIndex);
+            var minOffset = Math.Clamp(bottom - scroll.ViewportHeight, 0, top);
+            offset = Math.Clamp(offset, minOffset, top);
+        }
+        if (offset == scroll.VerticalOffset) return;
+        if (_anchorOffset.HasValue) _anchorOffset = offset;
+        scroll.ChangeView(null, offset, null, disableAnimation: true);
+    }
+
     private void RefreshListEdges()
     {
         var scroll = TabsScrollViewer;
         if (_alignOnLoad && scroll.ViewportHeight > 0 && scroll.ExtentHeight > 0 && _space != null)
         {
             _alignOnLoad = false;
-            var offset = _position == AddressBarPosition.Top ? 0 : scroll.ScrollableHeight;
-            if (_activeIndex >= 0)
-            {
-                var y = _rows.RowTop(_activeIndex);
-                var bottom = y + _rows.RowHeight(_activeIndex);
-                offset = Math.Clamp(offset, Math.Clamp(bottom - scroll.ViewportHeight, 0, y), y);
-            }
-            if (Math.Abs(scroll.VerticalOffset - offset) > 0.5)
-                scroll.ChangeView(null, offset, null, disableAnimation: true);
+            RevealActiveRow(alignOnLoad: true);
         }
         var origin = UpdateListOrigin();
         var merged = _rows.MergedIndex;
@@ -300,6 +318,7 @@ public sealed partial class SpacePaneContent : UserControl
     private void RebuildItems()
     {
         var space = _space;
+        var previousActiveId = _lastActiveId;
         var accent = WedgedUiHelpers.ParseHexColor(space?.AccentHex, Color.FromArgb(255, 76, 194, 255));
         var pins = new List<TabDisplayItem>();
         var rows = new List<TabDisplayItem>();
@@ -348,14 +367,39 @@ public sealed partial class SpacePaneContent : UserControl
         }
         PinnedTabsRepeater.ItemsSource = pins;
         TreeTabsRepeater.ItemsSource = rows;
+        RefreshRealizedRowSlots();
+
+        if (!IsHitTestVisible || _activeIndex < 0)
+        {
+            _revealAfterLayout = false;
+        }
+        else if (active?.Id != previousActiveId)
+        {
+            // ChangeView can still be limited by the old extent. Coalesce rapid
+            // appends into one correction using the latest index after layout.
+            _revealAfterLayout = true;
+            RevealActiveRow();
+        }
+    }
+
+    // Visit only realized rows. A reused element may be visible before its next prepare event.
+    private void RefreshRealizedRowSlots()
+    {
+        var count = VisualTreeHelper.GetChildrenCount(TreeTabsRepeater);
+        for (var i = 0; i < count; i++)
+        {
+            if (VisualTreeHelper.GetChild(TreeTabsRepeater, i) is not Grid row) continue;
+            var index = TreeTabsRepeater.GetElementIndex(row);
+            if (index >= 0) ApplyRowSlotState(row, index == _rows.MergedIndex);
+        }
     }
 
     // A virtualized tree row can be offscreen. Paint at the same clamped
     // viewport coordinates used by the live address bar, outside the repeater.
     internal void ShowMergedRow(bool show, bool embedded)
     {
-        if (_mergedFace?.Parent is not Canvas slot) return;
-        if (!show || !TryGetActiveRowDockedBounds(slot, out var bounds))
+        if (_mergedFace is null) return;
+        if (!show || _mergedFace.Parent is not Canvas slot || !TryGetActiveRowDockedBounds(slot, out var bounds))
         {
             _mergedFace.Visibility = Visibility.Collapsed;
             return;
@@ -365,7 +409,7 @@ public sealed partial class SpacePaneContent : UserControl
         {
             _placedFrame = frame;
             Canvas.SetTop(_mergedFace, bounds.Y);
-            _mergedFace.Place(frame, bounds.X, bounds.Width, false, _mode);
+            _mergedFace.Place(frame, bounds.X, bounds.Width, false, _mode, overList: true);
         }
         _mergedFace.Visibility = Visibility.Visible;
     }
@@ -401,19 +445,24 @@ public sealed partial class SpacePaneContent : UserControl
         return true;
     }
 
-    private void OnRowPrepared(ItemsRepeater sender, ItemsRepeaterElementPreparedEventArgs args)
+    private void ApplyRowSlotState(Grid row, bool slot)
     {
-        if (args.Element is not Grid row) return;
-        // Both the stage and the paging face use the same reserved row.
-        var slot = args.Index == _rows.MergedIndex;
         row.Opacity = slot ? 0 : 1;
         row.IsHitTestVisible = !slot;
         if (row.Children[0] is Button activate) activate.IsTabStop = !slot;
-        if (row.FindName("CloseTabButton") is not Button button) return;
-        _closeButtons[row] = button;
-        AutomationProperties.SetName(button, WedgedStrings.CloseTab);
-        ToolTipService.SetToolTip(button, WedgedStrings.CloseTab);
-        UpdateCloseButton(row, button);
+        if (_closeButtons.TryGetValue(row, out var close)) UpdateCloseButton(row, close);
+    }
+
+    private void OnRowPrepared(ItemsRepeater sender, ItemsRepeaterElementPreparedEventArgs args)
+    {
+        if (args.Element is not Grid row) return;
+        if (row.FindName("CloseTabButton") is Button button)
+        {
+            _closeButtons[row] = button;
+            AutomationProperties.SetName(button, WedgedStrings.CloseTab);
+            ToolTipService.SetToolTip(button, WedgedStrings.CloseTab);
+        }
+        ApplyRowSlotState(row, args.Index == _rows.MergedIndex);
     }
 
     private void OnRowClearing(ItemsRepeater sender, ItemsRepeaterElementClearingEventArgs args)

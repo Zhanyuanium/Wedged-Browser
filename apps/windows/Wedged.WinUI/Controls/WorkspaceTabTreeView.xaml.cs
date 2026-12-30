@@ -30,6 +30,7 @@ public sealed partial class WorkspaceTabTreeView : UserControl
     public event Action<string>? TabClosed;
     public event Action? NewTabRequested;
     public event Action<string, string>? TabContextActionInvoked;
+    internal event Action<MenuFlyout>? ContextMenuCreated;
     public event Action? LayoutGeometryChanged;
     public event Action? ScrollPositionChanged;
 
@@ -219,6 +220,7 @@ public sealed partial class WorkspaceTabTreeView : UserControl
 
         var flyout = new MenuFlyout();
         PopulateMenuItems(flyout.Items, descriptors, tabId);
+        ContextMenuCreated?.Invoke(flyout);
         flyout.ShowAt(target, position);
     }
 

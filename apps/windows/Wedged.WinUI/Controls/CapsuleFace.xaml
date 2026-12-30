@@ -4,12 +4,13 @@
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" UseLayoutRounding="False">
     <Grid x:Name="Shell" CornerRadius="8">
-        <Border x:Name="Floating" Background="{ThemeResource WedgedFloatingAcrylicBrush}"
-                BorderBrush="{ThemeResource WedgedFloatingStrokeBrush}" BorderThickness="1" CornerRadius="8" />
-        <Border x:Name="Docked" Background="{ThemeResource WedgedPanelDockedRestFillBrush}"
-                BorderBrush="{ThemeResource WedgedPanelDockedStrokeBrush}" BorderThickness="1" CornerRadius="8" />
-        <Border x:Name="Selected" Background="{ThemeResource WedgedMergedActiveRowFillBrush}"
+        <!-- Keep the list occluded underneath the animated chrome. -->
+        <Border x:Name="Selected" BackgroundSizing="OuterBorderEdge" Background="{ThemeResource WedgedMergedActiveRowFillBrush}"
                 BorderBrush="{ThemeResource WedgedMergedActiveRowStrokeBrush}" BorderThickness="1" CornerRadius="4" />
+        <Border x:Name="Floating" BackgroundSizing="OuterBorderEdge" Background="{ThemeResource WedgedFloatingAcrylicBrush}"
+                BorderBrush="{ThemeResource WedgedFloatingStrokeBrush}" BorderThickness="1" CornerRadius="8" />
+        <Border x:Name="Docked" BackgroundSizing="OuterBorderEdge" Background="{ThemeResource WedgedPanelDockedRestFillBrush}"
+                BorderBrush="{ThemeResource WedgedPanelDockedStrokeBrush}" BorderThickness="1" CornerRadius="8" />
         <Canvas>
             <Canvas x:Name="InnerLayer">
                 <Border x:Name="Indicator" Width="3" Height="16" CornerRadius="1.5"

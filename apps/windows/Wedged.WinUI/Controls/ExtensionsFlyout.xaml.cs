@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Wedged.WinUI.Contracts;
+using Windows.Foundation;
 using static Wedged.WinUI.Controls.WedgedStrings;
 
 namespace Wedged.WinUI.Controls;
@@ -19,6 +20,8 @@ public sealed partial class ExtensionsFlyout : UserControl
     private Popup? _hostPopup;
     private bool _suppressHostDismiss;
     private bool _isBinding;
+
+    internal event Action<Flyout>? PopupCreated;
 
     public ExtensionsFlyout()
     {
@@ -149,30 +152,122 @@ public sealed partial class ExtensionsFlyout : UserControl
 
     private async void OnOpenPopupClick(object sender, RoutedEventArgs e)
     {
-        if (_suppressHostDismiss || sender is not FrameworkElement { Tag: string id } anchor) return;
+        var root = XamlRoot;
+        if (_suppressHostDismiss || sender is not FrameworkElement { Tag: string id } anchor ||
+            root?.Content is not FrameworkElement rootElement) return;
+
         try
         {
+            // Showing at the root dismisses the extensions menu and unloads the anchor.
+            var anchorBounds = anchor.TransformToVisual(rootElement)
+                .TransformBounds(new Rect(0, 0, anchor.ActualWidth, anchor.ActualHeight));
             SuppressHostDismiss(true);
-            var content = _extensions == null ? null : await _extensions.CreateExtensionPopupElementAsync(id);
-            if (content == null)
+            while (rootElement.IsLoaded && root.IsHostVisible)
             {
-                ShowStatus(Pick("扩展已停用或没有弹出页面。", "This extension is disabled or has no popup."));
+                var rootSize = root.Size;
+                var (hostWidth, hostHeight) = GetPopupSize(rootSize);
+                var content = _extensions == null ? null :
+                    await _extensions.CreateExtensionPopupElementAsync(id, hostWidth, hostHeight)
+                        .WaitAsync(TimeSpan.FromSeconds(5));
+                if (content == null)
+                {
+                    ShowStatus(Pick("扩展已停用或没有弹出页面。", "This extension is disabled or has no popup."));
+                    return;
+                }
+
+                // WebView2 initialization can span a window resize.
+                if (root.Size != rootSize && content is FrameworkElement host)
+                {
+                    rootSize = root.Size;
+                    (host.Width, host.Height) = GetPopupSize(rootSize);
+                }
+
+                // WinUI queues ShowAt until the parent flyout is allowed to close.
                 SuppressHostDismiss(false);
-                return;
+                await ShowPopupAsync(rootElement, rootSize, anchorBounds, content);
+                if (root.Size == rootSize) break;
+
+                // Unloading closes WebView2. Recreate it once the drag settles.
+                do
+                {
+                    rootSize = root.Size;
+                    await Task.Delay(100);
+                }
+                while (root.Size != rootSize);
             }
-            var popup = new Flyout
-            {
-                ShouldConstrainToRootBounds = true,
-                Placement = FlyoutPlacementMode.RightEdgeAlignedTop,
-                Content = content
-            };
-            popup.Closed += (_, _) => SuppressHostDismiss(false);
-            popup.ShowAt(anchor);
         }
         catch (Exception ex)
         {
-            SuppressHostDismiss(false);
             ShowStatus(Pick($"无法打开扩展：{ex.Message}", $"Could not open extension. {ex.Message}"));
+        }
+        finally { SuppressHostDismiss(false); }
+    }
+
+    private static (double Width, double Height) GetPopupSize(Size rootSize)
+    {
+        const double idealWidth = 360.0;
+        // Let the minimum yield to the gutters on exceptionally small roots.
+        var availableWidth = Math.Max(0.0, rootSize.Width - 26.0);
+        var availableHeight = Math.Max(0.0, rootSize.Height - 30.0);
+        return (Math.Clamp(idealWidth, Math.Min(220.0, availableWidth), availableWidth),
+                Math.Clamp(500.0, Math.Min(240.0, availableHeight), availableHeight));
+    }
+
+    private async Task ShowPopupAsync(FrameworkElement rootElement, Size rootSize, Rect anchorBounds, UIElement content)
+    {
+        var root = rootElement.XamlRoot;
+        var (hostWidth, hostHeight) = GetPopupSize(rootSize);
+        var maxX = Math.Max(12.0, rootSize.Width - 12.0 - (hostWidth + 2.0));
+        var maxY = Math.Max(12.0, rootSize.Height - 12.0 - (hostHeight + 2.0));
+        var x = Math.Clamp(anchorBounds.Right + 8.0, 12.0, maxX);
+        var y = Math.Clamp(anchorBounds.Top, 12.0, maxY);
+
+        var style = new Style(typeof(FlyoutPresenter))
+        {
+            BasedOn = (Style)Resources["ExtensionPopupPresenterStyle"],
+            Setters =
+            {
+                new Setter(MaxWidthProperty, Math.Max(224.0, rootSize.Width - 20.0)),
+                new Setter(MaxHeightProperty, Math.Max(244.0, rootSize.Height - 24.0))
+            }
+        };
+        var popup = new Flyout
+        {
+            ShouldConstrainToRootBounds = true,
+            FlyoutPresenterStyle = style,
+            Content = new Border { CornerRadius = new CornerRadius(9), Child = content }
+        };
+        PopupCreated?.Invoke(popup);
+        var opened = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var closed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        popup.Closed += (_, _) => closed.TrySetResult();
+        // ShowAt can still be queued behind the parent's closing animation.
+        popup.Opened += (_, _) =>
+        {
+            if (!opened.TrySetResult() || root.Size != rootSize) popup.Hide();
+        };
+        void OnRootChanged(XamlRoot sender, XamlRootChangedEventArgs args)
+        {
+            if (sender.Size != rootSize) popup.Hide();
+        }
+
+        root.Changed += OnRootChanged;
+        try
+        {
+            popup.ShowAt(rootElement, new FlyoutShowOptions
+            {
+                Position = new Point(x, y),
+                Placement = FlyoutPlacementMode.BottomEdgeAlignedLeft
+            });
+            // Limit only the opening animation. An open popup can stay up indefinitely.
+            await Task.WhenAny(opened.Task, closed.Task).WaitAsync(TimeSpan.FromSeconds(5));
+            await closed.Task;
+        }
+        finally
+        {
+            root.Changed -= OnRootChanged;
+            // Reject a queued Opened event if ShowAt timed out or failed.
+            if (opened.TrySetCanceled()) popup.Hide();
         }
     }
 

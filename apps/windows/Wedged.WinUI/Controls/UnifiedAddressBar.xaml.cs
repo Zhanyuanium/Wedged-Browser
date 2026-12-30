@@ -27,7 +27,6 @@ public sealed partial class UnifiedAddressBar : UserControl
     private InputPane? _pane;
     private AddressBarLayoutFrame _frame;
     private (MergedRowScroll Scroll, float X)? _scrollBinding;
-    private float _embeddedBlend;
     private Color _accent;
     private string _initial = string.Empty;
     private string? _lastQuery;
@@ -54,6 +53,7 @@ public sealed partial class UnifiedAddressBar : UserControl
     public UnifiedAddressBar()
     {
         InitializeComponent();
+        Editor.Opacity = 0;
         ScrollEdges.Attach(SuggestionsList, SuggestionEdges);
         foreach (var face in new[] { EvenFace, OddFace })
         {
@@ -185,9 +185,8 @@ public sealed partial class UnifiedAddressBar : UserControl
 
     /// <summary>tabSwipeProgress is an absolute fractional index, increasing towards New Tab.</summary>
     internal void ApplyLayoutFrame(in AddressBarLayoutFrame frame, float tabSwipeProgress, ChromeInputMode inputMode,
-        MergedRowScroll? scroll, float embeddedBlend)
+        MergedRowScroll? scroll, float embeddedBlend, bool overList)
     {
-        _embeddedBlend = embeddedBlend;
         _frame = frame;
         // Keep the capture surface alive throughout an address-bar drag.
         Slot.Opacity = frame.IsVisible ? 1 : 0;
@@ -209,34 +208,48 @@ public sealed partial class UnifiedAddressBar : UserControl
         var x = float.IsFinite(tabSwipeProgress)
             ? Math.Clamp((double)tabSwipeProgress, 0, Math.Max(0, _sequence.Count - 1))
             : ActiveIndex;
-        var first = (int)Math.Floor(x);
-        PlaceFace(first, x, inputMode);
-        PlaceFace(first + 1, x, inputMode);
+        var nearest = (int)Math.Round(x);
+        if (Math.Abs(nearest - x) < 0.001)
+        {
+            FaceAt(nearest + 1).Visibility = Visibility.Collapsed;
+            PlaceFace(nearest, nearest, inputMode, embeddedBlend, overList);
+        }
+        else
+        {
+            var first = (int)Math.Floor(x);
+            PlaceFace(first, x, inputMode, embeddedBlend, overList);
+            PlaceFace(first + 1, x, inputMode, embeddedBlend, overList);
+        }
 
         var edit = Math.Clamp(frame.EditBlend, 0, 1);
         Editor.Visibility = IsOpen || edit > 0 ? Visibility.Visible : Visibility.Collapsed;
         Editor.IsHitTestVisible = IsOpen;
-        Editor.Opacity = ScrimBackdrop.Opacity = edit;
+        // CapsuleFace has finished fading out at 0.38, in either direction.
+        Editor.Opacity = Math.Clamp((edit - 0.45) / 0.55, 0.0, 1.0);
+        ScrimBackdrop.Opacity = edit;
         ScrimBackdrop.Visibility = Editor.Visibility;
         ScrimBackdrop.IsHitTestVisible = IsOpen;
         PositionResults();
     }
 
-    private void PlaceFace(int index, double x, ChromeInputMode mode)
+    private CapsuleFace FaceAt(int index) => (index & 1) == 0 ? EvenFace : OddFace;
+
+    private void PlaceFace(int index, double x, ChromeInputMode mode, float embeddedBlend, bool overList)
     {
-        var face = (index & 1) == 0 ? EvenFace : OddFace;
+        var face = FaceAt(index);
         var w = Math.Max(0, _frame.SlotBounds.Width);
         var d = index - x;
         var a = Math.Clamp(d * (w + Gap), 0, w);
         var b = Math.Clamp(d * (w + Gap) + w, 0, w);
         var vw = Math.Max(0, b - a);
-        if (index >= _sequence.Count || Math.Abs(d) >= 1.02 || vw <= 0 || _frame.SlotBounds.Height <= 0)
+        if (index >= _sequence.Count || vw <= 0 || _frame.SlotBounds.Height <= 0)
         {
             face.Visibility = Visibility.Collapsed;
             return;
         }
         face.Bind(_sequence[index], _accent);
-        face.Place(_frame, a, vw, _frame.IsVisible && !IsOpen && index == ActiveIndex && Math.Abs(d) < 0.001, mode, _embeddedBlend);
+        face.Place(_frame, a, vw, _frame.IsVisible && !IsOpen && index == ActiveIndex && d == 0,
+            mode, overList, embeddedBlend);
         face.Visibility = Visibility.Visible;
     }
 

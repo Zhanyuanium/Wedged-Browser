@@ -42,7 +42,7 @@
 
             <!-- Standard Fluent List Selection & Subtle Fills -->
             <SolidColorBrush x:Key="WedgedRowSelectedBrush" Color="#16FFFFFF" />
-            <SolidColorBrush x:Key="WedgedMergedActiveRowFillBrush" Color="#1AFFFFFF" />
+            <SolidColorBrush x:Key="WedgedMergedActiveRowFillBrush" Color="#FF282B34" />
             <SolidColorBrush x:Key="WedgedMergedActiveRowStrokeBrush" Color="#24FFFFFF" />
             <SolidColorBrush x:Key="WedgedPinnedTileFillBrush" Color="#10FFFFFF" />
             <SolidColorBrush x:Key="WedgedPinnedTileSelectedBrush" Color="#24FFFFFF" />
@@ -102,7 +102,7 @@
 
             <!-- Standard Fluent List Selection & Subtle Fills -->
             <SolidColorBrush x:Key="WedgedRowSelectedBrush" Color="#11000000" />
-            <SolidColorBrush x:Key="WedgedMergedActiveRowFillBrush" Color="#B8FFFFFF" />
+            <SolidColorBrush x:Key="WedgedMergedActiveRowFillBrush" Color="#FFFFFFFF" />
             <SolidColorBrush x:Key="WedgedMergedActiveRowStrokeBrush" Color="#1C000000" />
             <SolidColorBrush x:Key="WedgedPinnedTileFillBrush" Color="#0C000000" />
             <SolidColorBrush x:Key="WedgedPinnedTileSelectedBrush" Color="#1D000000" />

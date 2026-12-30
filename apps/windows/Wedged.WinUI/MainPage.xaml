@@ -252,8 +252,27 @@
                 </Border>
             </Grid>
 
-            <!-- Page overlays share a single top clearance and stack when both are open. -->
+            <!-- Page overlays share a single top clearance. -->
             <StackPanel x:Name="PageOverlays" VerticalAlignment="Top" Margin="16,58,16,0" Spacing="8">
+                <InfoBar
+                    x:Name="PwaStatusBanner"
+                    MaxWidth="640"
+                    HorizontalAlignment="Center"
+                    AutomationProperties.AutomationId="PwaStatusBanner"
+                    CornerRadius="8"
+                    IsOpen="False">
+                    <InfoBar.OpacityTransition>
+                        <ScalarTransition Duration="0:0:0.18" />
+                    </InfoBar.OpacityTransition>
+                    <InfoBar.ActionButton>
+                        <Button
+                            x:Name="PwaOpenButton"
+                            AutomationProperties.AutomationId="PwaOpenButton"
+                            Click="OnOpenPwaClick"
+                            Style="{StaticResource AccentButtonStyle}" />
+                    </InfoBar.ActionButton>
+                </InfoBar>
+
                 <controls:FindInPageBar
                     x:Name="FindBar"
                     HorizontalAlignment="Right"

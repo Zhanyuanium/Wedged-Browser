@@ -373,7 +373,33 @@ internal sealed partial class ExtensionHostService : IExtensionHostService
         {
             await view.EnsureCoreWebView2Async(await _host.EnvironmentAsync());
             var page = view.CoreWebView2;
-            _popups.Add(page, -1);
+            // WinUI owns the controller. Use the actual CSS viewport after the
+            // flyout is arranged, including any resize during initialization.
+            await page.AddScriptToExecuteOnDocumentCreatedAsync("""
+                if (window === window.top) {
+                    document.addEventListener("DOMContentLoaded", () => {
+                        const style = document.documentElement.style;
+                        const originalZoom = style.zoom;
+                        const fitPopup = () => {
+                            style.zoom = innerWidth < 340 ? innerWidth / 340 : originalZoom;
+                        };
+                        fitPopup();
+                        window.addEventListener("resize", fitPopup);
+                    }, { once: true });
+                }
+                """);
+            // A timed-out creation or ShowAt may never load the view. Only a
+            // displayed popup should be retained and run extension code.
+            view.Loaded += (_, _) =>
+            {
+                _popups.Add(page, -1);
+                try { page.Navigate(prefix + path.TrimStart('/')); }
+                catch (Exception ex)
+                {
+                    _popups.Remove(page);
+                    Debug.WriteLine(ex);
+                }
+            };
             view.Unloaded += (_, _) =>
             {
                 _popups.Remove(page);
@@ -394,7 +420,6 @@ internal sealed partial class ExtensionHostService : IExtensionHostService
                 }
                 catch (Exception ex) { Debug.WriteLine(ex); }
             };
-            page.Navigate(prefix + path.TrimStart('/'));
             return view;
         }
         catch

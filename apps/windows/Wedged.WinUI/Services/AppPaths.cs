@@ -17,12 +17,13 @@ internal static partial class AppPaths
     private static readonly string Local = Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
     private static readonly ApplicationData? PackageData = HasPackageIdentity() ? ApplicationData.Current : null;
 
+    private static readonly string LocalProfile = Path.Combine(Local, "Wedged");
     internal static string DefaultProfile { get; } = ResolveProfile();
     internal static string? PreviousCache => PackageData?.LocalCacheFolder.Path;
 
     private static string ResolveProfile()
     {
-        var profile = Path.Combine(Local, "Wedged");
+        var profile = LocalProfile;
         if (PreviousCache is not { } cache || File.Exists(Path.Combine(profile, "wedged.db"))) return profile;
         // Keep the original database, WAL and browser profile together on upgrade
         // from a package that virtualized AppData writes.
@@ -30,7 +31,8 @@ internal static partial class AppPaths
         return File.Exists(Path.Combine(previous, "wedged.db")) ? previous : profile;
     }
 
-    internal static string IconDirectory => Path.Combine(PackageData?.LocalFolder.Path ?? DefaultProfile, "PwaIcons");
+    // Even when the database still lives in a legacy LocalCache, Shell reads icons outside the package.
+    internal static string IconDirectory => Path.Combine(LocalProfile, "PwaIcons");
 
     internal static string Executable()
     {
