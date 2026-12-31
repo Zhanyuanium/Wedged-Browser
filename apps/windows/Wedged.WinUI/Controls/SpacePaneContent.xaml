@@ -22,17 +22,17 @@
                     HorizontalScrollBarVisibility="Hidden"
                     HorizontalScrollMode="Disabled"
                     VerticalScrollBarVisibility="Hidden">
-                    <ItemsRepeater x:Name="PinnedTabsRepeater">
+                    <ItemsRepeater x:Name="PinnedTabsRepeater" ManipulationMode="TranslateX,System">
                         <ItemsRepeater.ItemTemplate>
                             <DataTemplate x:DataType="controls:TabDisplayItem">
-                                <Button
+                                <controls:TabActionButton
                                     Padding="0"
                                     HorizontalAlignment="Stretch"
                                     VerticalAlignment="Stretch"
                                     AutomationProperties.Name="{x:Bind Title}"
                                     Background="{x:Bind PinnedTileBackground}"
                                     BorderThickness="0"
-                                    Click="OnTabClick"
+                                    Invoked="OnTabClick"
                                     CornerRadius="8"
                                     RightTapped="OnTabRightTapped"
                                     Style="{StaticResource SubtleButtonStyle}"
@@ -53,7 +53,7 @@
                                             Text="{x:Bind Monogram}"
                                             Visibility="{x:Bind MonogramVisibility}" />
                                     </Grid>
-                                </Button>
+                                </controls:TabActionButton>
                             </DataTemplate>
                         </ItemsRepeater.ItemTemplate>
                     </ItemsRepeater>
@@ -81,7 +81,8 @@
                     HorizontalScrollBarVisibility="Hidden"
                     HorizontalScrollMode="Disabled"
                     VerticalScrollBarVisibility="Auto">
-                    <Grid x:Name="ListExtent">
+                    <!-- Reserve horizontal touch for paging while the scroller owns vertical inertia. -->
+                    <Grid x:Name="ListExtent" ManipulationMode="TranslateX,System" Background="Transparent">
                         <StackPanel
                             x:Name="TabListSwipeArea"
                             VerticalAlignment="Bottom"
@@ -101,14 +102,14 @@
                                             PointerExited="OnRowExited"
                                             RightTapped="OnTabRightTapped"
                                             Tag="{x:Bind Id}">
-                                            <Button
+                                            <controls:TabActionButton
                                                 Padding="0"
                                                 HorizontalAlignment="Stretch"
                                                 VerticalAlignment="Stretch"
                                                 AutomationProperties.Name="{x:Bind Title}"
                                                 Background="Transparent"
                                                 BorderThickness="0"
-                                                Click="OnTabClick"
+                                                Invoked="OnTabClick"
                                                 CornerRadius="4"
                                                 Style="{StaticResource SubtleButtonStyle}"
                                                 Tag="{x:Bind Id}" />
@@ -154,22 +155,22 @@
                                                 <FontIcon Grid.Column="2" FontSize="12" Glyph="{x:Bind AudioGlyph}" Visibility="{x:Bind AudioVisibility}" />
                                                 <Ellipse Grid.Column="3" Width="6" Height="6" Fill="{x:Bind MemoryDotBrush}" Visibility="{x:Bind MemoryDotVisibility}" />
                                             </Grid>
-                                            <Button
+                                            <controls:TabActionButton
                                                 x:Name="CloseTabButton"
                                                 Margin="0,0,4,0"
                                                 HorizontalAlignment="Right"
                                                 VerticalAlignment="Center"
-                                                Click="OnCloseTabClick"
+                                                Invoked="OnCloseTabClick"
                                                 Style="{StaticResource WedgedInlineIconButtonStyle}"
                                                 Tag="{x:Bind Id}">
                                                 <FontIcon FontSize="11" Glyph="&#xE711;" />
-                                            </Button>
+                                            </controls:TabActionButton>
                                         </Grid>
                                     </DataTemplate>
                                 </ItemsRepeater.ItemTemplate>
                             </ItemsRepeater>
 
-                            <Button
+                            <controls:TabActionButton
                                 x:Name="NewTabActionButton"
                                 Height="38"
                                 Padding="12,0"
@@ -177,14 +178,14 @@
                                 HorizontalContentAlignment="Left"
                                 Background="Transparent"
                                 BorderThickness="0"
-                                Click="OnNewTabClick"
+                                Invoked="OnNewTabClick"
                                 Style="{StaticResource SubtleButtonStyle}"
                                 CornerRadius="4">
                                 <StackPanel Orientation="Horizontal" Spacing="10">
                                     <FontIcon FontSize="14" Foreground="{ThemeResource WedgedSecondaryTextBrush}" Glyph="&#xE710;" />
                                     <TextBlock x:Name="NewTabLabel" VerticalAlignment="Center" Foreground="{ThemeResource WedgedSecondaryTextBrush}" />
                                 </StackPanel>
-                            </Button>
+                            </controls:TabActionButton>
                         </StackPanel>
                     </Grid>
                 </ScrollViewer>

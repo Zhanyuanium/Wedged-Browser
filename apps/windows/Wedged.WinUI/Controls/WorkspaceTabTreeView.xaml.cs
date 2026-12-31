@@ -13,6 +13,9 @@ namespace Wedged.WinUI.Controls;
 public sealed partial class WorkspaceTabTreeView : UserControl
 {
     private readonly EdgeDissolveMask _edges;
+    private readonly Visual _workspace;
+    private readonly Visual _track;
+    private readonly InsetClip _railClip;
     private readonly List<(SpacePaneContent Pane, Visual Visual)> _panes = [];
     private readonly Dictionary<string, (SpacePaneContent Pane, Visual Visual)> _byId = [];
     private Func<string, IReadOnlyList<ContextMenuItem>>? _contextMenuProvider;
@@ -21,6 +24,8 @@ public sealed partial class WorkspaceTabTreeView : UserControl
     private ChromeInputMode _mode;
     private string _newTabAutomationId = "NewTabButton";
     private bool _showingMergedRows;
+    private bool _embedded;
+    private int _centerIndex;
     private float _progress;
     private int _activeIndex;
 
@@ -41,7 +46,33 @@ public sealed partial class WorkspaceTabTreeView : UserControl
     public int ActiveSpaceIndex => _activeIndex;
     public int SpaceCount => _panes.Count;
     internal bool CanPullList => ActivePane?.CanPullList == true;
-    internal void AnchorList(ListMotion motion) => ActivePane?.AnchorList(motion);
+    internal void PlaceList(in OnePanelGeometryFrame frame)
+    {
+        var motion = frame.ListMotion;
+        var margin = frame.PanelPadding;
+        // Keep both repeaters at a fixed measure while the rail turns. Crop
+        // the far edge, translating the bottom-aligned list with its toolbar.
+        if (motion.Dock == 1 && frame.VerticalColumnOpacity > 0 && motion.Rail < 1)
+        {
+            var dx = OnePanelGeometry.Column * frame.VerticalColumnOpacity;
+            var bottom = frame.PanelBounds.Height - motion.VerticalBottom;
+            var inset = (float)(margin.Bottom - bottom);
+            var dy = _position == AddressBarPosition.Bottom ? -inset : 0;
+            _workspace.Properties.InsertVector3("Translation", new Vector3(dx, dy, 0));
+            _railClip.RightInset = dx;
+            _railClip.TopInset = -dy;
+            _railClip.BottomInset = inset + dy;
+            margin = new Thickness(10, margin.Top, margin.Right, bottom);
+            motion = motion with { Top = motion.Top + dy };
+        }
+        else if (_railClip.RightInset > 0)
+        {
+            _workspace.Properties.InsertVector3("Translation", Vector3.Zero);
+            _railClip.RightInset = _railClip.TopInset = _railClip.BottomInset = 0;
+        }
+        if (Margin != margin) Margin = margin;
+        ActivePane?.AnchorList(motion);
+    }
 
     internal bool ScrollActiveListBy(double deltaY) => ActivePane?.ScrollActiveListBy(deltaY) == true;
 
@@ -52,7 +83,13 @@ public sealed partial class WorkspaceTabTreeView : UserControl
     public WorkspaceTabTreeView()
     {
         InitializeComponent();
-        _edges = new EdgeDissolveMask(PagingEdges, Orientation.Horizontal, SpacePagingTrack);
+        ElementCompositionPreview.SetIsTranslationEnabled(this, true);
+        _workspace = ElementCompositionPreview.GetElementVisual(this);
+        _railClip = _workspace.Compositor.CreateInsetClip();
+        _workspace.Clip = _railClip;
+        ElementCompositionPreview.SetIsTranslationEnabled(SpacePagingTrack, true);
+        _track = ElementCompositionPreview.GetElementVisual(SpacePagingTrack);
+        _edges = new EdgeDissolveMask(PagingEdges, Orientation.Horizontal, PagingViewport);
         var clipHost = ElementCompositionPreview.GetElementVisual(SpacePagingClipHost);
         clipHost.Clip = clipHost.Compositor.CreateInsetClip();
         SpacePagingClipHost.SizeChanged += (_, _) =>
@@ -143,34 +180,39 @@ public sealed partial class WorkspaceTabTreeView : UserControl
     public void SetContinuousSpaceProgress(float z)
     {
         _progress = z;
-        PlacePanes();
+        if (_centerIndex != (int)MathF.Round(z)) PlacePanes();
+        else TranslateTrack(PagingStrideDip);
     }
 
     public void ShowMergedRows(bool show, bool embedded)
     {
-        if (!show && !_showingMergedRows) return;
+        if (show == _showingMergedRows && embedded == _embedded) return;
         _showingMergedRows = show;
-        foreach (var (pane, _) in _panes)
-        {
-            pane.ShowMergedRow(show && pane.Visibility == Visibility.Visible, embedded);
-        }
+        _embedded = embedded;
+        foreach (var (pane, _) in _panes) pane.SetMergedPresentation(show || pane != ActivePane, embedded);
+    }
+
+    private void TranslateTrack(float stride)
+    {
+        _track.Properties.InsertVector3("Translation", new Vector3(-_progress * stride, 0, 0));
+        _edges.UpdatePaging(_progress, stride);
     }
 
     private void PlacePanes()
     {
         var stride = PagingStrideDip;
+        _centerIndex = (int)MathF.Round(_progress);
         for (var i = 0; i < _panes.Count; i++)
         {
             var (pane, visual) = _panes[i];
-            var delta = i - _progress;
-            // Keep adjacent viewports warm. Retain the active pane's geometry
-            // even during a scrub far beyond its immediate neighbors.
-            var visible = i == _activeIndex || MathF.Abs(delta) < 1.02f;
+            var visible = i == _activeIndex || Math.Abs(i - _centerIndex) <= 1;
             var visibility = visible ? Visibility.Visible : Visibility.Collapsed;
             if (pane.Visibility != visibility) pane.Visibility = visibility;
-            if (visible) visual.Properties.InsertVector3("Translation", new Vector3(delta * stride, 0, 0));
+            if (!visible) continue;
+            visual.Properties.InsertVector3("Translation", new Vector3(i * stride, 0, 0));
+            pane.SetMergedPresentation(_showingMergedRows || i != _activeIndex, _embedded);
         }
-        _edges.UpdatePaging(_progress, stride);
+        TranslateTrack(stride);
     }
 
     public void CollectPassthroughElements(

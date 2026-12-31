@@ -58,6 +58,8 @@ public static class WedgedStrings
     public static string NewWindow => Pick("新建窗口", "New Window");
     public static string OpenTabList => Pick("展开标签页", "Open Tab List");
     public static string CloseTabList => Pick("收起标签页", "Close Tab List");
+    public static string OpenSidebar => Pick("打开侧边栏", "Open Sidebar");
+    public static string CloseSidebar => Pick("收起侧边栏", "Close Sidebar");
     public static string OpenOrCloseTabList => Pick("展开 / 收起标签页", "Open / Close Tab List");
     public static string Settings => Pick("设置", "Settings");
 

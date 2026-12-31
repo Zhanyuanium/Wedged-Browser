@@ -5,7 +5,7 @@ using Wedged.WinUI.Contracts;
 namespace Wedged.WinUI.Controls;
 
 public sealed record PageMenuState(TabNodeSnapshot? Tab, AdblockSummary Adblock);
-public sealed record MoreMenuState(PageMenuState Page, bool PanelOpen, bool CanTogglePanel);
+public sealed record MoreMenuState(PageMenuState Page, bool IsWide, bool PanelOpen, bool CanTogglePanel);
 public sealed record BackHistoryMenuState(bool CanGoForward, bool CanGoBack, NavigationHistorySnapshot? History);
 
 /// <summary>Required handlers keep both page entry points and the toolbar on the same command paths.</summary>
@@ -90,7 +90,10 @@ public static class BrowserMenus
         menu.Items.Add(Item(WedgedStrings.History, "\uE81C", actions.History, "Ctrl+H"));
         menu.Items.Add(Item(WedgedStrings.Downloads, "\uE896", actions.Downloads, "Ctrl+J"));
         menu.Items.Add(new MenuFlyoutSeparator());
-        var toggle = Item(state.PanelOpen ? WedgedStrings.CloseTabList : WedgedStrings.OpenTabList,
+        var label = state.IsWide
+            ? (state.PanelOpen ? WedgedStrings.CloseSidebar : WedgedStrings.OpenSidebar)
+            : (state.PanelOpen ? WedgedStrings.CloseTabList : WedgedStrings.OpenTabList);
+        var toggle = Item(label,
             "\uE8A0", actions.TogglePanel, "Ctrl+S");
         toggle.IsEnabled = state.CanTogglePanel;
         menu.Items.Add(toggle);

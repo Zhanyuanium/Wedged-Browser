@@ -12,9 +12,51 @@ using Windows.UI;
 
 namespace Wedged.WinUI.Controls;
 
+// A native Button captures a finger on press and can synthesize Click before
+// the paging ancestor sees release. Leave touch to the tap/scroll recognizers.
+public sealed partial class TabActionButton : Button
+{
+    private bool _allowTap;
+    public event RoutedEventHandler? Invoked;
+
+    public TabActionButton()
+    {
+        Click += (_, e) => Invoked?.Invoke(this, e);
+        Tapped += (_, e) =>
+        {
+            if (e.PointerDeviceType != Microsoft.UI.Input.PointerDeviceType.Touch) return;
+            if (_allowTap) Invoked?.Invoke(this, e);
+            e.Handled = true;
+        };
+    }
+
+    protected override void OnPointerPressed(PointerRoutedEventArgs e)
+    {
+        _allowTap = e.Pointer.PointerDeviceType == Microsoft.UI.Input.PointerDeviceType.Touch;
+        if (!_allowTap) base.OnPointerPressed(e);
+    }
+
+    internal void CancelTap() => _allowTap = false;
+}
+
 internal readonly record struct MergedRowScroll(
     CompositionPropertySet Scroller, double RowContentY, double Gravity, double ViewportTopInStage,
-    double ViewportHeight, double RowHeight, double ScrollableHeight);
+    double ViewportHeight, double RowHeight, double ScrollableHeight)
+{
+    public void Follow(Visual visual, float x)
+    {
+        using var follow = visual.Compositor.CreateExpressionAnimation(
+            "Vector3(barX, Clamp(viewportTop + gravity + rowTop + scroller.Translation.Y, " +
+            "viewportTop, viewportTop + maxLocalY), 0)");
+        follow.SetReferenceParameter("scroller", Scroller);
+        follow.SetScalarParameter("barX", x);
+        follow.SetScalarParameter("viewportTop", (float)ViewportTopInStage);
+        follow.SetScalarParameter("gravity", (float)Gravity);
+        follow.SetScalarParameter("rowTop", (float)RowContentY);
+        follow.SetScalarParameter("maxLocalY", (float)Math.Max(0, ViewportHeight - RowHeight));
+        visual.StartAnimation("Translation", follow);
+    }
+}
 
 public sealed partial class SpacePaneContent : UserControl
 {
@@ -31,6 +73,10 @@ public sealed partial class SpacePaneContent : UserControl
     private int _activeIndex = -1;
     private string? _lastActiveId;
     private CapsuleFace? _mergedFace;
+    private Visual? _faceVisual;
+    private MergedRowScroll? _faceScroll;
+    private bool _showFace;
+    private bool _embedded;
     private AddressBarLayoutFrame? _placedFrame;
     private bool _alignOnLoad = true;
     private bool _revealAfterLayout;
@@ -110,8 +156,9 @@ public sealed partial class SpacePaneContent : UserControl
             }
             RefreshPinEdges();
             RefreshListEdges();
-            if (_style == AddressBarStyle.Integrated && IsHitTestVisible &&
-                TryGetActiveRowDockedBounds(this, out var bounds) && bounds != _lastMergedBounds)
+            if (_style != AddressBarStyle.Integrated) return;
+            PlaceMergedRow();
+            if (IsHitTestVisible && TryGetActiveRowDockedBounds(this, out var bounds) && bounds != _lastMergedBounds)
             {
                 _lastMergedBounds = bounds;
                 ScrollPositionChanged?.Invoke();
@@ -142,6 +189,7 @@ public sealed partial class SpacePaneContent : UserControl
     // as the two viewport edges move. Leave native scrolling and inertia intact.
     internal void AnchorList(ListMotion motion)
     {
+        if (_motion == motion) return;
         _motion = motion;
         if (motion.Moving)
             _anchorOffset ??= TabsScrollViewer.VerticalOffset;
@@ -309,10 +357,29 @@ public sealed partial class SpacePaneContent : UserControl
         }
         if (_space?.Id != space?.Id) _alignOnLoad = true;
         if (_space is { } old && space is not null && old.Id == space.Id &&
-            old.AccentHex == space.AccentHex && old.PinnedTabs.SequenceEqual(space.PinnedTabs) &&
-            old.TreeTabs.SequenceEqual(space.TreeTabs)) return;
+            old.AccentHex == space.AccentHex && SameRows(old.PinnedTabs, space.PinnedTabs) &&
+            SameRows(old.TreeTabs, space.TreeTabs))
+        {
+            _space = space;
+            return;
+        }
         _space = space;
         RebuildItems();
+    }
+
+    // Losing global focus only changes the timestamp and IsActive. The pane
+    // still shows its own selection, including on the return swipe.
+    private bool SameRows(IReadOnlyList<TabNodeSnapshot> before, IReadOnlyList<TabNodeSnapshot> after)
+    {
+        if (before.Count != after.Count) return false;
+        for (var i = 0; i < after.Count; i++)
+        {
+            var tab = after[i];
+            if (tab.IsActive && tab.Id != _lastActiveId) return false;
+            if (before[i] != tab && before[i] != tab with
+                { IsActive = before[i].IsActive, LastActiveUnixMs = before[i].LastActiveUnixMs }) return false;
+        }
+        return true;
     }
 
     private void RebuildItems()
@@ -330,7 +397,7 @@ public sealed partial class SpacePaneContent : UserControl
             // pane's selection when the core switches before the spring settles.
             var tabs = space.TreeTabs.Concat(space.PinnedTabs);
             active = tabs.FirstOrDefault(t => t.IsActive);
-            if (active is null && _style == AddressBarStyle.Integrated)
+            if (active is null)
                 active = tabs.FirstOrDefault(t => t.Id == _lastActiveId) ?? tabs.MaxBy(t => t.LastActiveUnixMs);
             if (active is not null) _lastActiveId = active.Id;
             foreach (var tab in space.PinnedTabs)
@@ -340,7 +407,8 @@ public sealed partial class SpacePaneContent : UserControl
             foreach (var tab in space.TreeTabs)
             {
                 if (tab == active) _activeIndex = rows.Count;
-                rows.Add(new TabDisplayItem(tab, accent, tab == active && _style == AddressBarStyle.Integrated));
+                rows.Add(new TabDisplayItem(tab == active ? tab with { IsActive = true } : tab,
+                    accent, tab == active && _style == AddressBarStyle.Integrated));
             }
         }
         var integrated = _style == AddressBarStyle.Integrated;
@@ -350,7 +418,14 @@ public sealed partial class SpacePaneContent : UserControl
         PinnedActiveSlot.Visibility = pinnedActive ? Visibility.Visible : Visibility.Collapsed;
         if (integrated && active is not null)
         {
-            _mergedFace ??= new CapsuleFace { IsHitTestVisible = false, Visibility = Visibility.Collapsed };
+            if (_mergedFace is null)
+            {
+                _mergedFace = new CapsuleFace { IsHitTestVisible = false };
+                ElementCompositionPreview.SetIsTranslationEnabled(_mergedFace, true);
+                _faceVisual = ElementCompositionPreview.GetElementVisual(_mergedFace);
+            }
+            _mergedFace.Visibility = Visibility.Visible;
+            _mergedFace.Opacity = _showFace ? 1 : 0;
             var slot = pinnedActive ? PinnedActiveSlot : ListActiveSlot;
             if (_mergedFace.Parent != slot)
             {
@@ -362,6 +437,8 @@ public sealed partial class SpacePaneContent : UserControl
         }
         else if (_mergedFace is not null)
         {
+            _faceVisual?.StopAnimation("Translation");
+            _faceScroll = null;
             _mergedFace.Visibility = Visibility.Collapsed;
             (_mergedFace.Parent as Canvas)?.Children.Remove(_mergedFace);
         }
@@ -394,24 +471,37 @@ public sealed partial class SpacePaneContent : UserControl
         }
     }
 
-    // A virtualized tree row can be offscreen. Paint at the same clamped
-    // viewport coordinates used by the live address bar, outside the repeater.
-    internal void ShowMergedRow(bool show, bool embedded)
+    // Keep the active face measured even when the live editor covers its
+    // slot. A swipe transfers ownership before the first track translation.
+    internal void SetMergedPresentation(bool show, bool embedded)
     {
-        if (_mergedFace is null) return;
-        if (!show || _mergedFace.Parent is not Canvas slot || !TryGetActiveRowDockedBounds(slot, out var bounds))
+        _showFace = show;
+        _embedded = embedded;
+        if (_mergedFace is null || _mergedFace.Parent is null) return;
+        _mergedFace.Opacity = show ? 1 : 0;
+        PlaceMergedRow();
+    }
+
+    private void PlaceMergedRow()
+    {
+        if (_mergedFace?.Parent is not Canvas slot || _faceVisual is null ||
+            !TryGetActiveRowDockedBounds(slot, out var bounds)) return;
+        var scroll = GetMergedRowScroll(0);
+        if (_faceScroll != scroll)
         {
-            _mergedFace.Visibility = Visibility.Collapsed;
-            return;
+            _faceScroll = scroll;
+            if (scroll is { } row) row.Follow(_faceVisual, 0);
+            else _faceVisual.StopAnimation("Translation");
         }
-        var frame = new AddressBarLayoutFrame(bounds, 4, 0, 1, 0, embedded, default, false);
+        if (scroll is null)
+            _faceVisual.Properties.InsertVector3("Translation", new System.Numerics.Vector3(0, (float)bounds.Y, 0));
+        bounds.Y = 0;
+        var frame = new AddressBarLayoutFrame(bounds, 4, 0, 1, 0, _embedded, default, false);
         if (_placedFrame != frame)
         {
             _placedFrame = frame;
-            Canvas.SetTop(_mergedFace, bounds.Y);
             _mergedFace.Place(frame, bounds.X, bounds.Width, false, _mode, overList: true);
         }
-        _mergedFace.Visibility = Visibility.Visible;
     }
 
     public void CollectPassthroughElements(List<FrameworkElement> unclipped, List<FrameworkElement> clipped)

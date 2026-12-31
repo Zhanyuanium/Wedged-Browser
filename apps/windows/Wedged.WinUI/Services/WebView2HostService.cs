@@ -22,7 +22,10 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         public WebView2? Control { get; } = control;
         public NavigationHistorySnapshot? Restore;
         public double Scroll;
+        public double ScrollRange;
         public bool Loading;
+        public bool HasDocument;
+        public bool DomReady;
         public bool IsComposing;
         public bool Closed;
         public int NavigationVersion;
@@ -36,6 +39,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
     private readonly Dictionary<string, Tab> _tabs = new();
     private readonly Dictionary<string, LocalProjectInfo> _projects = new();
     private readonly SemaphoreSlim _transition = new(1);
+    private readonly WebViewProcessLifetime _lifetime;
     private readonly DispatcherQueueTimer _timer;
     private Task<CoreWebView2Environment>? _environmentTask;
     private Task? _initialization;
@@ -46,6 +50,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
     private CompositionRoundedRectangleGeometry? _geometry;
     private XamlRoot? _root;
     private Tab? _active;
+    private string? _requestedTab;
     private readonly record struct ChromeClearance(double TopLayout, double TopFixed, double BottomLayout, double BottomFixed);
     private ChromeClearance _clearance;
     private float _radius;
@@ -108,6 +113,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         _core = core;
         CustomUserDataFolder = directory == null ? null : Path.GetFullPath(directory);
         UserDataFolder = CustomUserDataFolder ?? Path.Combine(AppPaths.DefaultProfile, "UserData");
+        _lifetime = new WebViewProcessLifetime(UserDataFolder);
         foreach (var project in core.GetViewModel().LocalProjects) _projects[project.VirtualHost] = project;
         _previewTimer = _viewport.DispatcherQueue.CreateTimer();
         _previewTimer.IsRepeating = false;
@@ -135,10 +141,6 @@ internal sealed partial class WebView2HostService : IWebViewHostService
             Resize();
             if (_active != null) SchedulePreview(_active, 250);
         };
-        _viewport.LayoutUpdated += (_, _) =>
-        {
-            if (_active?.Controller != null) Resize();
-        };
         WireInput();
     }
 
@@ -153,6 +155,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
     private async Task<CoreWebView2Environment> CreateEnvironmentAsync()
     {
         Directory.CreateDirectory(UserDataFolder);
+        _lifetime.Acquire();
         return await CoreWebView2Environment.CreateWithOptionsAsync(null, UserDataFolder, new CoreWebView2EnvironmentOptions
         {
             AreBrowserExtensionsEnabled = true,
@@ -224,7 +227,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
             controller.IsVisible = false;
             try
             {
-                if (activate) controller.RootVisualTarget = _slot;
+                if (activate && _active == null) controller.RootVisualTarget = _slot;
                 WireFocus(controller);
                 return new Tab(id, controller.CoreWebView2, controller, null);
             }
@@ -241,7 +244,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
                 hostVisual.Clip = hostVisual.Compositor.CreateGeometricClip(_geometry);
             }
         }
-        var view = new WebView2();
+        var view = new WebView2 { Opacity = 0, IsHitTestVisible = false };
         _viewport.Children.Add(view);
         try
         {
@@ -261,17 +264,12 @@ internal sealed partial class WebView2HostService : IWebViewHostService
 
     internal async Task OpenAsync(string tabId, string url, bool activate)
     {
+        if (activate) _requestedTab = tabId;
         await _transition.WaitAsync();
         try
         {
-            if (_disposed) return;
+            if (_disposed || (activate && _requestedTab != tabId)) return;
             if (_active?.Id == tabId) return;
-            if (activate && _active is { } previous)
-            {
-                await RefreshBeforeDetachAsync(previous);
-                if (_disposed) return;
-                Detach();
-            }
             var created = !_tabs.TryGetValue(tabId, out var tab);
             if (tab == null)
             {
@@ -286,6 +284,14 @@ internal sealed partial class WebView2HostService : IWebViewHostService
                     await InstrumentAsync(tab);
                     tab.Page.ContentLoading += (_, _) =>
                     {
+                        // The extension probe uses this same controller. Keep it
+                        // hidden until the first real document replaces the probe.
+                        if (!_disposed && !tab.Closed && !tab.HasDocument)
+                        {
+                            tab.HasDocument = true;
+                            if (_active == tab) ShowDocument(tab);
+                        }
+                        tab.DomReady = false;
                         tab.AppliedClearance = null;
                         tab.IsComposing = false;
                     };
@@ -314,14 +320,24 @@ internal sealed partial class WebView2HostService : IWebViewHostService
                     throw;
                 }
             }
-            if (activate) _active = tab;
             if (tab.Page.IsSuspended) tab.Page.Resume();
             tab.Page.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal;
-            if (activate && tab.Control != null && !created) _viewport.Children.Add(tab.Control);
-            if (activate && tab.Controller is { } controller)
+            if (activate && _requestedTab != tabId)
             {
-                if (!created) controller.RootVisualTarget = _slot;
-                controller.IsVisible = true;
+                activate = false;
+                if (tab.Control != null) _viewport.Children.Remove(tab.Control);
+            }
+            if (activate)
+            {
+                // Keep the previous surface through controller creation and
+                // extension setup. Swap both visuals in the same UI turn.
+                if (_active is { } previous && GetCachedTabPreviewPng(previous.Id) == null)
+                    _ = CaptureTabPreviewPngAsync(previous.Id);
+                Detach();
+                _active = tab;
+                if (!created && tab.Control != null) _viewport.Children.Add(tab.Control);
+                if (tab.Controller != null) tab.Controller.RootVisualTarget = _slot;
+                if (tab.HasDocument) ShowDocument(tab);
             }
             Resize();
             if (created && tab.Page.Source.StartsWith("chrome-extension://", StringComparison.Ordinal) &&
@@ -348,6 +364,16 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         }
         catch (Exception) when (_disposed) { }
         finally { _transition.Release(); }
+    }
+
+    private static void ShowDocument(Tab tab)
+    {
+        if (tab.Controller != null) tab.Controller.IsVisible = true;
+        if (tab.Control is { } view)
+        {
+            view.Opacity = 1;
+            view.IsHitTestVisible = true;
+        }
     }
 
     private void Detach()
@@ -551,7 +577,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
     private async Task SyncClearanceAsync(Tab tab)
     {
         var clearance = _clearance;
-        if (tab.AppliedClearance == clearance || tab.Loading ||
+        if (tab.AppliedClearance == clearance || (tab.Loading && !tab.DomReady) ||
             tab.Closed || _disposed || !IsNavigablePage(tab.Page.Source)) return;
         if (tab.AppliedClearance == null && clearance == default) return;
         // Mark in-flight writes too. A new document invalidates the cached value.
@@ -563,63 +589,88 @@ internal sealed partial class WebView2HostService : IWebViewHostService
             (() => {
                 const root = document.documentElement, body = document.body;
                 if (!root || !body) return false;
-                const layout = {{layout}}, fixed = {{fixedInsets}};
+                const layout = {{layout}};
+                let fixed = {{fixedInsets}};
                 const previous = document.adoptedStyleSheets.find(s => s.wedgedClearance);
-                const setInsets = sheet => {
-                    const style = sheet.cssRules[0].style;
-                    style.setProperty('--wedged-top-clearance', fixed.top + 'px');
-                    style.setProperty('--wedged-bottom-clearance', fixed.bottom + 'px');
-                };
-                // Keep the layout rules and transition targets mounted across toolbar morphs.
-                const last = previous?.wedgedClearance;
-                if (last && last.top === layout.top && last.bottom === layout.bottom) {
-                    setInsets(previous);
-                    return true;
+                if (previous) {
+                    const last = previous.wedgedClearance;
+                    if (last.top === layout.top && last.bottom === layout.bottom) {
+                        last.setInsets(fixed);
+                        return true;
+                    }
+                    last.dispose();
                 }
-                if (previous) document.adoptedStyleSheets = document.adoptedStyleSheets.filter(s => s !== previous);
-                for (const edge of ['top', 'bottom']) {
-                    const attr = 'data-wedged-' + edge + '-inset';
+                if (!layout.top && !layout.bottom && !fixed.top && !fixed.bottom) return true;
+
+                const sheet = new CSSStyleSheet();
+                const attr = 'data-wedged-inset';
+                let timer;
+                function setInsets(next) {
+                    fixed = next;
+                    const style = sheet.cssRules[0].style;
+                    for (const edge of ['top', 'bottom'])
+                        style.setProperty('--wedged-' + edge + '-clearance', fixed[edge] + 'px');
+                }
+                function reset() {
                     for (const el of document.querySelectorAll('[' + attr + ']')) el.removeAttribute(attr);
                 }
-                const topLimit = Math.max(layout.top, fixed.top);
-                const bottomLimit = Math.max(layout.bottom, fixed.bottom);
-                if (!topLimit && !bottomLimit) return true;
-                const rootStyle = getComputedStyle(root), bodyStyle = getComputedStyle(body);
-                let rules = ':root {}';
-                for (const [edge, inset] of Object.entries(layout)) {
-                    if (!inset) continue;
-                    const pad = parseFloat(bodyStyle['padding-' + edge]) || 0;
-                    const scrollPad = parseFloat(rootStyle['scroll-padding-' + edge]) || 0;
-                    rules += ':root { scroll-padding-' + edge + ':' +
-                        Math.max(scrollPad, inset) + 'px !important; }' +
-                        'body { padding-' + edge + ':' + (pad + inset) + 'px !important; }';
+                function measure() {
+                    // A media query can replace the navigation without changing
+                    // the browser insets. Measure the author's unmodified layout.
+                    const atEnd = scrollY > 0 && scrollY + innerHeight >= root.scrollHeight - 1;
+                    sheet.disabled = true;
+                    reset();
+                    const rootStyle = getComputedStyle(root), bodyStyle = getComputedStyle(body);
+                    let rules = ':root {}';
+                    for (const [edge, inset] of Object.entries(layout)) {
+                        if (!inset) continue;
+                        const pad = parseFloat(bodyStyle['padding-' + edge]) || 0;
+                        const scrollPad = parseFloat(rootStyle['scroll-padding-' + edge]) || 0;
+                        rules += ':root { scroll-padding-' + edge + ':' +
+                            Math.max(scrollPad, inset) + 'px !important; }' +
+                            'body { padding-' + edge + ':' + (pad + inset) + 'px !important; }';
+                    }
+                    // Shift each edge's stack as a unit, retaining the site's gaps.
+                    // Sticky elements may not have reached the edge yet.
+                    const rulesByOffset = new Set();
+                    const controls = [];
+                    for (const el of body.querySelectorAll('*')) {
+                        const style = getComputedStyle(el);
+                        if (style.position !== 'fixed' && style.position !== 'sticky') continue;
+                        const rect = el.getBoundingClientRect();
+                        if (!rect.height || rect.height >= innerHeight / 2) continue;
+                        const top = parseFloat(style.top), bottom = parseFloat(style.bottom);
+                        const edge = Number.isNaN(top) || bottom < top ? 'bottom' : 'top';
+                        const offset = edge === 'top' ? top : bottom;
+                        const inset = Math.max(layout[edge], fixed[edge]);
+                        // Include controls stacked immediately above a navigation bar.
+                        if (!Number.isFinite(offset) || offset < 0 || offset >= 2 * inset) continue;
+                        if (style.position === 'fixed' && el.computedStyleMap().get(edge).toString() === 'auto') continue;
+                        const key = edge + '-' + offset;
+                        rulesByOffset.add('[' + attr + '="' + key + '"] {' + edge +
+                            ':calc(' + offset + 'px + var(--wedged-' + edge + '-clearance)) !important;}');
+                        controls.push([el, key]);
+                    }
+                    for (const [el, key] of controls) el.setAttribute(attr, key);
+                    sheet.replaceSync(rules + [...rulesByOffset].join(''));
+                    setInsets(fixed);
+                    sheet.disabled = false;
+                    if (atEnd) scrollTo({top: root.scrollHeight, behavior: 'instant'});
                 }
-                rules += `
-                    [data-wedged-top-inset] { top: var(--wedged-top-clearance) !important; }
-                    [data-wedged-bottom-inset] { bottom: var(--wedged-bottom-clearance) !important; }
-                    [data-wedged-top-inset], [data-wedged-bottom-inset] {
-                        transition: top 180ms cubic-bezier(0.2, 0.8, 0.2, 1), bottom 180ms cubic-bezier(0.2, 0.8, 0.2, 1) !important;
-                    }`;
-                // Read layout once before marking either edge.
-                const controls = [];
-                for (const el of body.querySelectorAll('*')) {
-                    const style = getComputedStyle(el);
-                    if (style.position !== 'fixed' && style.position !== 'sticky') continue;
-                    const top = parseFloat(style.top), bottom = parseFloat(style.bottom);
-                    const rect = el.getBoundingClientRect();
-                    if (rect.height <= 0 || rect.height >= innerHeight / 2) continue;
-                    if (top >= 0 && top < topLimit && rect.top < topLimit && rect.bottom > 0)
-                        controls.push([el, 'top']);
-                    else if (style.position === 'fixed' && bottom >= 0 && bottom < bottomLimit &&
-                             rect.bottom > innerHeight - bottomLimit && rect.top < innerHeight)
-                        controls.push([el, 'bottom']);
+                function resized() {
+                    clearTimeout(timer);
+                    timer = setTimeout(measure, 150);
                 }
-                for (const [el, edge] of controls) el.setAttribute('data-wedged-' + edge + '-inset', '');
-                const sheet = new CSSStyleSheet();
-                sheet.wedgedClearance = layout;
-                sheet.replaceSync(rules);
-                setInsets(sheet);
+                function dispose() {
+                    clearTimeout(timer);
+                    removeEventListener('resize', resized);
+                    reset();
+                    document.adoptedStyleSheets = document.adoptedStyleSheets.filter(s => s !== sheet);
+                }
+                sheet.wedgedClearance = {...layout, setInsets, dispose};
                 document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+                measure();
+                addEventListener('resize', resized);
                 return true;
             })()
             """;
@@ -687,9 +738,9 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         }
     }
 
-    private async Task TrySaveAsync(Tab tab)
+    private async Task TrySaveAsync(Tab tab, int timeoutMs = 250)
     {
-        try { await SaveAsync(tab).WaitAsync(TimeSpan.FromMilliseconds(250)); }
+        try { await SaveAsync(tab).WaitAsync(TimeSpan.FromMilliseconds(timeoutMs)); }
         catch (Exception ex) { Debug.WriteLine(ex); }
     }
 
@@ -755,10 +806,13 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         _previewTimer.Stop();
         _timer.Stop();
         _timer.Tick -= PolicyTick;
+        var drain = App.CurrentApp.PlatformServices?.Pwa is PwaService { HasWindows: true }
+            ? Task.CompletedTask : _lifetime.DrainAsync(_environment);
         // Never queue shutdown behind a renderer or a pending transition.
         if (_active is { } active && _transition.CurrentCount != 0)
-            await TrySaveAsync(active);
-        _active = null;
+            await TrySaveAsync(active, 55);
+        try { Detach(); }
+        catch (Exception ex) { Debug.WriteLine(ex); }
         foreach (var tab in _tabs.Values.ToArray())
         {
             try { Release(tab); }
@@ -778,5 +832,6 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         _slot = null;
         _geometry?.Dispose();
         _geometry = null;
+        await drain;
     }
 }

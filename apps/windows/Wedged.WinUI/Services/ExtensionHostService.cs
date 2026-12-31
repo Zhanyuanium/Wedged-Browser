@@ -463,10 +463,39 @@ internal sealed partial class ExtensionHostService : IExtensionHostService
                     $$"""{"name":"wedgedPort","executionContextId":{{id}}}""");
                 await EvaluateAsync(page, id, """
                     (() => {
-                      const port = chrome.runtime.connect({name:'wedged.registry.v1'});
-                      port.onMessage.addListener(m => wedgedPort(JSON.stringify(m)));
-                      globalThis.wedgedReply = data => port.postMessage(data);
-                      port.postMessage({kind:'ready',popup:false});
+                      // A Manifest V3 worker can go idle while its document
+                      // remains alive. Reopen its registry channel on resume.
+                      let port;
+                      function connect() {
+                        if (port || !chrome.runtime?.id) return;
+                        port = chrome.runtime.connect({name:'wedged.registry.v1'});
+                        port.onDisconnect.addListener(() => { port = null; });
+                        port.onMessage.addListener(m => wedgedPort(JSON.stringify(m)));
+                        port.postMessage({kind:'ready',popup:false});
+                      }
+                      globalThis.wedgedReply = data => port?.postMessage(data);
+                      connect();
+                      document.addEventListener('visibilitychange', () => {
+                        if (!document.hidden) connect();
+                      });
+                      document.addEventListener('resume', connect);
+
+                      // Dark Reader's document_start fallback is a temporary
+                      // full-page paint. A lost worker handshake can strand
+                      // it even after the document has finished loading.
+                      if (chrome.runtime.getManifest().name !== 'Dark Reader') return;
+                      function recover() {
+                        const fallback = document.querySelector('style.darkreader--fallback');
+                        if (!fallback || document.querySelector('.darkreader:not(.darkreader--fallback)') ||
+                            document.documentElement.hasAttribute('data-darkreader-mode')) return;
+                        connect();
+                        // Leave any subsequent dynamic theme entirely to the
+                        // extension. Never edit the site's own stylesheets.
+                        fallback.remove();
+                      }
+                      const loaded = () => setTimeout(recover, 2500);
+                      if (document.readyState === 'complete') loaded();
+                      else window.addEventListener('load', loaded, {once:true});
                     })()
                     """);
             }

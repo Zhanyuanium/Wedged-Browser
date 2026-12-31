@@ -111,6 +111,10 @@ public sealed partial class ParallaxViewportStage : UserControl
     internal ImageSource? IncomingImage(int delta) =>
         (delta > 0 ? NextPreviewImage : PrevPreviewImage).Source;
 
+    internal ImageSource? CachedImage(string id, IWebViewHostService? host) =>
+        _decoded.TryGetValue(id, out var entry) && entry.Bytes == host?.GetCachedTabPreviewPng(id)
+            ? entry.Image : null;
+
     public void BeginScrub(
         TabNodeSnapshot? prevTab,
         TabNodeSnapshot? nextTab,
