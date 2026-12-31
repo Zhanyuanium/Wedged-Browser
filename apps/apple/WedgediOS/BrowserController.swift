@@ -210,19 +210,9 @@ final class BrowserController: UIViewController {
             top: safe.minY + top, left: max(0, safe.minX - pool.frame.minX),
             bottom: view.bounds.maxY - safe.maxY + bottom, right: max(0, pool.frame.maxX - safe.maxX))
         let showTop = workspace == nil && chrome.status.height > 0 && view.bounds.height > view.bounds.width
+        let documentTop = safe.minY + (covered ? layout.documentTop : 0)
         for surface in pool.live.values {
-            surface.statusBackdrop.place(over: surface.web, height: showTop ? safe.minY : 0)
-            guard surface.web.obscuredContentInsets != insets else { continue }
-            // WebKit moves fixed/sticky content with obscuredContentInsets.
-            // The scroll view uses .never, so also make both document edges
-            // reachable without moving a reader who is already mid-page.
-            let scroll = surface.web.scrollView
-            let atLeft = abs(scroll.contentOffset.x + scroll.adjustedContentInset.left) < 1
-            let atTop = abs(scroll.contentOffset.y + scroll.adjustedContentInset.top) < 1
-            surface.web.obscuredContentInsets = insets
-            scroll.contentInset = insets
-            if atLeft { scroll.contentOffset.x = -insets.left }
-            if atTop { scroll.contentOffset.y = -insets.top }
+            surface.setClearance(insets, documentTop: documentTop, showTop: showTop)
         }
     }
 

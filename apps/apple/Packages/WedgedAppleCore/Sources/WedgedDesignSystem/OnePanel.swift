@@ -18,6 +18,12 @@ import WedgedMotion
 @MainActor @Observable public final class PanelState {
     public var model: BrowserViewModel? {
         didSet {
+            if oldValue?.spaces.map(\.name) != model?.spaces.map(\.name) {
+                let font = PanelFont.systemFont(ofSize: 13, weight: .medium)
+                widestSpace = model?.spaces.reduce(CGFloat.zero) { width, space in
+                    max(width, (space.name as NSString).size(withAttributes: [.font: font]).width)
+                } ?? 0
+            }
             if oldValue?.spaces.count != model?.spaces.count {
                 let ids = Set(model?.spaces.map(\.id) ?? [])
                 offsets = offsets.filter { ids.contains($0.key) }
@@ -26,6 +32,7 @@ import WedgedMotion
             }
         }
     }
+    fileprivate private(set) var widestSpace: CGFloat = 0
     // Measure once per short address. Never feed the animated text frame back into layout.
     @ObservationIgnored private var measuredLabel: (label: AddressLabel, width: CGFloat)?
     private var compactWidth: CGFloat {
@@ -104,8 +111,10 @@ import WedgedMotion
             activePin: model?.selected?.isPinned == true, expansion: expansion, compactWidth: shrink > 0 && !focused ? compactWidth : 80)
     }
     #if os(macOS)
+        fileprivate typealias PanelFont = NSFont
         static let desktop = true
     #else
+        fileprivate typealias PanelFont = UIFont
         static let desktop = false
     #endif
     public var canResize: Bool { wide && actions?.store.sidebarCollapsible == true }
@@ -114,7 +123,7 @@ import WedgedMotion
     fileprivate var dividerInteractive: Bool { canResize && (Self.desktop || dock.docked) }
     public var showStrip: Bool {
         let g = layout
-        return g.sideStrip != nil || (g.minimized < 0.5 && (open > 0 || top))
+        return g.hasStrip && (g.sideStrip != nil || g.minimized < 0.5)
     }
     public func hits(_ p: CGPoint) -> Bool {
         let g = layout
@@ -364,23 +373,12 @@ private struct SpaceStrip: View {
     let state: PanelState
     let model: BrowserViewModel
     let g: PanelLayout
-    private let full: Bool
-
-    // Measure titles when the strip is configured, outside the view update
-    // driven by the paging progress.
-    init(state: PanelState, model: BrowserViewModel, g: PanelLayout) {
-        self.state = state
-        self.model = model
-        self.g = g
-        let available = (g.vertical ? g.strip.width : g.stripStep) - 8
-        #if os(macOS)
-            let font = NSFont.systemFont(ofSize: 13, weight: .medium)
-        #else
-            let font = UIFont.systemFont(ofSize: 13, weight: .medium)
-        #endif
-        full = model.spaces.allSatisfy {
-            ($0.name as NSString).size(withAttributes: [.font: font]).width <= available
-        }
+    // Bound the working set by the longest possible viewport, independent
+    // of the animated clip. Folding must never insert or remove a button.
+    private func indices(around position: CGFloat) -> ClosedRange<Int> {
+        let radius = Int(ceil(max(state.safe.height, state.safe.width) / 88)) + 1
+        let center = min(model.spaces.count, max(0, Int(position.rounded())))
+        return max(0, center - radius)...min(model.spaces.count, center + radius)
     }
 
     var body: some View {
@@ -389,32 +387,32 @@ private struct SpaceStrip: View {
         let step = g.stripStep
         let position =
             state.spaces?.position ?? CGFloat(model.spaces.firstIndex { $0.id == model.activeSpaceId } ?? 0)
+        let full = state.widestSpace <= g.stripCell - 8
         ZStack {
             Capsule().fill(Color.accentColor.opacity(0.19))
-                .frame(width: vertical ? g.strip.width : min(g.strip.width - 6, step), height: 38)
+                .frame(width: g.stripCell, height: 38)
                 .offset(y: g.stripOffset)
-            ForEach(0...model.spaces.count, id: \.self) { index in
-                let d = (CGFloat(index) - position) * step + g.stripOffset
-                if abs(d) < (length + step) / 2 {
-                    Group {
-                        if index == model.spaces.count {
-                            Button("New Space", systemImage: "plus") { state.actions?.newSpace() }.labelStyle(
-                                .iconOnly)
-                        } else {
-                            let space = model.spaces[index]
-                            Button {
-                                if space.id == model.activeSpaceId {
-                                    state.actions?.handle(.tabs)
-                                } else {
-                                    state.actions?.switchSpace(space.id)
-                                }
-                            } label: {
-                                Text(full ? space.name : String(space.name.prefix(1))).lineLimit(1)
-                                    .frame(width: vertical ? g.strip.width : step, height: 42).contentShape(Rectangle())
-                            }.accessibilityLabel(space.name).help(space.name)
-                        }
-                    }.offset(x: vertical ? 0 : d, y: vertical ? d : 0)
-                }
+            ForEach(indices(around: position), id: \.self) { index in
+                let point = g.stripPosition(CGFloat(index) - position)
+                Group {
+                    if index == model.spaces.count {
+                        Button("New Space", systemImage: "plus") { state.actions?.newSpace() }
+                            .labelStyle(.iconOnly)
+                    } else {
+                        let space = model.spaces[index]
+                        Button {
+                            if space.id == model.activeSpaceId {
+                                state.actions?.handle(.tabs)
+                            } else {
+                                state.actions?.switchSpace(space.id)
+                            }
+                        } label: {
+                            Text(full ? space.name : String(space.name.prefix(1))).lineLimit(1)
+                                .frame(width: g.stripCell, height: 42).contentShape(Rectangle())
+                        }.accessibilityLabel(space.name).help(space.name)
+                    }
+                }.offset(x: point.x, y: point.y)
+                    .accessibilityHidden(abs(vertical ? point.y : point.x) >= (length + step) / 2)
             }
         }.buttonStyle(.plain).font(.system(size: 13, weight: .medium))
             .frame(width: g.strip.width, height: g.strip.height)
@@ -423,7 +421,13 @@ private struct SpaceStrip: View {
                 (CGFloat(model.spaces.count) - position) * step + (step - length) / 2 + g.stripOffset, vertical: vertical
             )
             .clipped().contentShape(Rectangle())
-            .background { Capsule().fill(.clear).glassEffect().opacity(1 - min(1, g.turn * 2)) }
+            .background {
+                // Keep glass at its resting size. Only transform the shell,
+                // never stretch the material to the height of the rail.
+                Capsule().fill(.clear).frame(width: g.stripShellWidth, height: 44)
+                    .glassEffect().scaleEffect(x: g.strip.width / g.stripShellWidth, y: 1)
+                    .opacity(1 - min(1, g.turn * 2))
+            }
             .scaleEffect(g.sideStrip != nil || g.top ? 1 : max(0.001, g.openness * 2 - 1))
             .position(x: g.strip.midX, y: g.strip.midY)
     }
@@ -456,9 +460,9 @@ public struct OnePanel<Page: View, Browser: View>: View {
                     .overlay(alignment: .leading) {
                         if g.sideStrip == nil {
                             Rectangle().fill(.primary.opacity(0.055)).frame(width: g.rail.width)
-                                #if os(macOS)
-                                .overlay(alignment: .trailing) { Divider() }
-                                #endif
+                                .overlay(alignment: .trailing) {
+                                    Rectangle().fill(.separator).frame(width: 1).frame(maxHeight: .infinity)
+                                }
                                 .clipped()
                         }
                     }.clipShape(shape).at(g.panel).allowsHitTesting(false)
@@ -482,12 +486,14 @@ public struct OnePanel<Page: View, Browser: View>: View {
                     }.buttonStyle(.plain).accessibilityLabel("Close Tab List").at(g.handle).accessibilityHidden(
                         g.openness == 0)
                 }
-                if state.dividerInteractive && (PanelState.desktop || !g.vertical) {
+                if state.dividerInteractive {
                     Capsule().fill(.secondary.opacity(0.45)).frame(width: 4, height: 42)
-                        .at(g.divider).accessibilityLabel("Resize Tab List")
+                        .at(g.divider).opacity(1 - g.turn).accessibilityLabel("Resize Tab List")
                 }
                 toolbar(model, g)
                     .opacity(g.sideStrip != nil ? 1 : state.focused ? 0 : 1 - g.minimized)
+                    .allowsHitTesting(g.sideStrip != nil || g.minimized < 0.5)
+                    .accessibilityHidden(g.sideStrip == nil && g.minimized >= 0.5)
                 if state.focused {
                     Rectangle().fill(.ultraThinMaterial).contentShape(Rectangle())
                         .onTapGesture { actions?.handle(.dismiss) }
@@ -519,13 +525,15 @@ public struct OnePanel<Page: View, Browser: View>: View {
                 if forward && !g.vertical { Button("Forward", systemImage: "chevron.forward") { actions?.go(1) } }
                 ForEach(titles.indices, id: \.self) { i in Button(titles[i]) { actions?.go(-1 - i) } }
             }.opacity(titles.isEmpty && (!forward || g.vertical) ? 0.5 : 1).at(g.back)
-        if forward && g.turn > 0.85 && state.showStrip {
+        if forward && g.hasStrip {
             Button { actions?.go(1) } label: {
                 Image(systemName: "chevron.forward").frame(width: g.forward.width, height: 44)
                     .contentShape(Capsule())
             }.buttonStyle(.plain).accessibilityLabel("Forward").toolSurface(1).at(g.forward)
+                .opacity(max(0, (g.turn - 0.85) / 0.15)).allowsHitTesting(g.turn > 0.85)
+                .accessibilityHidden(g.turn <= 0.85)
         }
-        if state.showStrip {
+        if g.hasStrip {
             SpaceStrip(state: state, model: model, g: g)
         }
         Menu {

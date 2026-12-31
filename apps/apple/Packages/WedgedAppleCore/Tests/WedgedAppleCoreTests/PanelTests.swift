@@ -286,3 +286,52 @@ func liftedRowsExcludeNewTab(top: Bool, merged: Bool) {
         #expect(PanelLayout.phoneSafeArea(safe, in: landscape, cameraOnLeft: !left) == safe)
     }
 }
+
+@Test(arguments: [true, false])
+func stripTurnsAroundOneCell(desktop: Bool) {
+    let bounds = CGRect(x: 0, y: 0, width: 1100, height: 740)
+    var previous: CGPoint?
+    for frame in 0...200 {
+        let panel = PanelLayout(
+            bounds: bounds, safe: bounds, wide: true, desktop: desktop, width: 360,
+            open: 1, morph: CGFloat(frame) / 200, top: true, integrated: true,
+            activeRow: nil, focus: false, keyboard: nil, shrink: 0, canForward: true,
+            island: false, suggestionCount: 0)
+        let center = panel.stripPosition(0)
+        #expect(center == CGPoint(x: 0, y: panel.stripOffset))
+        let neighbor = panel.stripPosition(1)
+        #expect(neighbor.x >= panel.stripCell - 0.001 || neighbor.y - center.y >= 43.999)
+        if let previous {
+            #expect(abs(neighbor.x - previous.x) < 7)
+            #expect(abs(neighbor.y - previous.y) < 5)
+        }
+        previous = neighbor
+        #expect(panel.stripShellWidth == 236)
+        #expect(panel.hasStrip)
+    }
+}
+
+@Test func slowScrollKeepsDocumentOriginAndToolbarIdentity() {
+    let bounds = CGRect(x: 0, y: 0, width: 390, height: 844)
+    let safe = CGRect(x: 0, y: 47, width: 390, height: 763)
+    var follower = ScrollFollower()
+    var time = 0.0
+    var previousWidth = CGFloat.infinity
+    for direction in [1, -1] {
+        for pixel in 0...300 {
+            let y = CGFloat(direction > 0 ? pixel : 300 - pixel) / 3
+            follower.observe(scrollY: y, maxScrollY: 2000)
+            follower.frame(at: time)
+            time += 1.0 / 120
+            let panel = PanelLayout(
+                bounds: bounds, safe: safe, wide: false, desktop: false, width: 284,
+                open: 0, morph: 0, top: true, integrated: false, activeRow: nil,
+                focus: false, keyboard: nil, shrink: follower.progress, canForward: false,
+                island: false, suggestionCount: 0)
+            #expect(panel.documentTop == 70)
+            #expect(panel.hasStrip)
+            #expect((previousWidth - panel.bar.width) * CGFloat(direction) >= 0)
+            previousWidth = panel.bar.width
+        }
+    }
+}

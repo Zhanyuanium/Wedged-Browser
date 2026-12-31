@@ -25,9 +25,16 @@ final class Preview: NSView {
   }
 }
 
+// AppKit reflects the extension in the container's coordinate space.
+// Both views must use the same downward Y axis as the live WebKit page.
+private final class PageExtension: NSBackgroundExtensionView {
+  override var isFlipped: Bool { true }
+}
+
 // An attached inspector is a sibling of the page. Move their common parent
 // without interfering with WebKit's resizing of the split or detached window.
 private final class WebViewport: NSView {
+  override var isFlipped: Bool { true }
   weak var surface: Surface?
   override func didAddSubview(_ subview: NSView) {
     super.didAddSubview(subview)
@@ -63,7 +70,7 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
   }
   private var navigation: WKNavigation?
 
-  private let extensionView = NSBackgroundExtensionView()
+  private let extensionView = PageExtension()
   private let viewport = WebViewport()
   private var clearance = NSEdgeInsetsZero
   private var dividerEnd: CGFloat = 0
@@ -161,7 +168,7 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
     insets.left = 0
     let left = max(clearance.left, dividerEnd)
     let frame = attached
-      ? CGRect(x: left, y: clearance.bottom, width: max(1, bounds.width - left),
+      ? CGRect(x: left, y: clearance.top, width: max(1, bounds.width - left),
                height: max(1, bounds.height - clearance.top - clearance.bottom))
       : CGRect(x: clearance.left, y: 0, width: max(1, bounds.width - clearance.left), height: bounds.height)
     if viewport.frame != frame { viewport.frame = frame }

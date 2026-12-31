@@ -3,10 +3,12 @@ import Foundation
 
 public struct ToolbarMotion: Sendable {
     public private(set) var vertical = false
-    private var spring = Spring()
+    // A reversible clock gives each half of the turn equal screen time.
+    // A spring spent most of the animation on the last few pixels.
+    private var phase = 0.0
     private var previous: TimeInterval?
     public init() {}
-    public var progress: Double { min(1, max(0, spring.value)) }
+    public var progress: Double { phase * phase * (3 - 2 * phase) }
     public var flying: Bool { previous != nil }
 
     public mutating func resize(_ width: Double, at time: TimeInterval) {
@@ -18,13 +20,9 @@ public struct ToolbarMotion: Sendable {
 
     public mutating func frame(at time: TimeInterval) {
         guard let previous, time > previous else { return }
-        let goal = vertical ? 1.0 : 0.0
-        spring.advance(by: time - previous, toward: goal, frequency: 15)
-        self.previous = time
-        if abs(progress - goal) < 0.0005 && abs(spring.velocity) < 0.005 {
-            spring = Spring(value: goal)
-            self.previous = nil
-        }
+        let delta = (time - previous) / 0.6
+        phase = min(1, max(0, phase + (vertical ? delta : -delta)))
+        self.previous = phase == (vertical ? 1 : 0) ? nil : time
     }
 }
 
@@ -34,10 +32,20 @@ public struct PanelLayout: Equatable, Sendable {
     public let vertical, above, top, wide, merged: Bool
     public let openness, minimized, travel, extraTravel: CGFloat
     public let rail, lights: CGRect
-    public let dock, turn, stripOffset, webTop, webBottom: CGFloat
+    public let dock, turn, stripOffset, documentTop, webTop, webBottom: CGFloat
     public static let radius: CGFloat = 22 + 10
     public let sideStrip: CGRect?
-    public var stripStep: CGFloat { vertical ? 44 : min(76, max(44, strip.width / 2 - 18)) }
+    public let stripCell, stripShellWidth: CGFloat
+    public var stripStep: CGFloat { vertical ? 44 : stripCell }
+    public var hasStrip: Bool { sideStrip != nil || openness > 0 || top }
+
+    /// Move adjacent items around the outside of the folded cell. The
+    /// selected cell remains centered, including during a mid-turn reversal.
+    public func stripPosition(_ distance: CGFloat) -> CGPoint {
+        let x = min(1, max(0, (0.55 - turn) * 20))
+        let y = min(1, max(0, (turn - 0.45) * 20))
+        return CGPoint(x: distance * stripCell * x, y: distance * 44 * y + stripOffset)
+    }
     public var sign: CGFloat { top ? -1 : 1 }
 
     public init(
@@ -163,7 +171,8 @@ public struct PanelLayout: Equatable, Sendable {
         let mini = t >= 0.5
         let miniHeight: CGFloat = 24
         let bottomContentEdge = controls.maxY - (mini ? miniHeight : h)
-        webTop = top ? (mini ? 32 : outer + h + margin) : 0
+        documentTop = top ? outer + h + margin : 0
+        webTop = top && mini ? 32 : documentTop
         webBottom = top && (mini || duo) ? 0 : max(0, safe.maxY - bottomContentEdge + margin)
         merged = integrated && o > 0.5 && !focus
         let rect = CGRect(
@@ -201,7 +210,10 @@ public struct PanelLayout: Equatable, Sendable {
         let center = duo ? side + stripWidth / 2 : tx + col / 2 - pad
         let bw = mix(h, item, fold)
         let sx = mix(tx + gap, center - item / 2, fold)
-        let sw = mix(max(h, span - 2 * gap), item, fold)
+        stripShellWidth = max(h, span - 2 * gap)
+        let sw = mix(stripShellWidth, item, fold)
+        let horizontalCell = min(76, max(44, stripShellWidth / 2 - 18))
+        stripCell = mix(horizontalCell, item, fold)
         let rise = clamp((fold - 0.32) * 1.9)
         back = CGRect(x: mix(tx, center - item / 2, fold), y: mix(bottom, columnY, rise), width: bw, height: h)
         forward = CGRect(x: center - item / 2, y: columnY + gap, width: item, height: h)

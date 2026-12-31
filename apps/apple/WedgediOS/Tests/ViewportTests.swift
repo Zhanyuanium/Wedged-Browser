@@ -262,6 +262,36 @@
             check("landscape-top", portrait: false)
         }
 
+        func testSlowTopAddressScroll() async throws {
+            guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+            continueAfterFailure = false
+            XCUIDevice.shared.orientation = .portrait
+            let (server, port) = try await fixture()
+            defer { server.cancel() }
+            app.launchEnvironment["WEDGED_DB_PATH"] = ":memory:"
+            app.launch()
+            XCTAssertTrue(app.staticTexts["Wedged"].firstMatch.waitForExistence(timeout: 10))
+            app.buttons["More"].firstMatch.tap()
+            app.buttons["Settings"].firstMatch.tap()
+            app.swipeUp(velocity: .slow)
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Address bar position'")).firstMatch.tap()
+            app.buttons["Top"].firstMatch.tap()
+            app.buttons["Done"].firstMatch.tap()
+            open("color", port: port)
+            let address = app.buttons["Address"].firstMatch
+            let initial = address.frame
+            XCTAssertLessThan(initial.midY, app.frame.midY)
+            let from = app.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.62))
+            let to = from.withOffset(.init(dx: 0, dy: -104))
+            capture("slow-start")
+            from.press(forDuration: 0.1, thenDragTo: to, withVelocity: 36, thenHoldForDuration: 0.5)
+            capture("slow-compact")
+            XCTAssertLessThan(address.frame.width, initial.width)
+            to.press(forDuration: 0.1, thenDragTo: from, withVelocity: 36, thenHoldForDuration: 0.5)
+            capture("slow-end")
+            XCTAssertEqual(address.frame.width, initial.width, accuracy: 1)
+        }
+
         func testStatusBarBackdrop() async throws {
             guard UIDevice.current.userInterfaceIdiom == .phone else { return }
             continueAfterFailure = false

@@ -310,6 +310,27 @@
               "rail geometry at \(width)")
       }
       let web = original.web
+      let backdrop = original.subviews.compactMap { $0 as? NSBackgroundExtensionView }.first
+      check(backdrop?.isFlipped == true && backdrop?.contentView?.isFlipped == true,
+            "sidebar backdrop follows the WebKit scroll axis")
+      if CommandLine.arguments.contains("--wedged-record") {
+        web.loadHTMLString("""
+          <title>Motion</title>
+          <style>body { margin:0; height:8000px;
+            background:repeating-linear-gradient(#b32082,#1669ff 180px,#12ee90 360px,#b32082 540px) }</style>
+          <div>Leading edge</div>
+          """, baseURL: nil)
+        await wait { web.title == "Motion" && !web.isLoading }
+        _ = try? await web.evaluateJavaScript("""
+          let frames = 0;
+          function move() {
+            scrollBy(0, 3);
+            if (++frames < 180) requestAnimationFrame(move);
+          }
+          move();
+          """)
+        try? await Task.sleep(for: .seconds(3.5))
+      }
       web.loadHTMLString(
         "<title>Probe</title><body style='height:9000px;background:#daefea'><p style='margin-top:3500px'>Deep viewport</p></body>",
         baseURL: nil)

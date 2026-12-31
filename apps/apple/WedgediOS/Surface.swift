@@ -39,7 +39,6 @@ final class Preview: UIView {
 final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDelegate {
     let key: SurfaceKey
     let web: WKWebView
-    let statusBackdrop = StatusBackdrop()
     lazy var recovery = NavigationRecovery(web)
     private var failure: UIView?
     private func showFailure(_ error: NSError?) {
@@ -101,6 +100,7 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
         backgroundColor = .systemBackground
         web.isInspectable = true
         web.allowsBackForwardNavigationGestures = true
+        web.scrollView.topEdgeEffect.style = .soft
         web.scrollView.topEdgeEffect.isHidden = true
         web.scrollView.contentInsetAdjustmentBehavior = .never
         web.scrollView.delegate = self
@@ -110,7 +110,6 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
         configureNotifications()
         signals.changed = { [weak self] in self?.publish() }
         addSubview(web)
-        addSubview(statusBackdrop)
         cover.isHidden = true
         addSubview(cover)
         observers = [
@@ -208,7 +207,6 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
         web.navigationDelegate = nil
         web.uiDelegate = nil
         web.scrollView.delegate = nil
-        statusBackdrop.reset()
         web.stopLoading()
         let controller = web.configuration.userContentController
         pool?.blocker.detach(controller)
@@ -232,10 +230,31 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
         }
     }
 
+    private var applyingClearance = false
+
+    func setClearance(_ insets: UIEdgeInsets, documentTop: CGFloat, showTop: Bool) {
+        let scroll = web.scrollView
+        if scroll.topEdgeEffect.isHidden == showTop { scroll.topEdgeEffect.isHidden = !showTop }
+        // Keep the document origin fixed across chrome transitions. WebKit
+        // can move sticky elements independently once scrolling has stopped.
+        var document = insets
+        document.top = documentTop
+        guard !applyingClearance, !scroll.isDragging, !scroll.isDecelerating,
+              follower.progress == follower.target,
+              web.obscuredContentInsets != insets || scroll.contentInset != document else { return }
+        applyingClearance = true
+        defer { applyingClearance = false }
+        let atLeft = abs(scroll.contentOffset.x + scroll.adjustedContentInset.left) < 1
+        let atTop = abs(scroll.contentOffset.y + scroll.adjustedContentInset.top) < 1
+        if web.obscuredContentInsets != insets { web.obscuredContentInsets = insets }
+        if scroll.contentInset != document { scroll.contentInset = document }
+        if atLeft { scroll.contentOffset.x = -document.left }
+        if atTop { scroll.contentOffset.y = -document.top }
+    }
+
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { sample(scrollView) }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
-        statusBackdrop.update(web)
         guard
             scrollView.panGestureRecognizer.state == .changed || scrollView.isDragging || scrollView.isDecelerating
         else { return }
@@ -243,7 +262,7 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
     }
 
     private func sample(_ scroll: UIScrollView) {
-        guard pool?.active == key else { return }
+        guard !applyingClearance, pool?.active == key else { return }
         let inset = scroll.adjustedContentInset
         let limit = scroll.contentSize.height - scroll.bounds.height + inset.top + inset.bottom
         if pool?.host?.link.isPaused == true { follower.frame(at: CACurrentMediaTime()) }
@@ -254,14 +273,16 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
     }
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
-        setNeedsLayout()
-        changed()
+        finishScroll()
     }
     func scrollViewDidEndDragging(_ scrollView: UIScrollView, willDecelerate decelerate: Bool) {
-        if !decelerate {
-            setNeedsLayout()
-            changed()
-        }
+        if !decelerate { finishScroll() }
+    }
+
+    private func finishScroll() {
+        setNeedsLayout()
+        pool?.host?.wake()
+        changed()
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async
@@ -338,7 +359,7 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
         follower = .init()
         signals.reset()
         recovery.commit()
-        statusBackdrop.reset()
+        web.underPageBackgroundColor = nil
         history.didCommit(web)
         publish()
     }
@@ -349,11 +370,39 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
         restoringNative = nil
         recovery.finish()
         history.didFinish(web)
-        statusBackdrop.update(web, afterPaint: true)
+        updateCanvasColor()
         if let restoring, web.url == lastURL { web.scrollView.setContentOffset(restoring, animated: false) }
         clearCover()
         publish()
         changed()
+    }
+
+    // WebKit derives its overscroll color from solid CSS backgrounds only.
+    // On a gradient canvas with no solid fallback, use the page's own color
+    // for the exposed inset. The scroll effect itself is entirely UIKit's.
+    private func updateCanvasColor() {
+        let source = #"""
+            (() => {
+                for (const element of [document.documentElement, document.body]) {
+                    if (!element) continue;
+                    const style = getComputedStyle(element);
+                    if (style.backgroundColor !== 'rgba(0, 0, 0, 0)') break;
+                    const image = style.backgroundImage;
+                    if (image === 'none') continue;
+                    if (!/^(repeating-)?(linear|radial|conic)-gradient\(/.test(image)) break;
+                    const color = image.match(/rgb\((\d+), (\d+), (\d+)\)/);
+                    if (color) return color.slice(1).map(Number);
+                    break;
+                }
+            })()
+            """#
+        let current = token
+        web.evaluateJavaScript(source, in: nil, in: .defaultClient) { [weak self] result in
+            guard let self, current == token, case .success(let value) = result,
+                  let rgb = value as? [Int], rgb.count == 3 else { return }
+            web.underPageBackgroundColor = web.themeColor ?? UIColor(
+                red: CGFloat(rgb[0]) / 255, green: CGFloat(rgb[1]) / 255, blue: CGFloat(rgb[2]) / 255, alpha: 1)
+        }
     }
 
     private func clearCover() {
