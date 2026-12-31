@@ -149,7 +149,9 @@ internal fun Space.hero(selected: String?): TabNode? = tabs.let { all ->
     all.firstOrNull { it.id == selected || it.isActive } ?: all.maxByOrNull { it.lastActiveUnixMs }
 }
 internal val BrowserViewModel.space get() = spaces.find { it.id == activeSpaceId }
-internal val BrowserViewModel.tab get() = space?.tabs?.find { it.id == activeTabId }
+internal val BrowserViewModel.tab get() = space?.let { current ->
+    current.pinnedTabs.find { it.id == activeTabId } ?: current.treeTabs.find { it.id == activeTabId }
+}
 
 internal sealed interface FloatingMenu {
     val anchor: BoxRect

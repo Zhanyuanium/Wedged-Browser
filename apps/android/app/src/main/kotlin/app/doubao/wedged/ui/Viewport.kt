@@ -11,20 +11,20 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.*
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
+import kotlin.math.roundToInt
 import kotlin.math.abs
 import androidx.compose.ui.unit.dp
 import app.doubao.wedged.core.*
 import app.doubao.wedged.localfiles.LocalDocument
 import app.doubao.wedged.motion.BrowserMotionController
 import app.doubao.wedged.motion.NEW_TAB_SENTINEL_ID
-import app.doubao.wedged.webview.AndroidWebViewHost
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -206,7 +206,6 @@ private fun BrowserSession.BindSurface(host: WebViewHost): WebViewLease? {
 @Composable
 internal fun BrowserSession.Pages(
     stage: Stage,
-    layout: ChromeLayout,
     swipeSequence: List<String>,
     center: String?,
     inspecting: Boolean,
@@ -214,31 +213,11 @@ internal fun BrowserSession.Pages(
     val host = services.webViewHost
     val target = if (host != null) BindSurface(host) else null
     val scroll = remember(target) { ViewportScroll(motion) }
-    val density = LocalDensity.current
-    val start = with(density) { maxOf(layout.webStartInsetPx, stage.safeLeftInsetPx).toDp() }
     val wideSplit by animateFloatAsState(
         targetValue = if (stage.wide && inspecting) 0.42f else 0f,
         animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
         label = "Inspector width",
     )
-    val narrowSplit by animateFloatAsState(
-        targetValue = if (!stage.wide && inspecting) 0.5f else 0f,
-        animationSpec = MaterialTheme.motionScheme.defaultSpatialSpec(),
-        label = "Inspector height",
-    )
-    val end = with(density) { (stage.safeRightInsetPx - wideSplit * stage.width).coerceAtLeast(0f).toDp() }
-    LaunchedEffect(host, target, inspecting, stage.wide) {
-        if (target != null && host is AndroidWebViewHost) host.requestViewportLayout(target)
-    }
-
-    val settled = motion.isMotionSettled
-    val topClearanceDp = layout.settledTopClearanceDp
-    val bottomClearanceDp = if (!stage.wide && inspecting) 8 else layout.settledBottomClearanceDp
-    LaunchedEffect(target, settled, topClearanceDp, bottomClearanceDp) {
-        if (settled && target != null && host != null) {
-            host.updateViewportClearance(target, topClearanceDp, bottomClearanceDp)
-        }
-    }
 
     val allTabsById = remember(model.space) { model.space?.tabs.orEmpty().associateBy { it.id } }
     val centerIndex = swipeSequence.indexOf(center ?: model.activeTabId).coerceAtLeast(0)
@@ -249,15 +228,36 @@ internal fun BrowserSession.Pages(
             retryVisible = true
         }
     }
-    val tabProgress = motion.tabProgress()
+    val swiping by remember(motion) { derivedStateOf { abs(motion.tabProgress()) >= 0.001f } }
+    // A drag may cross the collapse threshold repeatedly. Commit the new
+    // vertical reserve once, after the rail settles. Rotation starts fresh.
+    var floating by remember(stage.width, stage.height) { mutableStateOf(stage.lifted) }
+    LaunchedEffect(stage.lifted) {
+        snapshotFlow { motion.isMotionSettled }.first { it }
+        floating = stage.lifted
+    }
+    val start by remember(stage, motion) {
+        derivedStateOf {
+            stage.pageStart(motion.drawerProgress, motion.poseProgress, motion.initialized)
+        }
+    }
     val gapPx = stage.tabs.gap
     val activeSeqIdx = swipeSequence.indexOf(model.activeTabId)
 
     Box(
         modifier = Modifier
-            .fillMaxWidth(1f - wideSplit.coerceIn(0f, 0.42f))
-            .fillMaxHeight(1f - narrowSplit.coerceIn(0f, 0.5f))
-            .padding(start = start, end = end)
+            .fillMaxSize()
+            .layout { measurable, constraints ->
+                // Read horizontal motion during measure. Chromium sees the actual
+                // width on this traversal, even while the rail is moving.
+                val end = maxOf(stage.safeRightInsetPx, stage.width * wideSplit.coerceIn(0f, 0.42f))
+                val top = stage.pageTop(floating).roundToInt()
+                val limit = if (inspecting && !stage.wide) stage.height / 2f else stage.height - stage.pageBottom(floating)
+                val pageWidth = (constraints.maxWidth - start - end.roundToInt()).coerceAtLeast(1)
+                val pageHeight = (limit.roundToInt() - top).coerceAtLeast(1)
+                val page = measurable.measure(Constraints.fixed(pageWidth, pageHeight))
+                layout(constraints.maxWidth, constraints.maxHeight) { page.place(start, top) }
+            }
             .clipToBounds()
             .graphicsLayer {
                 val back = if (!focused && panel == null && floatingMenu == null && (!motion.lifted || motion.drawerProgress == 0f)) {
@@ -272,7 +272,11 @@ internal fun BrowserSession.Pages(
         val liveModifier = Modifier
             .fillMaxSize()
             .graphicsLayer {
-                translationX = (liveRelativeIndex - tabProgress) * (size.width + gapPx)
+                // Cache the live display list while the moving sheet covers a static page.
+                compositingStrategy = if (motion.lifted && motion.drawerProgress > 0f) {
+                    CompositingStrategy.Offscreen
+                } else CompositingStrategy.Auto
+                translationX = (liveRelativeIndex - motion.tabProgress()) * (size.width + gapPx)
             }
         val activeTabNode = model.tab
         val isBlankNewTab = activeTabNode != null &&
@@ -280,37 +284,29 @@ internal fun BrowserSession.Pages(
             !activeTabNode.isLoading &&
             !activeTabNode.isLocalProject &&
             documents?.tabs?.containsKey(activeTabNode.id) != true
-        if (target != null && host != null) {
-            Box(liveModifier.nestedScroll(scroll)) {
-                host.Viewport(target, Modifier.fillMaxSize()) { delta ->
-                    if (target == current()) scroll.fromHost(delta)
-                }
-                if (isBlankNewTab) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(MaterialTheme.colorScheme.surface),
-                        contentAlignment = Alignment.Center,
-                    ) {
-                        NewTabCanvasPlaceholder(onSearchClick = ::edit)
-                    }
-                }
+        Box(liveModifier.nestedScroll(scroll)) {
+            host?.Viewport(target, Modifier.fillMaxSize()) { delta ->
+                if (target != null && target == current()) scroll.fromHost(delta)
             }
-        } else {
-            Box(liveModifier.background(MaterialTheme.colorScheme.surface), contentAlignment = Alignment.Center) {
-                if (model.tab == null || model.tab?.url == "about:blank") {
-                    NewTabCanvasPlaceholder(onSearchClick = ::edit)
-                } else if (host == null) {
-                    Text("WebView unavailable")
-                } else if (retryVisible) {
-                    FilledTonalButton({ retry++ }) { Text("重新加载页面") }
+            if (target == null || isBlankNewTab) {
+                Box(
+                    Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    if (model.tab == null || model.tab?.url == "about:blank") {
+                        NewTabCanvasPlaceholder(onSearchClick = ::edit)
+                    } else if (host == null) {
+                        Text("WebView unavailable")
+                    } else if (retryVisible) {
+                        FilledTonalButton({ retry++ }) { Text("重新加载页面") }
+                    }
                 }
             }
         }
 
         // Adjacent tab snapshots & trailing swipe-past-last-tab New Tab preview card (Doc 07 §2.3)
         for (i in -1..1) {
-            if (i != 0 && abs(tabProgress) < 0.001f) continue
+            if (i != 0 && !swiping) continue
             val slotId = swipeSequence.getOrNull(centerIndex + i) ?: continue
             if (slotId == model.activeTabId && (target != null || retryVisible || host == null)) continue
             key(slotId) {
@@ -319,7 +315,7 @@ internal fun BrowserSession.Pages(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
-                                translationX = (i - tabProgress) * (size.width + gapPx)
+                                translationX = (i - motion.tabProgress()) * (size.width + gapPx)
                             }
                             .background(MaterialTheme.colorScheme.surfaceContainerLowest),
                         contentAlignment = Alignment.Center,
@@ -333,7 +329,7 @@ internal fun BrowserSession.Pages(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer {
-                                translationX = (i - tabProgress) * (size.width + gapPx)
+                                translationX = (i - motion.tabProgress()) * (size.width + gapPx)
                             }
                             .background(MaterialTheme.colorScheme.surface),
                         contentAlignment = Alignment.Center,
@@ -358,23 +354,6 @@ internal fun BrowserSession.Pages(
                     }
                 }
             }
-        }
-
-        // Keep the status bar legible over the edge-to-edge page.
-        if (stage.lifted && stage.top > 0f) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopCenter)
-                    .fillMaxWidth()
-                    .height(with(density) { (stage.top + 18f * stage.density).toDp() })
-                    .background(
-                        Brush.verticalGradient(
-                            0f to MaterialTheme.colorScheme.surface.copy(alpha = 0.78f),
-                            0.62f to MaterialTheme.colorScheme.surface.copy(alpha = 0.42f),
-                            1f to Color.Transparent,
-                        ),
-                    ),
-            )
         }
     }
 }

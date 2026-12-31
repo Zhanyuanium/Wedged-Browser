@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
 import android.widget.FrameLayout
@@ -310,12 +311,6 @@ class AndroidWebViewHost private constructor(
         surface(lease)?.updateViewportClearance(topCssPx, bottomCssPx)
     }
 
-    internal fun requestViewportLayout(lease: WebViewLease) {
-        val view = surface(lease)?.view ?: return
-        view.requestLayout()
-        view.invalidate()
-    }
-
     override fun preview(owner: SurfaceOwner): Bitmap? {
         check(Looper.getMainLooper().isCurrentThread)
         return checkpoints.previews.get(owner)
@@ -344,12 +339,12 @@ class AndroidWebViewHost private constructor(
     ): AutoCloseable = checkNotNull(surface(lease)).bindings.bridge(world, name, originRules, receive = receive)
 
     @Composable
-    override fun Viewport(lease: WebViewLease, modifier: Modifier, onScroll: (ScrollDelta) -> Unit) {
+    override fun Viewport(lease: WebViewLease?, modifier: Modifier, onScroll: (ScrollDelta) -> Unit) {
         val listener by rememberUpdatedState(onScroll)
         val connection = remember(lease) {
             object : NestedScrollConnection {
                 override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                    val view = surface(lease)?.view ?: return Offset.Zero
+                    val view = lease?.let(::surface)?.view ?: return Offset.Zero
                     // Compose represents upward content travel as a negative Y offset.
                     if (consumed.y != 0f) {
                         val max = view.maxY
@@ -359,8 +354,8 @@ class AndroidWebViewHost private constructor(
                 }
             }
         }
-        val page = surface(lease)
-        var attaching by remember(lease) { mutableStateOf(true) }
+        val page = lease?.let(::surface)
+        var attaching by remember(lease) { mutableStateOf(false) }
         val surfaceColorArgb = MaterialTheme.colorScheme.surface.toArgb()
         Box(modifier.nestedScroll(connection)) {
             MountedView(lease, surfaceColorArgb) { attaching = true }
@@ -384,17 +379,24 @@ class AndroidWebViewHost private constructor(
     }
 
     @Composable
-    private fun MountedView(lease: WebViewLease, surfaceColorArgb: Int, onAttach: () -> Unit) {
+    private fun MountedView(lease: WebViewLease?, surfaceColorArgb: Int, onAttach: () -> Unit) {
         AndroidView(
             modifier = Modifier.fillMaxSize(),
             factory = { FrameLayout(it).apply {
                 setBackgroundColor(surfaceColorArgb)
-                surface(lease)?.view?.setBackgroundColor(surfaceColorArgb)
                 isNestedScrollingEnabled = true
                 isSaveFromParentEnabled = false
             } },
             onRelease = { unmount(it) },
             update = { frame ->
+                // An empty space has no surface. Hide the host without tearing down
+                // Chromium's renderer. The hidden child is still eligible for eviction.
+                if (lease == null) {
+                    frame.clearFocus()
+                    frame.visibility = View.INVISIBLE
+                    return@AndroidView
+                }
+                frame.visibility = View.VISIBLE
                 val page = surface(lease)
                 frame.setBackgroundColor(surfaceColorArgb)
                 page?.view?.setBackgroundColor(surfaceColorArgb)

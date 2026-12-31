@@ -453,6 +453,28 @@ class MotionTest {
         }
     }
 
+    @Test fun spacePagesFollowTheFingerAndKeepTheDestinationThroughAsyncCommit() {
+        val motion = controller()
+        motion.bind(ids, "b", ids, "b")
+        motion.begin(MotionTrack.Spaces, InputSource.Touch, 1, 400f)
+        fun offset(page: Int, active: Int = 1) = (page - motion.continuousSpaceIndex(ids.size, active)) * 400f
+        for ((delta, distance) in listOf(130f to 130f, -50f to 80f, 200f to 280f)) {
+            motion.drag(delta)
+            assertEquals(-400f - distance, offset(0), 0.001f)
+            assertEquals(-distance, offset(1), 0.001f)
+            assertEquals(400f - distance, offset(2), 0.001f)
+        }
+        motion.settle(0f)
+        repeat(150) { motion.advance(1f / 120) }
+        val event = motion.commits.tryReceive().getOrThrow()
+        assertEquals("c", event.id)
+        assertEquals(0f, offset(2), 0f)
+        motion.acknowledge(event, "c")
+        assertEquals(0f, offset(2), 0f)
+        motion.bind(ids, "b", ids, "c")
+        assertEquals(0f, offset(2, 2), 0f)
+    }
+
     @Test fun fastSpaceDragStopsOnTheLastRealItem() {
         val motion = controller()
         motion.beginTrack(MotionTrack.Spaces, InputSource.Touch, 1, 40f, multiStep = true)

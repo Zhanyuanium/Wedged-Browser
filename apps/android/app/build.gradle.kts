@@ -36,6 +36,18 @@ android {
         buildConfig = true
     }
 
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            // Local performance builds can update a debug install without clearing browser data.
+            if (providers.gradleProperty("localTestSigning").orNull == "true") {
+                signingConfig = signingConfigs.getByName("debug")
+            }
+        }
+    }
+
     // [STORE-GATE: ANDROID-PLAY] Acquisition implementations live in separate source sets.
     flavorDimensions += "distribution"
     productFlavors {

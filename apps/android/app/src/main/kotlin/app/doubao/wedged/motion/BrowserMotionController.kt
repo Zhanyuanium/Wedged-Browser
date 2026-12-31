@@ -72,6 +72,8 @@ class BrowserMotionController : MotionController {
     private val page = Spring()
     private val scroll = ScrollShrink()
     private val drawer = Spring()
+    private var highAnchor = 1f
+    private var pullOrigin = 0f
     private val prediction = Spring()
     private val pose = Spring(1f)
     private val sidebarWidth = Spring(DEFAULT_SIDEBAR_WIDTH_DP)
@@ -150,7 +152,14 @@ class BrowserMotionController : MotionController {
         }
     }
 
-    internal fun syncAuxTargets(wide: Boolean, collapsed: Boolean, canGoForward: Boolean) {
+    internal fun syncAuxTargets(wide: Boolean, collapsed: Boolean, canGoForward: Boolean, high: Float = 1f) {
+        if (highAnchor != high) {
+            highAnchor = high
+            if (drawer.target > 1f || drawer.value > high) {
+                drawer.snap(if (drawer.target > 1f) high else drawer.target)
+                drawerProgress = drawer.value
+            }
+        }
         val docked = wide && !collapsed
         if (!resizingSidebar) {
             if (dockRequested == null || !wide && poseProgress < 1f) {
@@ -189,6 +198,7 @@ class BrowserMotionController : MotionController {
             poseProgress = 0f
         }
         pose.target = 0f
+        if (drawer.value > 1f) drawer.snap(1f)
         drawer.target = 1f
         scroll.follower.target = 0f
         updateRail(true)
@@ -212,7 +222,21 @@ class BrowserMotionController : MotionController {
         if (willCollapse && dockRequested == false) return true
         sidebarWidth.snap(rawWidthDp.coerceIn(MIN_SIDEBAR_WIDTH_DP, MAX_SIDEBAR_WIDTH_DP))
         sidebarWidthDp = sidebarWidth.value
-        if (willCollapse) collapseSidebar() else dock()
+        if (willCollapse) {
+            collapseSidebar()
+        } else if (lifted || drawer.target != 1f) {
+            // Once the edge drag crosses the threshold, track the pointer
+            // directly. Do not trail its width with a second opening spring.
+            if (drawer.value == 0f || pose.value == 0f) {
+                pose.snap(0f)
+                poseProgress = 0f
+                drawer.snap(1f)
+                drawerProgress = 1f
+            }
+            dock()
+        } else {
+            updateRail(true)
+        }
         return willCollapse
     }
 
@@ -440,23 +464,33 @@ class BrowserMotionController : MotionController {
     internal fun pull(fraction: Float) {
         if (!lifted) return
         lift()
+        if (!pulling) pullOrigin = drawer.target
         pulling = true
         if (scroll.follower.target > 0f) {
             scroll.follower.target = 0f
             requestFrame()
         }
-        drawer.snap(fraction.coerceIn(0f, 1f))
+        drawer.snap(fraction.coerceIn(0f, highAnchor))
         drawerProgress = drawer.value
     }
 
-    internal fun settleDrawer(speed: Float = 0f, open: Boolean = drawer.value + speed * .18f > .5f) {
+    internal fun settleDrawer(speed: Float = 0f, open: Boolean? = null) {
         if (!lifted) return
+        val projected = drawer.value + speed * .18f
+        val target = when {
+            open != null -> if (open) 1f else 0f
+            // The first flick opens at the low stop. A long continuous pull
+            // can still reach high without requiring the finger to lift.
+            (if (pullOrigin < 0.5f) drawer.value else projected) > (1f + highAnchor) / 2f -> highAnchor
+            projected > 0.5f || pullOrigin > 1f && drawer.value >= 1f -> 1f
+            else -> 0f
+        }
         pulling = false
-        if (open) {
+        if (target > 0f) {
             lift()
             scroll.follower.target = 0f
         }
-        drawer.launch(if (open) 1f else 0f, speed)
+        drawer.launch(target, speed)
         requestFrame()
     }
 
@@ -474,6 +508,8 @@ class BrowserMotionController : MotionController {
         if (back.value) dismiss()
         onBackProgress(0f)
     }
+
+    internal fun spaceProgress() = if (activeFlight?.track == MotionTrack.Spaces) progress else 0f
 
     /**
      * Continuous global Space index aligned with `model.spaces`.
@@ -504,7 +540,11 @@ class BrowserMotionController : MotionController {
         }
         // Keep the scroll-shrink follower critically damped for monotonic capsule scaling.
         shrink = scroll.follower.advance(dt, stiffness, 1f)
-        drawerProgress = drawer.advance(dt, stiffness, dampingRatio).coerceIn(0f, 1f)
+        // Spring overshoot at the low stop must not resize the list for a
+        // handful of frames. Only a genuine second pull enters the high range.
+        val limit = if (drawer.value > 1f || drawer.target > 1f) highAnchor else 1f
+        drawerProgress = drawer.advance(dt, stiffness, dampingRatio).coerceIn(0f, limit)
+        if (limit == 1f && drawer.value > 1f && drawer.target == 1f) drawer.snap(1f)
         backProgress = prediction.advance(dt, stiffness, dampingRatio).coerceIn(0f, 1f)
         if (lifted && !drawer.moving && drawer.value == 0f) pose.snap(1f)
         poseProgress = pose.advance(dt, stiffness, 1f).coerceIn(0f, 1f)
