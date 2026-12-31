@@ -87,19 +87,19 @@ public static class OnePanelGeometry
     private const float Q = 10f;
     private const float RailInset = (Column - RailItemWidth) / 2f;
 
-    private static float EdgePadding(float width) => MathF.Round(float.Lerp(14, 18, Unit((width - 420) / 400)));
+    private const float EdgePadding = 14f;
+    private const float WideGroupLimit = 420f;
 
-    public static (float Low, float High) LiftedStops(float width, float height, AddressBarPosition position)
+    public static (float Low, float High) LiftedStops(float height, AddressBarPosition position)
     {
-        var pad = EdgePadding(width);
         // The toolbar stays at the bottom even when the sheet comes from above.
         var toolbar = position == AddressBarPosition.Bottom ? Pitch : 0;
-        var high = Math.Max(1, height - pad - (Pitch - toolbar));
+        var high = Math.Max(1, height - EdgePadding - (Pitch - toolbar));
         // Reserve the larger of a separate address and a merged active pin.
         // Include New Tab for bottom gravity and the fade above overflowing rows.
         const float rows = 3 * (38 + 3) + 38 + (float)EdgeDissolveMask.Depth;
         const float pin = 42 + 8, address = 52 + 8, handle = 28;
-        var minimum = pad + toolbar + handle + address + pin + rows;
+        var minimum = EdgePadding + toolbar + handle + address + pin + rows;
         return (Math.Min(high, Math.Max(height * 0.4f, minimum)), high);
     }
 
@@ -133,16 +133,15 @@ public static class OnePanelGeometry
         var viewportX = pw * u;
 
         // The same centered group survives a resize, a pull, and the caption island.
-        var pad = EdgePadding(w);
-        // Equal side and bottom insets within the width-limited chrome area.
-        var area = Math.Min(w, 420 + 2 * pad);
-        var gw = Math.Max(1, area - 2 * pad);
-        var gx = (w - area) * 0.5f + pad;
+        const float pad = EdgePadding;
+        var limit = input.IsWide ? WideGroupLimit : w;
+        var gw = Math.Max(1, Math.Min(limit, w - 2 * pad));
+        var gx = (w - gw) * 0.5f;
         var ty = h - pad - Button;
         var flank = top ? 0 : Pitch;
         var rightIsland = top ? float.Lerp(pad, 144f, Unit(input.IslandReveal)) : pad;
         var topAvail = Math.Max(1, w - pad - rightIsland);
-        var topW = Math.Min(420, topAvail);
+        var topW = Math.Min(limit, topAvail);
         var topX = Center(w, topW, pad, rightIsland);
         var rest = top ? new Rect(topX, pad, topW, Button)
             : new Rect(gx + flank, ty, Math.Max(1, gw - 2 * flank), Button);
@@ -162,7 +161,7 @@ public static class OnePanelGeometry
         var settle = Unit(2 * unfold - 1);
         var column = Unit(3.5f * mv);
         var columnWidth = Column * column;
-        var stops = LiftedStops(w, h, input.Position);
+        var stops = LiftedStops(h, input.Position);
         var height = float.Lerp(stops.Low, stops.High, Unit(input.LiftedExpansion));
         var lifted = new Rect(gx - Q, top ? 0 : h - height, gw + 2 * Q, height);
         var sidebar = new Rect(0, 0, pw, h);
@@ -253,7 +252,8 @@ public static class OnePanelGeometry
         var topLayout = top && u < 0.5f ? rest.Bottom + 12 : 0;
         var topFixed = top && u < 0.5f ? double.Lerp(rest.Bottom, mini.Bottom, minimized) + 12 : 0;
         var bottomLayout = u <= 0.5f ? pad + Button + 12 : 0;
-        var bottomFixed = u <= 0.5f ? double.Lerp(pad + Button + 12, top ? 0 : 38, minimized) : 0;
+        // Even a partly faded toolbar occupies the bottom edge until its buttons disappear.
+        var bottomFixed = bottomLayout == 0 || minimized < 1 ? bottomLayout : top ? 0 : h - mini.Top + 12;
 
         return new OnePanelGeometryFrame(
             new Rect(viewportX, 0, Math.Max(1, w - viewportX), h),

@@ -836,7 +836,7 @@ public sealed class ResponsiveMotionController : IDisposable
     }
 
     private (float Low, float High) LiftedStops() => OnePanelGeometry.LiftedStops(
-        (float)_stageRoot!.ActualWidth, (float)_stageRoot.ActualHeight, _position);
+        (float)_stageRoot!.ActualHeight, _position);
 
     // One continuous distance in units of the low height. Above the first
     // stop only the free edge moves. The toolbar and scrim are fully open.

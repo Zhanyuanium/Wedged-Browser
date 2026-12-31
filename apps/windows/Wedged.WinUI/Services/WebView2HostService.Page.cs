@@ -100,7 +100,12 @@ internal sealed partial class WebView2HostService
         };
         page.DOMContentLoaded += async (_, _) =>
         {
-            if (_disposed || tab.Closed || !IsWebPage(page.Source)) return;
+            if (_disposed || tab.Closed) return;
+            // NavigationCompleted can lag behind visible navigation bars while
+            // images and third-party resources load. Apply once the DOM exists.
+            tab.DomReady = true;
+            if (tab == _active) _ = SyncClearanceAsync(tab);
+            if (!IsWebPage(page.Source)) return;
             try
             {
                 var filters = _core.GetCosmeticFilters(page.Source);
@@ -155,11 +160,15 @@ internal sealed partial class WebView2HostService
         {
             var top = Math.Clamp(y, 0, max);
             var delta = top - tab.Scroll;
+            // Restoring the end of the page after an inset or viewport change
+            // moves the scroll offset without any input from the user.
+            var reflow = tab.ScrollRange != max && top >= max - 1;
+            tab.ScrollRange = max;
             tab.Scroll = top;
             if (delta != 0) SchedulePreview(tab, 200);
             // Preserve the (delta, offset) contract. Zero travel resets the follower
             // on short documents, even if resize alone changed the scroll range.
-            if (_active == tab && (delta != 0 || top == 0 || max < 160))
+            if (_active == tab && ((!reflow && delta != 0) || top == 0 || max < 160))
                 ActiveViewportScrollChanged?.Invoke(max < 160 ? 0 : delta, top);
             return;
         }
