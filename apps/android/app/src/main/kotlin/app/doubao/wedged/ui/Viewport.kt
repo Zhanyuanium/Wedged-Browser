@@ -235,9 +235,11 @@ internal fun BrowserSession.Pages(
     LaunchedEffect(host, target, inspecting, motion) {
         if (host == null || target == null) return@LaunchedEffect
         snapshotFlow {
-            if (motion.isMotionSettled) currentStage.documentInsets(motion.shrink, inspecting) else null
-        }.collect { insets ->
-            if (insets != null) host.updateViewportClearance(target, insets.first, insets.second)
+            if (!motion.isMotionSettled) return@snapshotFlow null
+            currentStage.documentInsets(motion.shrink, inspecting) to currentStage.documentSides(inspecting)
+        }.collect { value ->
+            val (vertical, sides) = value ?: return@collect
+            host.updateViewportClearance(target, vertical.first, vertical.second, sides.first, sides.second)
         }
     }
     val start by remember(stage, motion) {
@@ -254,7 +256,7 @@ internal fun BrowserSession.Pages(
             .layout { measurable, constraints ->
                 // Read horizontal motion during measure. Chromium sees the actual
                 // width on this traversal, even while the rail is moving.
-                val end = maxOf(stage.safeRightInsetPx, stage.width * wideSplit.coerceIn(0f, 0.42f))
+                val end = stage.width * wideSplit.coerceIn(0f, 0.42f)
                 val pageWidth = (constraints.maxWidth - start - end.roundToInt()).coerceAtLeast(1)
                 val pageHeight = if (inspecting && !stage.wide) constraints.maxHeight / 2 else constraints.maxHeight
                 val page = measurable.measure(Constraints.fixed(pageWidth, pageHeight))

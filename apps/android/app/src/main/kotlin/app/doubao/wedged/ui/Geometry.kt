@@ -5,6 +5,7 @@ import androidx.compose.ui.geometry.Rect
 import app.doubao.wedged.core.AddressAnchor
 import app.doubao.wedged.motion.TrackGeometry
 import kotlin.math.abs
+import kotlin.math.ceil
 import kotlin.math.pow
 import kotlin.math.roundToInt
 
@@ -270,7 +271,14 @@ internal data class Stage(
             !initialized -> sidebar
             else -> panelWidthPx * open.coerceIn(0f, 1f) * (1f - pose)
         }
-        return maxOf(safeLeftInsetPx, rail).roundToInt()
+        return rail.roundToInt()
+    }
+
+    // Only the part of a cutout overlapping the page belongs to the document.
+    fun documentSides(inspecting: Boolean): Pair<Int, Int> {
+        val left = (safeLeftInsetPx - sidebar).coerceAtLeast(0f)
+        val right = if (wide && inspecting) 0f else safeRightInsetPx
+        return ceil(left / density).toInt() to ceil(right / density).toInt()
     }
 
     fun safe(point: Offset): Boolean =

@@ -303,12 +303,13 @@ class AndroidWebViewHost private constructor(
     }
 
     override fun updateBottomClearance(lease: WebViewLease, clearanceCssPx: Int) {
-        val page = surface(lease) ?: return
-        updateViewportClearance(lease, page.appliedTopClearancePx.coerceAtLeast(0), clearanceCssPx)
+        surface(lease)?.updateBottomClearance(clearanceCssPx)
     }
 
-    override fun updateViewportClearance(lease: WebViewLease, topCssPx: Int, bottomCssPx: Int) {
-        surface(lease)?.updateViewportClearance(topCssPx, bottomCssPx)
+    override fun updateViewportClearance(
+        lease: WebViewLease, topCssPx: Int, bottomCssPx: Int, leftCssPx: Int, rightCssPx: Int,
+    ) {
+        surface(lease)?.updateViewportClearance(topCssPx, bottomCssPx, leftCssPx, rightCssPx)
     }
 
     override fun preview(owner: SurfaceOwner): Bitmap? {

@@ -310,6 +310,9 @@ private fun BrowserSession.Window(candidate: PwaManifestCandidate?) {
 
             Pages(stage, swipeTabs, center, inspecting = panel == Panel.Inspector)
             ChromeLayer(stage, frame, selectedSpace, swipeTabs, center) { measuredSuggestionsHeightPx = it }
+            if (activeTab != null && activeTab.url != "about:blank") {
+                StatusBarProtection(services.webViewHost, current(), stage)
+            }
             Panels(stage, candidate)
 
             infoBanner?.let { text ->

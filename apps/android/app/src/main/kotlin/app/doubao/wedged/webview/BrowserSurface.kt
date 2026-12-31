@@ -595,10 +595,13 @@ internal class BrowserSurface(
     private var clearance: ViewportClearance? = null
     private var appliedClearance: ViewportClearance? = null
     private var committed = false
-    val appliedTopClearancePx get() = clearance?.top ?: -1
+    fun updateBottomClearance(bottom: Int) {
+        val current = clearance ?: ViewportClearance.clamped(0, 0)
+        updateViewportClearance(current.top, bottom, current.left, current.right)
+    }
 
-    fun updateViewportClearance(topCssPx: Int, bottomCssPx: Int) {
-        clearance = ViewportClearance.clamped(topCssPx, bottomCssPx)
+    fun updateViewportClearance(topCssPx: Int, bottomCssPx: Int, leftCssPx: Int, rightCssPx: Int) {
+        clearance = ViewportClearance.clamped(topCssPx, bottomCssPx, leftCssPx, rightCssPx)
         applyViewportClearance()
     }
 
@@ -747,7 +750,12 @@ internal class BrowserSurface(
             // Don't wait for images or third-party resources before clearing the chrome.
             committed = true
             applyViewportClearance()
-            if (!showingPreviewMask) return
+            // A slow subresource may delay onPageFinished for many seconds.
+            // Refresh the status tint as soon as this document is visible.
+            if (!showingPreviewMask) {
+                this@BrowserSurface.view.refreshAfterLayout()
+                return
+            }
             val version = document
             fun stillMasked() = valid() && document == version && showingPreviewMask
             scope.launch {
@@ -766,7 +774,10 @@ internal class BrowserSurface(
                     if (!stillMasked()) return@launch
                     view.awaitVisualState(version)
                 }
-                if (stillMasked()) loadState.onVisualCommitComplete(version)
+                if (stillMasked()) {
+                    loadState.onVisualCommitComplete(version)
+                    this@BrowserSurface.view.refreshAfterLayout()
+                }
             }
         }
 
