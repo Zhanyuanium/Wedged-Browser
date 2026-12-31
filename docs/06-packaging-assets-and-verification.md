@@ -24,12 +24,14 @@ A single vector master artwork (`assets/icons/source/`) **must never** be raster
 **Hard Redline**: Offline static mock pages, single-posture captures, and trivial "toy" extensions **must never** substitute for real-world acceptance. Before merging, every platform deliverable must pass all three golden verification pillars:
 
 1. **Live Complex Public Websites**: Test against real, complex public websites over live networks—mandatorily including **`bing.com`** and **`github.com`**—verifying rendering, scroll coupling, fixed bottom-bar clearance, IME input focus, history navigation, and content blocking under real CSP headers and dynamic DOM mutations.
-2. **Multi-Posture Real-Device Visual QA**: Perform systematic screenshot Visual QA on real mobile/responsive targets across **portrait**, **landscape**, **soft-keyboard active (IME focused)**, and **open menu / drawer states** (specifically the **More Menu** and tab drawer), confirming top/bottom safe-area clearance, first-party material fidelity, crisp alignment, and zero clipped or occluded web controls.
+2. **Multi-Posture Real-Device Visual QA**: Perform systematic screenshot Visual QA on real mobile/responsive targets across **portrait**, **landscape**, **soft-keyboard active (IME focused)**, and **open menu / drawer states** (specifically the **More Menu** and tab drawer), confirming top/bottom safe-area clearance, first-party material fidelity, crisp alignment, and zero clipped or occluded web controls. On a real device, test <https://xuzhunzhi.github.io> with the floating capsule at the top and again at the bottom. Page content and fixed bars at both edges must remain unobstructed.
 3. **Real `Dark Reader` Extension Engine Litmus Test**: Validate every platform's extension runtime (`WebView2` shim, Apple `WKWebExtensionController` adapter, and Android Isolated-World engine) end-to-end using the **authentic `Dark Reader` extension** on live complex sites (`bing.com`, `github.com`), proving Dynamic theme analysis, cross-origin stylesheet fetching, and live Popup controls.
 
 ---
 
 ## 3. Video Frame-by-Frame Verification Gate for Motion & Gestures
+
+In addition to video frames, record P95/P99 frame times on physical mobile devices, including Release builds (e.g. Android `adb shell dumpsys gfxinfo <package> framestats`). Report headroom against the frame budget (1000 ms / refresh rate in Hz). Little or no headroom on a flagship signals risk on lower-end phones.
 
 **Hard Redline**: Passing unit tests, zero-warning builds, and static screenshots **cannot** prove interactive motion quality. Static captures conceal coordinate feedback jitter, mid-air gesture freezes, snap-back capsules, stale-screenshot jumps, and post-swipe lockups.
 
@@ -43,6 +45,8 @@ Before merging any gesture, responsive transition, or scroll-coupled UI change o
 ---
 
 ## 4. Authentic OS-Entry Reproduction Redline
+
+Acceptance builds installed locally or on a physical device must still run after the temporary worktree is removed. Neither the package nor its launchers may point into that worktree.
 
 System-level behaviors **must never** be signed off solely via CLI/debugger launches (`dotnet run`, `xcodebuild`, `adb shell am start`) when real users invoke them through the OS shell:
 
