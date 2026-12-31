@@ -20,7 +20,7 @@ final class StagePan: UIPanGestureRecognizer {
 extension BrowserController: UIGestureRecognizerDelegate {
     var tabGeometry: PageGeometry { .init(viewportWidth: max(1, chrome.layout.hit.width), gap: 8) }
     var stripGeometry: PageGeometry { .init(viewportWidth: chrome.layout.stripStep, gap: 0) }
-    var spaceGeometry: PageGeometry { .init(viewportWidth: max(1, chrome.layout.list.width), gap: 12) }
+    var spaceGeometry: PageGeometry { .spaces(width: chrome.layout.list.width) }
 
     func installInput() {
         let pan = StagePan(target: self, action: #selector(drag(_:)))
@@ -80,13 +80,14 @@ extension BrowserController: UIGestureRecognizerDelegate {
             if spacePager?.flying == true { spacePager?.begin(input) }
             return true
         }
-        guard safe.contains(point), point.x >= 24, point.x <= view.bounds.width - 24 else { return false }
+        let inputArea = safe.union(g.hit)
+        guard inputArea.contains(point), point.x >= 24, point.x <= view.bounds.width - 24 else { return false }
         if !docked && drawer.progress > 0 && g.handle.contains(point) {
             grab = .drawer
             drawer.begin()
             return true
         }
-        if CapsulePose(frame: g.hit, radius: 22, elevation: 0).acceptsStart(point, in: safe, viewport: view.bounds)
+        if CapsulePose(frame: g.hit, radius: 22, elevation: 0).acceptsStart(point, in: inputArea, viewport: view.bounds)
         {
             if pool.tracking {
                 grab = .tabs

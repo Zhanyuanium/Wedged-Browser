@@ -137,6 +137,29 @@
             }
         }
 
+        func testLandscapeSidebarTracksCameraSide() async throws {
+            guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+            defer { XCUIDevice.shared.orientation = .portrait }
+            XCUIDevice.shared.orientation = .landscapeLeft
+            app.launchEnvironment["WEDGED_DB_PATH"] = ":memory:"
+            app.launch()
+            let page = app.webViews.firstMatch
+            XCTAssertTrue(page.waitForExistence(timeout: 12))
+            guard app.frame.width >= 740 else { return }
+            let left = page.frame
+            capture("camera-left")
+            XCUIDevice.shared.orientation = .landscapeRight
+            for _ in 0..<40 {
+                let current = page.frame
+                if abs(current.width - left.width) < 1, current.minX < left.minX - 20 { break }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            XCTAssertLessThan(page.frame.minX, left.minX - 20)
+            capture("camera-right")
+            XCTAssertEqual(page.frame.width, left.width, accuracy: 1)
+            XCTAssertEqual(left.maxX, app.frame.maxX, accuracy: 1)
+        }
+
         func testSpaceMovement() {
             guard UIDevice.current.userInterfaceIdiom == .phone else { return }
             continueAfterFailure = false

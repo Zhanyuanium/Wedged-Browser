@@ -146,9 +146,6 @@ struct AddressBar<Page: View>: View {
     let state: PanelState
     let g: PanelLayout
     let page: () -> Page
-    @FocusState private var editing: Bool
-    @State private var draft = ""
-    @State private var hovered = false
     private var actions: (any PanelActions)? { state.actions }
 
     var body: some View {
@@ -167,12 +164,12 @@ struct AddressBar<Page: View>: View {
                 if !slice.isNull && slice.width > 0 {
                     let id = state.tabs?.slots[slot + 1] ?? state.model?.activeTabId
                     let tab = state.model?.selectedSpace?.tabs.first { $0.id == id }
-                    content(tab: tab, slot: slot, new: id == BrowserViewModel.newTabSlot)
+                    AddressContent(state: state, tab: tab, merged: g.merged, minimized: g.minimized,
+                                   new: id == BrowserViewModel.newTabSlot, editable: slot == 0)
                         .frame(width: r.width, height: r.height)
                         .frame(width: slice.width, height: slice.height).clipShape(.capsule)
                         .glassEffect(.regular, in: .capsule).contentShape(.capsule)
                         .contextMenu { if !state.focused { page() } }
-                        .onHover { hovered = $0 }
                         .position(x: slice.midX, y: slice.midY)
                 }
             }
@@ -181,16 +178,26 @@ struct AddressBar<Page: View>: View {
         .animation(.interactiveSpring(), value: state.focused)
         .animation(.interactiveSpring(), value: state.keyboard)
         .animation(.interactiveSpring(), value: state.model?.activeTabId)
-        .onChange(of: state.focused, initial: true) { _, value in
-            if value { draft = state.text }
-            editing = value
-        }
     }
+}
 
-    @ViewBuilder private func content(tab: TabNodeSnapshot?, slot: Int, new: Bool) -> some View {
-        let label = AddressLabel(tab: tab, fallback: slot == 0 ? state.text : (tab?.title ?? ""), new: new)
+/// Shared face for a floating capsule and the live row owned by a space.
+struct AddressContent: View {
+    let state: PanelState
+    let tab: TabNodeSnapshot?
+    let merged: Bool
+    var minimized: CGFloat = 0
+    var new = false
+    var editable = false
+    @FocusState private var editing: Bool
+    @State private var draft = ""
+    @State private var hovered = false
+    private var actions: (any PanelActions)? { state.actions }
+
+    var body: some View {
+        let label = AddressLabel(tab: tab, fallback: editable ? state.text : "", new: new)
         let bad = label.insecure
-        let t = g.minimized
+        let t = minimized
         let side = 42 * (1 - t) + label.side * t
         HStack(spacing: 0) {
             Group {
@@ -203,7 +210,7 @@ struct AddressBar<Page: View>: View {
                     SiteIcon(tab: tab)
                 }
             }.frame(width: side).opacity(bad ? 1 : 1 - t)
-            if state.focused && slot == 0 {
+            if editable && state.focused {
                 TextField(
                     "Search or enter address",
                     text: Binding(
@@ -224,29 +231,34 @@ struct AddressBar<Page: View>: View {
                     guard !state.suppressAddressTap else { return }
                     actions?.handle(t > 0.5 ? .restore : .focus)
                 } label: {
-                    VStack(alignment: g.merged ? .leading : .center, spacing: 1) {
-                        if g.merged {
+                    VStack(alignment: merged ? .leading : .center, spacing: 1) {
+                        if merged {
                             Text(tab?.displayTitle ?? "New Tab").font(
                                 .system(size: 14, weight: .medium)
                             ).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                         }
                         Text(verbatim: label.text).lineLimit(1).truncationMode(.tail)
-                            .font(.system(size: g.merged ? 12 : 15 + (AddressLabel.smallFont - 15) * t))
-                            .frame(maxWidth: .infinity, alignment: g.merged ? .leading : .center)
-                            .foregroundStyle(bad ? Color.red : g.merged ? .secondary : .primary)
+                            .font(.system(size: merged ? 12 : 15 + (AddressLabel.smallFont - 15) * t))
+                            .frame(maxWidth: .infinity, alignment: merged ? .leading : .center)
+                            .foregroundStyle(bad ? Color.red : merged ? .secondary : .primary)
                     }.frame(maxWidth: .infinity, maxHeight: .infinity)
                         .contentShape(Rectangle())
                 }.accessibilityIdentifier("Address")
                 Button("Reload", systemImage: "arrow.clockwise") { actions?.handle(.reload) }
                     .labelStyle(.iconOnly).frame(width: side).opacity(new ? 0 : 1 - t)
                     .allowsHitTesting(!new && t < 0.5)
-                if g.merged, let tab {
+                if merged, let tab {
                     Button("Close Tab", systemImage: "xmark") { actions?.perform(.close(tab.id)) }
                         .labelStyle(.iconOnly).frame(width: 34).opacity(state.touch || hovered ? 1 : 0)
                         .allowsHitTesting(state.touch || hovered)
                 }
             }
         }.buttonStyle(.plain).font(.system(size: 15))
+        .onHover { hovered = $0 }
+        .onChange(of: editable && state.focused, initial: true) { _, value in
+            if value { draft = state.text }
+            editing = value
+        }
     }
 }
 

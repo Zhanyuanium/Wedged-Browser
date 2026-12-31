@@ -21,6 +21,7 @@ import WedgedMotion
             if oldValue?.spaces.count != model?.spaces.count {
                 let ids = Set(model?.spaces.map(\.id) ?? [])
                 offsets = offsets.filter { ids.contains($0.key) }
+                rows = rows.filter { ids.contains($0.key) }
                 measured = measured.filter { ids.contains($0.key) }
             }
         }
@@ -34,7 +35,11 @@ import WedgedMotion
         measuredLabel = (label, width)
         return width
     }
-    public var activeRow: CGRect?
+    // A local row supplies the stationary stage's hit test even after a
+    // re-grab. Scrolling it must not invalidate the whole panel.
+    @ObservationIgnored fileprivate var rows: [String: CGRect] = [:]
+    public var activeRow: CGRect? { model.flatMap { rows[$0.activeSpaceId] } }
+    fileprivate var pageOwnsAddress: Bool { integrated && open == 1 && !focused }
     public var touch = true
     public var resizing = false
     @ObservationIgnored public var suppressAddressTap = false
@@ -72,7 +77,11 @@ import WedgedMotion
     public var keyboard: CGFloat?
     public var island = false
     public weak var actions: (any PanelActions)?
-    @ObservationIgnored fileprivate var offsets: [String: CGFloat] = [:]
+    fileprivate struct ScrollOffsets {
+        var pinned: CGFloat?
+        var regular: CGFloat?
+    }
+    @ObservationIgnored fileprivate var offsets: [String: ScrollOffsets] = [:]
     @ObservationIgnored fileprivate var measured: [String: [String: CGRect]] = [:]
     public var regions: [String: CGRect] {
         guard let id = model?.activeSpaceId, let rows = measured[id] else { return [:] }
@@ -100,9 +109,9 @@ import WedgedMotion
         static let desktop = false
     #endif
     public var canResize: Bool { wide && actions?.store.sidebarCollapsible == true }
-    // On iOS the collapsed grip is only a hint. Its pan lives on the common
-    // ancestor of the web view and chrome, so hit testing can stay with WebKit.
-    private var dividerInteractive: Bool { canResize && (Self.desktop || dock.docked) }
+    // The iOS reveal pan lives on the common ancestor. Keep the collapsed
+    // rail free of the divider and leave edge taps with WebKit.
+    fileprivate var dividerInteractive: Bool { canResize && (Self.desktop || dock.docked) }
     public var showStrip: Bool {
         let g = layout
         return g.sideStrip != nil || (g.minimized < 0.5 && (open > 0 || top))
@@ -167,12 +176,15 @@ private struct Region: ViewModifier {
     }
 }
 
-private struct TabList: View, Equatable {
+private struct SpacePage<Menu: View>: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.state === rhs.state && lhs.space == rhs.space
     }
 
     @State private var position = ScrollPosition()
+    @State private var pinPosition = ScrollPosition()
+    @State private var edges = CGPoint.zero
+    let page: () -> Menu
     let state: PanelState
     let space: SpaceSnapshot
     @State private var hovered: String?
@@ -182,9 +194,7 @@ private struct TabList: View, Equatable {
         TabMenu(tab, store: actions?.store, perform: { actions?.perform($0) }, report: { actions?.report($0) })
     }
 
-    private var activePin: Bool { state.integrated && space.pinnedTabs.contains(where: \.isActive) }
-
-    private var pins: some View {
+    private func pins(selection: String?) -> some View {
         ScrollView {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 6) {
                 ForEach(space.pinnedTabs) { tab in
@@ -194,17 +204,24 @@ private struct TabList: View, Equatable {
                         SiteIcon(tab: tab)
                             .frame(maxWidth: .infinity, minHeight: 42)
                             .background(
-                                tab.isActive ? Color.accentColor.opacity(0.24) : .primary.opacity(0.07),
+                                tab.id == selection ? Color.accentColor.opacity(0.24) : .primary.opacity(0.07),
                                 in: .capsule)
                     }.help(tab.displayTitle).accessibilityLabel(tab.displayTitle).modifier(tabMenu(tab))
                 }
             }
         }.scrollBounceBehavior(.basedOnSize).scrollIndicators(.hidden).scrollEdges()
+            .scrollPosition($pinPosition)
+            .onAppear {
+                if let offset = state.offsets[space.id]?.pinned { pinPosition.scrollTo(y: offset) }
+            }
+            .onScrollGeometryChange(for: CGFloat.self) { max(0, $0.visibleRect.minY) } action: { _, y in
+                state.offsets[space.id, default: .init()].pinned = y
+            }
             .modifier(Region(state: state, space: space.id, key: "pins" + space.id))
     }
 
-    @ViewBuilder func row(_ tab: TabNodeSnapshot) -> some View {
-        if state.integrated && tab.id == state.model?.activeTabId {
+    @ViewBuilder private func row(_ tab: TabNodeSnapshot, selection: String?, height: CGFloat) -> some View {
+        if state.integrated && tab.id == selection {
             Color.clear.frame(height: 52)
         } else {
             HStack(spacing: 4) {
@@ -214,7 +231,7 @@ private struct TabList: View, Equatable {
                     HStack(spacing: 10) {
                         SiteIcon(tab: tab)
                         Text(tab.displayTitle)
-                            .font(.system(size: 14, weight: tab.isActive ? .medium : .regular)).lineLimit(1)
+                            .font(.system(size: 14, weight: tab.id == selection ? .medium : .regular)).lineLimit(1)
                         Spacer(minLength: 0)
                     }.padding(.leading, 12 + CGFloat(min(6, tab.depth)) * 12)
                         .frame(maxHeight: .infinity).contentShape(Rectangle())
@@ -225,133 +242,121 @@ private struct TabList: View, Equatable {
                     .opacity(state.touch || hovered == tab.id ? 1 : 0)
                     .allowsHitTesting(state.touch || hovered == tab.id)
             }
-            .frame(height: PanelState.desktop ? 36 : 44)
+            .frame(height: height)
             .background(
-                .primary.opacity(tab.isActive ? 0.12 : hovered == tab.id ? 0.06 : 0), in: .rect(cornerRadius: 12)
+                .primary.opacity(tab.id == selection ? 0.12 : hovered == tab.id ? 0.06 : 0), in: .rect(cornerRadius: 12)
             )
             .onHover { inside in hovered = inside ? tab.id : nil }
             .modifier(tabMenu(tab)).modifier(Region(state: state, space: space.id, key: "row" + tab.id))
         }
     }
 
-    @State private var edges = CGPoint.zero
-
     var body: some View {
+        let selected = space.pageSelection
+        let activePin = selected?.isPinned == true
+        let index = space.treeTabs.firstIndex { $0.id == selected?.id }
         GeometryReader { proxy in
             let height = proxy.size.height
-            let fixed = PanelLayout.pinHeight(count: space.pinnedTabs.count, height: height, active: activePin, lifted: state.lifted)
-            let reserved = fixed + (activePin ? 56 : 0)
-            let viewport = max(1, height - reserved)
-            let origin = state.top ? reserved : 0
-            let row = state.integrated && space.id == state.model?.activeSpaceId && !activePin
-                ? state.activeRow : nil
-            let cut = RowOcclusion(row: row, origin: origin, height: viewport, overflow: edges)
+            let metrics = TabListMetrics(height: height, desktop: PanelState.desktop, top: state.top,
+                                         lifted: state.lifted, pins: space.pinnedTabs.count,
+                                         merged: state.integrated, activePin: activePin)
+            let row = state.integrated ? metrics.row(index: index, count: space.treeTabs.count, scrollY: edges.x) : nil
+            let cut = RowOcclusion(row: activePin ? nil : row, origin: metrics.origin,
+                                   height: metrics.viewport, overflow: edges)
             ZStack(alignment: .topLeading) {
-                if fixed > 0 {
-                    pins.frame(height: fixed).offset(y: state.top ? 0 : height - fixed)
+                if metrics.pinHeight > 0 {
+                    pins(selection: selected?.id)
+                        .frame(height: metrics.pinHeight)
+                        .offset(y: state.top ? 0 : height - metrics.pinHeight)
                 }
-                tabs(origin: origin, height: viewport)
-                    .frame(height: viewport)
-                    .frame(height: max(0, viewport - cut.head - cut.tail),
+                tabs(selection: selected?.id, rowHeight: metrics.rowHeight)
+                    .frame(height: metrics.viewport)
+                    .frame(height: max(0, metrics.viewport - cut.head - cut.tail),
                            alignment: cut.head > 0 ? .bottom : .top)
                     .clipped().fadeEdges(cut.start, cut.end, vertical: true)
-                    .offset(y: origin + cut.head)
-            }.frame(width: proxy.size.width, height: height, alignment: .topLeading)
+                    .offset(y: metrics.origin + cut.head)
+                if state.pageOwnsAddress {
+                    AddressContent(state: state, tab: selected, merged: true)
+                        .frame(width: proxy.size.width, height: 52)
+                        .glassEffect(.regular, in: .capsule).contentShape(.capsule)
+                        .contextMenu { page() }
+                        .offset(y: metrics.dockedY(row))
+                }
+            }
+            .frame(width: proxy.size.width, height: height, alignment: .topLeading)
+            .onChange(of: row, initial: true) { _, value in state.rows[space.id] = value }
         }.buttonStyle(.plain).coordinateSpace(name: "tabList")
     }
 
-    private func tabs(origin: CGFloat, height: CGFloat) -> some View {
+    private func tabs(selection: String?, rowHeight: CGFloat) -> some View {
         ScrollViewReader { reader in
             ScrollView {
                 VStack(spacing: 4) {
-                    ForEach(space.treeTabs) { tab in row(tab).id(tab.id) }
+                    ForEach(space.treeTabs) { tab in
+                        row(tab, selection: selection, height: rowHeight).id(tab.id)
+                    }
                     Button {
                         actions?.handle(.newTab)
                     } label: {
                         Label("New Tab", systemImage: "plus")
                             .font(.system(size: 14, weight: .medium))
-                            .frame(maxWidth: .infinity, minHeight: 40, alignment: .leading)
+                            .frame(maxWidth: .infinity, minHeight: TabListMetrics.newTabHeight, alignment: .leading)
                             .padding(.leading, 12).contentShape(Rectangle())
                     }.foregroundStyle(.secondary).modifier(Region(state: state, space: space.id, key: "new" + space.id))
                 }
             }.defaultScrollAnchor(state.top ? .top : .bottom)
                 .scrollPosition($position)
                 .onAppear {
-                    if let offset = state.offsets[space.id] {
+                    if let offset = state.offsets[space.id]?.regular {
                         position.scrollTo(y: offset)
-                    } else if space.id == state.model?.activeSpaceId, let id = state.model?.activeTabId {
-                        reader.scrollTo(id)
+                    } else if let selection, space.treeTabs.contains(where: { $0.id == selection }) {
+                        reader.scrollTo(selection)
                     }
                 }
                 .scrollIndicators(.hidden)
-                .onScrollGeometryChange(for: CGRect.self) { geometry in
+                .onScrollGeometryChange(for: CGPoint.self) { geometry in
                     let visible = geometry.visibleRect
-                    return CGRect(x: 0, y: visible.minY, width: geometry.contentSize.height, height: visible.height)
-                } action: { _, metrics in
-                    edges = CGPoint(x: metrics.minY, y: metrics.width - metrics.maxY)
-                    if metrics.height > 0 { state.offsets[space.id] = max(0, metrics.minY) }
-                    if space.id == state.model?.activeSpaceId {
-                        state.activeRow = rowPosition(origin: origin, height: height)
-                    }
+                    return CGPoint(x: visible.minY, y: geometry.contentSize.height - visible.maxY)
+                } action: { _, value in
+                    edges = value
+                    state.offsets[space.id, default: .init()].regular = max(0, value.x)
                 }
-                .onChange(of: rowPosition(origin: origin, height: height), initial: true) { _, frame in
-                    if space.id == state.model?.activeSpaceId { state.activeRow = frame }
-                }
-                .onChange(of: state.model?.activeTabId) { previous, id in
-                    // Selecting a tab within a space should reveal it. Switching
-                    // spaces must preserve the user's independent reading position.
-                    if let id, space.treeTabs.contains(where: { $0.id == id }),
-                       space.tabs.contains(where: { $0.id == previous }) { reader.scrollTo(id) }
+                .onChange(of: selection) { _, id in
+                    if let id, space.treeTabs.contains(where: { $0.id == id }) { reader.scrollTo(id) }
                 }
         }
     }
-
-    // All rows have fixed metrics. Use the very same scroll sample to clip
-    // the occluded region and position the live address field.
-    private func rowPosition(origin: CGFloat, height: CGFloat) -> CGRect? {
-        guard state.integrated, space.id == state.model?.activeSpaceId else { return nil }
-        if activePin { return CGRect(x: 0, y: state.top ? origin - 56 : height + 4, width: 1, height: 52) }
-        guard let index = space.treeTabs.firstIndex(where: { $0.id == state.model?.activeTabId }) else { return nil }
-        let step: CGFloat = PanelState.desktop ? 40 : 48
-        let content = CGFloat(space.treeTabs.count - 1) * step + 56 + 40
-        let gravity = state.top ? 0 : max(0, height - content)
-        return CGRect(x: 0, y: origin + gravity + CGFloat(index) * step - max(0, edges.x), width: 1, height: 52)
-    }
 }
 
-// Reading the pager here keeps the glass, address editor and menus out of
-// horizontal animation updates. Retain the adjacent scroll views across settlement.
-private struct SpacePages: View {
+// Only the track observes horizontal progress. Each stable space ID owns
+// the complete vertical page, including its pinned block and sticky address.
+private struct SpacePages<Menu: View>: View {
     let state: PanelState
     let model: BrowserViewModel
     let list: CGRect
-
-    @ViewBuilder private func page(_ space: SpaceSnapshot, swiping: Bool) -> some View {
-        let tabs = TabList(state: state, space: space)
-        tabs.equatable().scrollDisabled(swiping)
-            // Keep the row layout stable while the divider and rail move.
-            .frame(width: state.resizing ? 440 : nil, height: state.resizing ? state.safe.height : nil)
-            .frame(width: list.width, height: list.height, alignment: state.top ? .topLeading : .bottomLeading)
-            .clipped()
-    }
+    let page: () -> Menu
 
     var body: some View {
         let pager = state.spaces
         let position = pager?.position ?? CGFloat(model.spaces.firstIndex { $0.id == model.activeSpaceId } ?? 0)
-        let depth = min(24, abs(position - position.rounded()) * list.width)
+        let window = SpacePageWindow(position: position, count: model.spaces.count, width: list.width)
         let swiping = pager?.input != nil || pager?.flying == true
         ZStack(alignment: .leading) {
-            ForEach(Array(model.spaces.enumerated()), id: \.element.id) { index, space in
-                let distance = CGFloat(index) - position
-                if abs(distance) <= 1.5 && state.open > 0 {
-                    page(space, swiping: swiping)
-                        .offset(x: distance * (list.width + 12))
-                        .allowsHitTesting(!swiping && space.id == model.activeSpaceId)
-                        .accessibilityHidden(abs(distance) > 0.5)
-                }
+            ForEach(Array(model.spaces[window.indices].enumerated()), id: \.element.id) { local, space in
+                let index = window.indices.lowerBound + local
+                SpacePage(page: page, state: state, space: space)
+                    .equatable()
+                    // Freeze row layout during sidebar resize, then reflow once.
+                    .frame(width: state.resizing ? 440 : nil, height: state.resizing ? state.safe.height : nil)
+                    .frame(width: list.width, height: list.height, alignment: state.top ? .topLeading : .bottomLeading)
+                    .clipped()
+                    .offset(x: window.offset(index))
+                    .allowsHitTesting(!swiping && space.id == model.activeSpaceId)
+                    .accessibilityHidden(index != window.center)
             }
         }.frame(width: list.width, height: list.height)
-            .fadeEdges(depth, depth, vertical: false).clipped().position(x: list.midX, y: list.midY)
+            .scrollDisabled(swiping)
+            .fadeEdges(window.fade, window.fade, vertical: false).clipped().position(x: list.midX, y: list.midY)
     }
 }
 
@@ -359,20 +364,31 @@ private struct SpaceStrip: View {
     let state: PanelState
     let model: BrowserViewModel
     let g: PanelLayout
+    private let full: Bool
+
+    // Measure titles when the strip is configured, outside the view update
+    // driven by the paging progress.
+    init(state: PanelState, model: BrowserViewModel, g: PanelLayout) {
+        self.state = state
+        self.model = model
+        self.g = g
+        let available = (g.vertical ? g.strip.width : g.stripStep) - 8
+        #if os(macOS)
+            let font = NSFont.systemFont(ofSize: 13, weight: .medium)
+        #else
+            let font = UIFont.systemFont(ofSize: 13, weight: .medium)
+        #endif
+        full = model.spaces.allSatisfy {
+            ($0.name as NSString).size(withAttributes: [.font: font]).width <= available
+        }
+    }
+
     var body: some View {
         let vertical = g.vertical
         let length = vertical ? g.strip.height : g.strip.width
         let step = g.stripStep
         let position =
             state.spaces?.position ?? CGFloat(model.spaces.firstIndex { $0.id == model.activeSpaceId } ?? 0)
-        let full = model.spaces.allSatisfy { space in
-            #if os(macOS)
-                let font = NSFont.systemFont(ofSize: 13, weight: .medium)
-            #else
-                let font = UIFont.systemFont(ofSize: 13, weight: .medium)
-            #endif
-            return (space.name as NSString).size(withAttributes: [.font: font]).width <= (vertical ? g.strip.width - 8 : step - 8)
-        }
         ZStack {
             Capsule().fill(Color.accentColor.opacity(0.19))
                 .frame(width: vertical ? g.strip.width : min(g.strip.width - 6, step), height: 38)
@@ -440,7 +456,10 @@ public struct OnePanel<Page: View, Browser: View>: View {
                     .overlay(alignment: .leading) {
                         if g.sideStrip == nil {
                             Rectangle().fill(.primary.opacity(0.055)).frame(width: g.rail.width)
-                                .overlay(alignment: .trailing) { Divider() }.clipped()
+                                #if os(macOS)
+                                .overlay(alignment: .trailing) { Divider() }
+                                #endif
+                                .clipped()
                         }
                     }.clipShape(shape).at(g.panel).allowsHitTesting(false)
                 if let side = g.sideStrip {
@@ -451,8 +470,9 @@ public struct OnePanel<Page: View, Browser: View>: View {
                                              endPoint: leading ? .trailing : .leading))
                         .at(g.rail).allowsHitTesting(false)
                 }
-                SpacePages(state: state, model: model, list: g.list)
-                    .accessibilityHidden(g.openness == 0)
+                if g.openness > 0 {
+                    SpacePages(state: state, model: model, list: g.list, page: page)
+                }
                 if g.dock < 1 {
                     Button {
                         actions?.handle(.closeList)
@@ -462,7 +482,7 @@ public struct OnePanel<Page: View, Browser: View>: View {
                     }.buttonStyle(.plain).accessibilityLabel("Close Tab List").at(g.handle).accessibilityHidden(
                         g.openness == 0)
                 }
-                if state.canResize {
+                if state.dividerInteractive && (PanelState.desktop || !g.vertical) {
                     Capsule().fill(.secondary.opacity(0.45)).frame(width: 4, height: 42)
                         .at(g.divider).accessibilityLabel("Resize Tab List")
                 }
@@ -472,7 +492,9 @@ public struct OnePanel<Page: View, Browser: View>: View {
                     Rectangle().fill(.ultraThinMaterial).contentShape(Rectangle())
                         .onTapGesture { actions?.handle(.dismiss) }
                 }
-                AddressBar(state: state, g: g, page: page)
+                if !state.pageOwnsAddress {
+                    AddressBar(state: state, g: g, page: page)
+                }
             }
         }.frame(width: state.bounds.width, height: state.bounds.height)
             .coordinateSpace(name: "stage")

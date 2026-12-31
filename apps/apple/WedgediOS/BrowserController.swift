@@ -31,8 +31,6 @@ final class BrowserController: UIViewController {
     let chrome = PanelState()
     let bar = BarContainer()
     private let pageExtension = PageExtension()
-    let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
-    let gradient = CAGradientLayer()
     private var previousWidthClass: Bool?
     let banner = UIButton(type: .system)
     let driver = FrameDriver()
@@ -45,6 +43,7 @@ final class BrowserController: UIViewController {
     var draft = ""
     var grab: Grab?
     var source = PagingInput.touch
+    private var geometryObservation: NSKeyValueObservation?
     var keyboardTop: CGFloat?
     var pickerPurpose = PickerPurpose.file
     var workspace: URL?
@@ -57,7 +56,12 @@ final class BrowserController: UIViewController {
     var safe: CGRect {
         // SwiftUI may extend the representable through the container safe area.
         guard let window = view.window else { return view.safeAreaLayoutGuide.layoutFrame }
-        return view.bounds.intersection(view.convert(window.safeAreaLayoutGuide.layoutFrame, from: window))
+        let frame = view.bounds.intersection(view.convert(window.safeAreaLayoutGuide.layoutFrame, from: window))
+        guard view.traitCollection.userInterfaceIdiom == .phone,
+              let orientation = window.windowScene?.effectiveGeometry.interfaceOrientation,
+              orientation.isLandscape else { return frame }
+        // UIInterfaceOrientation is opposite the physical device rotation.
+        return PanelLayout.phoneSafeArea(frame, in: view.bounds, cameraOnLeft: orientation == .landscapeRight)
     }
     var active: Surface? { pool.current }
     var docked: Bool { wide && sidebar }
@@ -83,11 +87,6 @@ final class BrowserController: UIViewController {
         pageExtension.automaticallyPlacesContentView = false
         pageExtension.contentView = pool
         view.addSubview(pageExtension)
-        blur.isUserInteractionEnabled = false
-        gradient.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
-        gradient.locations = [0, 0.45, 1]
-        blur.layer.mask = gradient
-        view.addSubview(blur)
         view.addSubview(bar)
         let current = UIHostingController(rootView: MobileChrome(state: chrome))
         mount(current, in: bar)
@@ -133,6 +132,10 @@ final class BrowserController: UIViewController {
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        // A 180° rotation changes the cutout side without resizing the view.
+        geometryObservation = view.window?.windowScene?.observe(\.effectiveGeometry) { [weak self] _, _ in
+            Task { @MainActor in self?.view.setNeedsLayout() }
+        }
         guard !ready else { return }
         ready = true
         Task {
@@ -161,8 +164,6 @@ final class BrowserController: UIViewController {
             bindSpaces()
         }
         pageExtension.frame = view.bounds
-        blur.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: safe.minY + 20)
-        gradient.frame = blur.bounds
         bar.bounds = view.bounds
         bar.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
         banner.frame = CGRect(x: safe.minX + 28, y: safe.minY + 8, width: safe.width - 56, height: 50)
@@ -175,21 +176,27 @@ final class BrowserController: UIViewController {
         guard safe.width > 80, safe.height > 120 else { return }
         let hidden = workspace != nil
         bar.isHidden = hidden
-        blur.isHidden = hidden || safe.minY <= 0 || view.bounds.width > view.bounds.height
         chrome.focused = editingAddress
         chrome.bounds = view.bounds
         chrome.safe = safe
         chrome.sync(wide: wide, sidebar: sidebar, lift: drawer.progress, expansion: drawer.expansion * travel)
         if chrome.moving { wake() }
         chrome.keyboard = keyboardTop
-        if let scene = view.window?.windowScene, let status = scene.statusBarManager?.statusBarFrame {
+        let scene = view.window?.windowScene
+        let statusVisible = scene?.statusBarManager?.isStatusBarHidden == false
+        if statusVisible, let scene, let status = scene.statusBarManager?.statusBarFrame {
             chrome.status = view.convert(status, from: scene.effectiveGeometry.coordinateSpace)
+        } else {
+            chrome.status = .zero
         }
         let extend = chrome.layout.sideStrip != nil
         let left = docked && !hidden ? safe.minX + min(chrome.width, safe.width - 70) + 16
             : (extend ? view.bounds.minX : safe.minX)
         let right = extend ? view.bounds.maxX : safe.maxX
-        let frame = CGRect(x: left, y: 0, width: max(1, right - left), height: view.bounds.height)
+        // Extend the live page into the portrait status area using UIKit's
+        // native edge blur, without a material or an additional tint.
+        let y = !hidden && statusVisible && view.bounds.height > view.bounds.width ? safe.minY : 0
+        let frame = CGRect(x: left, y: y, width: max(1, right - left), height: view.bounds.height - y)
         if pool.frame != frame { pool.frame = frame }
         clearance()
     }
@@ -201,7 +208,7 @@ final class BrowserController: UIViewController {
         let top: CGFloat = covered ? layout.webTop : 0
         let bottom: CGFloat = covered ? layout.webBottom : 0
         let insets = UIEdgeInsets(
-            top: safe.minY + top, left: max(0, safe.minX - pool.frame.minX),
+            top: safe.minY - pool.frame.minY + top, left: max(0, safe.minX - pool.frame.minX),
             bottom: view.bounds.maxY - safe.maxY + bottom, right: max(0, pool.frame.maxX - safe.maxX))
         for surface in pool.live.values where surface.web.obscuredContentInsets != insets {
             // WebKit moves fixed/sticky content with obscuredContentInsets.

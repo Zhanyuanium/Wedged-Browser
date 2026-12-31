@@ -100,6 +100,7 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
         backgroundColor = .systemBackground
         web.isInspectable = true
         web.allowsBackForwardNavigationGestures = true
+        web.scrollView.topEdgeEffect.isHidden = true
         web.scrollView.contentInsetAdjustmentBehavior = .never
         web.scrollView.delegate = self
         web.navigationDelegate = self

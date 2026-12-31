@@ -23,9 +23,35 @@ public struct PageGeometry: Sendable {
         stride = viewportWidth + gap
     }
 
+    public static func spaces(width: CGFloat) -> Self {
+        Self(viewportWidth: max(1, width), gap: 12)
+    }
+
     /// Use the viewport stride for pages and the slot stride for capsule input.
     public func offset(slot: Int, progress: Double) -> Double {
         (Double(slot) - progress) * stride
+    }
+}
+
+/// Keep the nearest three pages mounted, rebinding only a fully clipped
+/// page. Absolute position remains continuous across a changed pager index.
+public struct SpacePageWindow: Sendable {
+    public let center: Int
+    public let indices: Range<Int>
+    public let fade: CGFloat
+    private let position: CGFloat
+    private let geometry: PageGeometry
+
+    public init(position: CGFloat, count: Int, width: CGFloat) {
+        self.position = position
+        geometry = .spaces(width: width)
+        center = max(0, min(count - 1, Int(position.rounded())))
+        indices = max(0, center - 1)..<min(count, center + 2)
+        fade = min(24, abs(position - CGFloat(center)) * width)
+    }
+
+    public func offset(_ index: Int) -> CGFloat {
+        geometry.offset(slot: index, progress: position)
     }
 }
 

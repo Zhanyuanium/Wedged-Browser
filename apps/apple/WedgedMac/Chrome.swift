@@ -9,10 +9,7 @@ final class Chrome {
   weak var owner: Browser?
   var model: BrowserViewModel? {
     get { ui.model }
-    set {
-      if ui.model?.activeTabId != newValue?.activeTabId { ui.activeRow = nil }
-      ui.model = newValue
-    }
+    set { ui.model = newValue }
   }
   var settingsVisible = false
   var downloadsVisible = false
@@ -91,7 +88,7 @@ final class Chrome {
   var bar: CGRect { ui.layout.bar }
   var travel: Double { ui.layout.travel }
   var tabGeometry: PageGeometry { .init(viewportWidth: max(1, bar.width), gap: 8) }
-  var spaceGeometry: PageGeometry { .init(viewportWidth: max(1, ui.layout.list.width), gap: 12) }
+  var spaceGeometry: PageGeometry { .spaces(width: ui.layout.list.width) }
   var buttonRect: CGRect { ui.layout.lights }
   var bannerRect: CGRect {
     CGRect(

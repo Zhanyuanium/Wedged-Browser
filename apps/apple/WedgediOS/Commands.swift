@@ -38,7 +38,6 @@ extension BrowserController: PanelActions {
             }
             guard store === self.store, !isBackground, let model = store.model, !busy else { return }
             if pool.active?.tab != model.activeTabId {
-                chrome.activeRow = nil
                 closeInspector()
             }
             pool.reconcile(model)

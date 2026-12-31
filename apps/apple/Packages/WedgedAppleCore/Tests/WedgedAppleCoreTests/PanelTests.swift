@@ -110,7 +110,13 @@ func liftedTravelAndHitArea(top: Bool, wide: Bool) {
     #expect(rest.more.maxX - rest.back.minX <= 420)
     #expect(mini.bar.height < rest.bar.height && mini.hit.height >= 44)
     #expect(mini.hit.contains(mini.bar))
-    #expect(top ? mini.bar.minY < rest.bar.minY : mini.bar.maxY > rest.bar.maxY)
+    if !top && !wide {
+        // The portrait bar shrinks toward the same bottom margin.
+        #expect(mini.bar.maxY == rest.bar.maxY)
+        #expect(bounds.maxY - mini.bar.maxY == rest.back.minX)
+    } else {
+        #expect(top ? mini.bar.minY < rest.bar.minY : mini.bar.maxY > rest.bar.maxY)
+    }
     #expect(layout(1).list.width <= 420)
     #expect(!layout(1).panel.contains(safe))
     var lift = DrawerMotion()
@@ -171,4 +177,93 @@ func liftedTravelAndHitArea(top: Bool, wide: Bool) {
     let third = try Downloads.destination(for: "test.bin", in: root, reserved: [second])
     #expect(second.lastPathComponent == "test (2).bin")
     #expect(third.lastPathComponent == "test (3).bin")
+}
+
+@Test(arguments: [true, false], [true, false])
+func liftedRowsExcludeNewTab(top: Bool, merged: Bool) {
+    for (width, height, bottom, desktop) in [(844, 390, 21, false), (812, 375, 21, false),
+                                            (390, 844, 34, false), (350, 360, 0, true), (1100, 740, 0, true)] {
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        let safe = CGRect(x: 0, y: 0, width: width, height: height - bottom)
+        let panel = PanelLayout(bounds: bounds, safe: safe, wide: width >= 740, desktop: desktop,
+                                width: 284, open: 1, morph: 0, top: top, integrated: merged,
+                                activeRow: nil, focus: false, keyboard: nil, shrink: 0, canForward: false,
+                                island: false, suggestionCount: 0, pose: 0, pins: 4, activePin: true)
+        let metrics = TabListMetrics(height: panel.list.height, desktop: desktop, top: top, lifted: true,
+                                     pins: 4, merged: merged, activePin: true)
+        #expect(metrics.pinHeight == 48)
+        #expect(metrics.viewport >= 3 * (metrics.rowHeight + 4) + 40)
+        #expect(panel.panel.contains(panel.handle))
+        #expect(!panel.bar.intersects(panel.more))
+        #expect(!panel.list.intersects(panel.strip))
+        #expect(!panel.handle.intersects(panel.strip))
+        if height < 400 { #expect(panel.extraTravel == 0) }
+    }
+}
+
+@Test func continuousSpaceWindows() throws {
+    let width: CGFloat = 300
+    let geometry = PageGeometry.spaces(width: width)
+    var pager = try #require(Pager(scope: .spaces, ids: ["a", "b", "c", "d"], selected: "b"))
+    pager.begin(.touch)
+    for distance in [80.0, 158, 190] {
+        pager.drag(.touch, stageDeltaX: -distance, geometry: geometry, multiple: true)
+        let window = SpacePageWindow(position: pager.position, count: 4, width: width)
+        #expect(window.indices.count == 3)
+        #expect(window.indices.contains(2))
+        #expect(abs(window.offset(2) - window.offset(1) - geometry.stride) < 0.001)
+    }
+    let offset = SpacePageWindow(position: pager.position, count: 4, width: width).offset(2)
+    #expect(abs(offset - (geometry.stride - 428)) < 0.001)
+    pager.end(.touch, stageVelocityX: 0, geometry: geometry, at: 0)
+    #expect(pager.frame(at: 1)?.id == "c")
+    #expect(SpacePageWindow(position: pager.position, count: 4, width: width).offset(2) == 0)
+}
+
+@MainActor @Test func projectedSpaceSelectionMatchesEngine() async throws {
+    let store = BrowserStore(configuration: ProfileConfiguration(dbPath: ":memory:"))
+    try await store.send(.refresh)
+    let first = try #require(store.model?.activeSpaceId)
+    for pinned in [false, true] {
+        try await store.send(.openTab(url: "about:blank", spaceId: first, parentTabId: nil,
+                                      activate: true, pinned: pinned))
+    }
+    let active = try #require(store.model?.selected)
+    #expect(active.isPinned)
+    // Put the outgoing pin in a different millisecond from the preceding tab.
+    try await Task.sleep(for: .milliseconds(5))
+    try await store.send(.createSpace(name: "Other", iconGlyph: "circle", accentHex: "#458582"))
+    let other = try #require(store.model?.activeSpaceId)
+    let projected = store.model?.spaces.first { $0.id == first }?.pageSelection
+    #expect(other != first)
+    #expect(projected?.id == active.id)
+    try await store.send(.switchSpace(first))
+    #expect(store.model?.activeTabId == projected?.id)
+    #expect(await store.closeWithTimeoutMs())
+}
+
+@Test func phoneBarsRespectPhysicalEdges() {
+    let portrait = CGRect(x: 0, y: 0, width: 390, height: 844)
+    let landscape = CGRect(x: 0, y: 0, width: 844, height: 390)
+    func layout(_ bounds: CGRect, safe: CGRect, open: Bool) -> PanelLayout {
+        PanelLayout(bounds: bounds, safe: safe, wide: bounds.width >= 740, desktop: false,
+                    width: 358, open: open ? 1 : 0, morph: 1, top: false, integrated: false,
+                    activeRow: nil, focus: false, keyboard: nil, shrink: 0, canForward: false,
+                    island: false, suggestionCount: 0)
+    }
+    let bar = layout(portrait, safe: CGRect(x: 0, y: 47, width: 390, height: 763), open: false)
+    let margin = portrait.maxY - bar.bar.maxY
+    #expect(margin == bar.back.minX)
+    #expect(margin == portrait.maxX - bar.more.maxX)
+    #expect(margin == 18)
+    #expect(bar.bar.minY - (portrait.maxY - 34 - bar.webBottom) == 8)
+    let symmetric = CGRect(x: 47, y: 0, width: 750, height: 369)
+    for left in [true, false] {
+        let safe = PanelLayout.phoneSafeArea(symmetric, in: landscape, cameraOnLeft: left)
+        let panel = layout(landscape, safe: safe, open: true)
+        #expect(panel.panel.minX == (left ? 55 : 8))
+        #expect(safe.maxX == (left ? 844 : 797))
+        #expect(panel.sideStrip == nil)
+        #expect(PanelLayout.phoneSafeArea(safe, in: landscape, cameraOnLeft: !left) == safe)
+    }
 }

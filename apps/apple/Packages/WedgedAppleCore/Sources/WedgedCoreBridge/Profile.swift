@@ -3,6 +3,15 @@ import WebKit
 
 extension SpaceSnapshot {
     public var tabs: [TabNodeSnapshot] { pinnedTabs + treeTabs }
+
+    /// Inactive spaces have no isActive flag. Match reducer::candidate so
+    /// their incoming page already shows the tab SwitchSpace will focus.
+    public var pageSelection: TabNodeSnapshot? {
+        if let active = pinnedTabs.first(where: \.isActive) ?? treeTabs.first(where: \.isActive) {
+            return active
+        }
+        return tabs.max { ($0.lastActiveUnixMs, $0.id) < ($1.lastActiveUnixMs, $1.id) }
+    }
 }
 
 extension BrowserViewModel {
