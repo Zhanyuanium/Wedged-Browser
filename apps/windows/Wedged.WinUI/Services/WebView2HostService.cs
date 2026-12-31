@@ -117,10 +117,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         foreach (var project in core.GetViewModel().LocalProjects) _projects[project.VirtualHost] = project;
         _previewTimer = _viewport.DispatcherQueue.CreateTimer();
         _previewTimer.IsRepeating = false;
-        _previewTimer.Tick += (_, _) =>
-        {
-            if (_active != null) _ = CaptureTabPreviewPngAsync(_active.Id);
-        };
+        _previewTimer.Tick += (_, _) => OnPreviewTimerTick();
         _timer = _viewport.DispatcherQueue.CreateTimer();
         _timer.Interval = TimeSpan.FromSeconds(30);
         _timer.IsRepeating = false;
@@ -139,7 +136,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         _viewport.SizeChanged += (_, _) =>
         {
             Resize();
-            if (_active != null) SchedulePreview(_active, 250);
+            if (_active != null) SchedulePreview(_active);
         };
         WireInput();
     }
@@ -331,8 +328,8 @@ internal sealed partial class WebView2HostService : IWebViewHostService
             {
                 // Keep the previous surface through controller creation and
                 // extension setup. Swap both visuals in the same UI turn.
-                if (_active is { } previous && GetCachedTabPreviewPng(previous.Id) == null)
-                    _ = CaptureTabPreviewPngAsync(previous.Id);
+                if (_active is { } previous && GetCachedTabPreview(previous.Id) == null)
+                    _ = CaptureTabPreviewAsync(previous.Id);
                 Detach();
                 _active = tab;
                 if (!created && tab.Control != null) _viewport.Children.Add(tab.Control);
@@ -355,7 +352,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
             {
                 if (!created)
                 {
-                    SchedulePreview(tab, 250);
+                    SchedulePreview(tab);
                     _ = SyncClearanceAsync(tab);
                 }
                 PwaManifestDetected?.Invoke(tab.Id, tab.Manifest);
