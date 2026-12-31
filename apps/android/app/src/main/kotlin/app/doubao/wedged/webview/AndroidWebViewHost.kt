@@ -8,6 +8,7 @@ import android.net.Uri
 import android.os.Looper
 import android.os.SystemClock
 import android.util.Log
+import android.view.ContextThemeWrapper
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.WebView
@@ -34,6 +35,7 @@ import androidx.webkit.ProfileStore
 import androidx.webkit.WebSettingsCompat
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import app.doubao.wedged.R
 import app.doubao.wedged.core.CoreService
 import app.doubao.wedged.core.DocumentScript
 import app.doubao.wedged.core.DownloadService
@@ -161,9 +163,14 @@ class AndroidWebViewHost private constructor(
 
     private fun createView(owner: SurfaceOwner): NestedScrollWebView {
         ProfileStore.getInstance().getOrCreateProfile(owner.profile)
-        val view = NestedScrollWebView(MutableContextWrapper(context))
+        // WebView reads isLightTheme even before its first attachment to the activity.
+        val base = if (owner.role == SurfaceRole.Tab) ContextThemeWrapper(context, R.style.BrowserTheme) else context
+        val view = NestedScrollWebView(MutableContextWrapper(base))
         try {
             WebViewCompat.setProfile(view, owner.profile)
+            if (owner.role == SurfaceRole.Tab && WebViewFeature.JS_INJECTION_IN_FRAME_AND_WORLD !in missing.value) {
+                view.pageBackground.install(view)
+            }
             val nightMode = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
             val background = if (nightMode == Configuration.UI_MODE_NIGHT_YES) 0xFF141318 else 0xFFFCF8FD
             view.setBackgroundColor(background.toInt())
@@ -317,6 +324,9 @@ class AndroidWebViewHost private constructor(
         return checkpoints.previews.get(owner)
     }
 
+    override fun observePageBackground(lease: WebViewLease, onChange: (Int?) -> Unit): AutoCloseable? =
+        surface(lease)?.view?.pageBackground?.observe(onChange)
+
     override fun registerGet(lease: WebViewLease, origin: Uri, handler: GetHandler): AutoCloseable {
         val page = checkNotNull(surface(lease))
         return page.bindings.track(page.requests.register(origin, handler))
@@ -419,6 +429,16 @@ class AndroidWebViewHost private constructor(
 
     private fun unmount(frame: FrameLayout) {
         val view = frame.getChildAt(0) as? NestedScrollWebView ?: return
+        // Removing a focused child makes Android search the whole window for focus.
+        // Keep that search out of Compose while AndroidView is applying a tab swap.
+        if (view.hasFocus()) {
+            frame.isFocusableInTouchMode = true
+            frame.requestFocus()
+            frame.post {
+                frame.isFocusableInTouchMode = false
+                frame.isFocusable = false
+            }
+        }
         frame.removeView(view)
         (view.context as MutableContextWrapper).baseContext = context
     }

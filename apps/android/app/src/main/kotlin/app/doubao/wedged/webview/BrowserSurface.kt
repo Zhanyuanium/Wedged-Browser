@@ -469,6 +469,7 @@ internal class BrowserSurface(
     }
 
     fun unbind(dead: Boolean = false) {
+        view.pageBackground.detach()
         if (!dead) view.setDownloadListener(null)
         pendingBlobs.clear()
         prepare = null
@@ -726,6 +727,7 @@ internal class BrowserSurface(
 
         override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
             if (!valid()) return
+            this@BrowserSurface.view.pageBackground.loading()
             val target = pageUrl(url) ?: return
             loadState.onPageStarted()
             committed = false
@@ -750,8 +752,7 @@ internal class BrowserSurface(
             // Don't wait for images or third-party resources before clearing the chrome.
             committed = true
             applyViewportClearance()
-            // A slow subresource may delay onPageFinished for many seconds.
-            // Refresh the status tint as soon as this document is visible.
+            this@BrowserSurface.view.pageBackground.committed()
             if (!showingPreviewMask) {
                 this@BrowserSurface.view.refreshAfterLayout()
                 return
@@ -810,6 +811,7 @@ internal class BrowserSurface(
             }
             val liveUrl = pageUrl(view.url)
             val matched = loadState.onPageFinished(url, requests.source, view.url)
+            if (liveUrl != null && liveUrl == url) this@BrowserSurface.view.pageBackground.committed()
             applyViewportClearance()
             if (!matched) {
                 if (liveUrl != null && requests.source != liveUrl) {
