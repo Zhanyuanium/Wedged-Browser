@@ -174,6 +174,8 @@ interface WebViewHost {
         lease: WebViewLease, topCssPx: Int, bottomCssPx: Int, leftCssPx: Int = 0, rightCssPx: Int = 0,
     ) = updateBottomClearance(lease, bottomCssPx)
     @MainThread fun preview(owner: SurfaceOwner): Bitmap?
+    /** Opaque document background (ARGB), or null while loading or transparent. */
+    @MainThread fun observePageBackground(lease: WebViewLease, onChange: (Int?) -> Unit): AutoCloseable? = null
     @MainThread fun registerGet(lease: WebViewLease, origin: Uri, handler: GetHandler): AutoCloseable
     @MainThread fun registerNavigation(lease: WebViewLease, override: (String) -> Boolean): AutoCloseable
     @MainThread fun registerScript(lease: WebViewLease, script: DocumentScript): AutoCloseable
