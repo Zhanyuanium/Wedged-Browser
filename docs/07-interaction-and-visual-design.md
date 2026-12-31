@@ -60,6 +60,7 @@ Both are stored in the shared core settings and apply to wide and narrow alike.
 | **Horizontal: capsules** | Default | Back · Spaces · More, floating along the bottom of the panel |
 | **Vertical: rail** | The user drags the sidebar wide, or the device reserves a side strip (iPhone Duo) | A full-height rail: Back · Forward · Spaces · More. A wide window becomes three clean columns: toolbar, list, page |
 
+- All four platforms must use one margin value for both address bar positions and orientations. In narrow or portrait layouts, the bottom floating bar (bottom address bar or toolbar with a top address bar) must have **equal left, right and bottom margins**. In landscape or wide layouts with the sidebar collapsed, keep that same bottom margin. Never define separate values per state.
 - **Capsules float, the rail is part of the structure.** The rail itself carries the material. **Back, Forward and More keep a visible button shape**, drawn as a light fill without their own blur or shadow. **The Space strip has no shell**: only the selected Space keeps a background, and a pointer reveals one on hover.
 - The rail runs the full height of the panel and shares its outer corners. Items are centered in it and wide enough for short Space names (reference: rail 72–84, item 60–68).
 - The switch is automatic, with hysteresis so it cannot flicker (reference: vertical from 350, back to horizontal below 325). It is not a user setting.
@@ -72,6 +73,7 @@ Both are stored in the shared core settings and apply to wide and narrow alike.
 
 - The selected Space stays in a fixed central lens and the strip moves beneath it, so any number of Spaces fits without squeezing.
 - The strip and the tab list are bound to the same progress: dragging either one moves both. **Content follows the finger** in both places.
+- A horizontal list swipe pages continuously through **Prev / Current / Next**. Each Space owns its pinned tabs, scroll position, regular list and, in Merged mode, its edge-docked active row. Entire pages slide in and out 1:1 with the finger. The active row must never stay behind or jump on settle.
 - A drag on the strip may cross several Spaces; a swipe on the list moves one at a time. The last item creates a Space.
 - **Pointer input is mandatory in both orientations**: a precision touchpad scrubs continuously and settles when the gesture ends; a notched wheel moves exactly one Space per notch.
 - The vertical strip shows full names when all of them fit. Otherwise the entire strip switches to Space icons or initials; it never truncates a name.
@@ -118,6 +120,8 @@ Structure is shared; material, shape, type, icons and controls are native.
 - **Page background extends, page content avoids**: beneath the macOS sidebar and the iPhone Duo side strip, the page background fills to the window edge while content respects the inset. Where the web engine cannot extend it, extend the page edge outward by mirroring and blurring. This is an engine fallback that should look the same, not a design option. Never leave an empty band.
 - **Scrolling edges dissolve**: wherever chrome content scrolls or pages past a boundary (tab lists, the sidebar, both Space strips, long menus), it fades out progressively and is never cut by a hard line. The effect appears only on sides that still have content and grows with the distance scrolled, so a list at its end is fully legible. Each platform chooses its own treatment, such as a progressive blur or an alpha fade (reference depth: 24).
 - **The window control island never covers a top address bar**: the bar gives way on that side and stays centered whenever there is room.
+- In landscape, apply only the safe inset on the sidebar’s own side for a notch, Dynamic Island or camera cutout. A right-side camera leaves the left sidebar at its normal margin. With the sidebar collapsed, its pull handle takes priority over system and WebView edge-back gestures within the handle segment.
+- **Transparent Edge-to-Edge** requires the web page to reach both physical screen edges, top and bottom, and scroll behind the floating capsule and status bar. Never shorten or clip the WebView viewport to create solid safe-area bands.
 - The page's own bottom controls must stay clear of the chrome. Update that clearance once per settled state, never per frame.
 
 ### 7.1 Android skins
