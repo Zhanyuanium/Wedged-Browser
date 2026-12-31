@@ -321,7 +321,13 @@ class ChromeTest {
             val open = stage.frame(open = 1f)
             assertEquals(30f + left, open.panelContentStartPaddingPx, 0f)
             assertEquals(852f + left, open.webStartInsetPx, 0f)
-            assertEquals(2010, 2992 - stage.pageStart(1f, 0f, true) - stage.safeRightInsetPx.toInt())
+            assertEquals(852 + left.toInt(), stage.pageStart(1f, 0f, true))
+            val rightCss = if (left == 0f) 44 else 0
+            assertEquals(0 to rightCss, stage.documentSides(inspecting = false))
+            assertEquals(0 to 0, stage.documentSides(inspecting = true))
+            val collapsed = stage.copy(collapsed = true)
+            assertEquals(0, collapsed.pageStart(0f, 1f, true))
+            assertEquals((if (left > 0f) 44 else 0) to rightCss, collapsed.documentSides(inspecting = false))
         }
     }
 
@@ -344,7 +350,7 @@ class ChromeTest {
             for (step in 0..10) {
                 val open = step / 10f
                 val frame = wide.frame(open = open, pose = 0f)
-                assertEquals(maxOf(43f, frame.webStartInsetPx), wide.pageStart(open, 0f, true).toFloat(), 0.501f)
+                assertEquals(frame.webStartInsetPx, wide.pageStart(open, 0f, true).toFloat(), 0.501f)
             }
         }
     }

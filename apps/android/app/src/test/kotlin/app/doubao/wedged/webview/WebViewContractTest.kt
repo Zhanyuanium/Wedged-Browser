@@ -426,6 +426,16 @@ class WebViewContractTest {
         assertEquals("", ViewportClearance.clamped(0, 0).css())
     }
 
+    @Test fun horizontalClearanceSurvivesWithoutSystemBarsAndResetsOnRotation() {
+        val left = ViewportClearance.clamped(0, 0, 44, -1)
+        val right = ViewportClearance.clamped(0, 0, 0, 44)
+        assertTrue(left.css().isNotEmpty())
+        assertEquals(0, left.right)
+        assertNotEquals(left, right)
+        assertTrue(left.script().contains("document[key](css, 44, 0)"))
+        assertTrue(right.script().contains("document[key](css, 0, 44)"))
+    }
+
     @Test fun restoringAndLoadingAlwaysResetAcrossErrorsCancellationsInterceptsAndRedirects() {
         var observedRestoring = false
         val state = SurfaceLoadState { observedRestoring = it }

@@ -170,8 +170,9 @@ interface WebViewHost {
     @MainThread fun findNextInPage(lease: WebViewLease, forward: Boolean) = Unit
     @MainThread fun clearFindInPage(lease: WebViewLease) = Unit
     @MainThread fun updateBottomClearance(lease: WebViewLease, clearanceCssPx: Int) = Unit
-    @MainThread fun updateViewportClearance(lease: WebViewLease, topCssPx: Int, bottomCssPx: Int) =
-        updateBottomClearance(lease, bottomCssPx)
+    @MainThread fun updateViewportClearance(
+        lease: WebViewLease, topCssPx: Int, bottomCssPx: Int, leftCssPx: Int = 0, rightCssPx: Int = 0,
+    ) = updateBottomClearance(lease, bottomCssPx)
     @MainThread fun preview(owner: SurfaceOwner): Bitmap?
     @MainThread fun registerGet(lease: WebViewLease, origin: Uri, handler: GetHandler): AutoCloseable
     @MainThread fun registerNavigation(lease: WebViewLease, override: (String) -> Boolean): AutoCloseable
