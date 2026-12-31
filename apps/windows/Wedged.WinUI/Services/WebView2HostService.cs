@@ -23,6 +23,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         public NavigationHistorySnapshot? Restore;
         public double Scroll;
         public bool Loading;
+        public bool HasDocument;
         public bool IsComposing;
         public bool Closed;
         public int NavigationVersion;
@@ -36,6 +37,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
     private readonly Dictionary<string, Tab> _tabs = new();
     private readonly Dictionary<string, LocalProjectInfo> _projects = new();
     private readonly SemaphoreSlim _transition = new(1);
+    private readonly WebViewProcessLifetime _lifetime;
     private readonly DispatcherQueueTimer _timer;
     private Task<CoreWebView2Environment>? _environmentTask;
     private Task? _initialization;
@@ -46,6 +48,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
     private CompositionRoundedRectangleGeometry? _geometry;
     private XamlRoot? _root;
     private Tab? _active;
+    private string? _requestedTab;
     private readonly record struct ChromeClearance(double TopLayout, double TopFixed, double BottomLayout, double BottomFixed);
     private ChromeClearance _clearance;
     private float _radius;
@@ -108,6 +111,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         _core = core;
         CustomUserDataFolder = directory == null ? null : Path.GetFullPath(directory);
         UserDataFolder = CustomUserDataFolder ?? Path.Combine(AppPaths.DefaultProfile, "UserData");
+        _lifetime = new WebViewProcessLifetime(UserDataFolder);
         foreach (var project in core.GetViewModel().LocalProjects) _projects[project.VirtualHost] = project;
         _previewTimer = _viewport.DispatcherQueue.CreateTimer();
         _previewTimer.IsRepeating = false;
@@ -135,10 +139,6 @@ internal sealed partial class WebView2HostService : IWebViewHostService
             Resize();
             if (_active != null) SchedulePreview(_active, 250);
         };
-        _viewport.LayoutUpdated += (_, _) =>
-        {
-            if (_active?.Controller != null) Resize();
-        };
         WireInput();
     }
 
@@ -153,6 +153,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
     private async Task<CoreWebView2Environment> CreateEnvironmentAsync()
     {
         Directory.CreateDirectory(UserDataFolder);
+        _lifetime.Acquire();
         return await CoreWebView2Environment.CreateWithOptionsAsync(null, UserDataFolder, new CoreWebView2EnvironmentOptions
         {
             AreBrowserExtensionsEnabled = true,
@@ -224,7 +225,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
             controller.IsVisible = false;
             try
             {
-                if (activate) controller.RootVisualTarget = _slot;
+                if (activate && _active == null) controller.RootVisualTarget = _slot;
                 WireFocus(controller);
                 return new Tab(id, controller.CoreWebView2, controller, null);
             }
@@ -241,7 +242,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
                 hostVisual.Clip = hostVisual.Compositor.CreateGeometricClip(_geometry);
             }
         }
-        var view = new WebView2();
+        var view = new WebView2 { Opacity = 0, IsHitTestVisible = false };
         _viewport.Children.Add(view);
         try
         {
@@ -261,17 +262,12 @@ internal sealed partial class WebView2HostService : IWebViewHostService
 
     internal async Task OpenAsync(string tabId, string url, bool activate)
     {
+        if (activate) _requestedTab = tabId;
         await _transition.WaitAsync();
         try
         {
-            if (_disposed) return;
+            if (_disposed || (activate && _requestedTab != tabId)) return;
             if (_active?.Id == tabId) return;
-            if (activate && _active is { } previous)
-            {
-                await RefreshBeforeDetachAsync(previous);
-                if (_disposed) return;
-                Detach();
-            }
             var created = !_tabs.TryGetValue(tabId, out var tab);
             if (tab == null)
             {
@@ -286,6 +282,13 @@ internal sealed partial class WebView2HostService : IWebViewHostService
                     await InstrumentAsync(tab);
                     tab.Page.ContentLoading += (_, _) =>
                     {
+                        // The extension probe uses this same controller. Keep it
+                        // hidden until the first real document replaces the probe.
+                        if (!_disposed && !tab.Closed && !tab.HasDocument)
+                        {
+                            tab.HasDocument = true;
+                            if (_active == tab) ShowDocument(tab);
+                        }
                         tab.AppliedClearance = null;
                         tab.IsComposing = false;
                     };
@@ -314,14 +317,24 @@ internal sealed partial class WebView2HostService : IWebViewHostService
                     throw;
                 }
             }
-            if (activate) _active = tab;
             if (tab.Page.IsSuspended) tab.Page.Resume();
             tab.Page.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal;
-            if (activate && tab.Control != null && !created) _viewport.Children.Add(tab.Control);
-            if (activate && tab.Controller is { } controller)
+            if (activate && _requestedTab != tabId)
             {
-                if (!created) controller.RootVisualTarget = _slot;
-                controller.IsVisible = true;
+                activate = false;
+                if (tab.Control != null) _viewport.Children.Remove(tab.Control);
+            }
+            if (activate)
+            {
+                // Keep the previous surface through controller creation and
+                // extension setup. Swap both visuals in the same UI turn.
+                if (_active is { } previous && GetCachedTabPreviewPng(previous.Id) == null)
+                    _ = CaptureTabPreviewPngAsync(previous.Id);
+                Detach();
+                _active = tab;
+                if (!created && tab.Control != null) _viewport.Children.Add(tab.Control);
+                if (tab.Controller != null) tab.Controller.RootVisualTarget = _slot;
+                if (tab.HasDocument) ShowDocument(tab);
             }
             Resize();
             if (created && tab.Page.Source.StartsWith("chrome-extension://", StringComparison.Ordinal) &&
@@ -348,6 +361,16 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         }
         catch (Exception) when (_disposed) { }
         finally { _transition.Release(); }
+    }
+
+    private static void ShowDocument(Tab tab)
+    {
+        if (tab.Controller != null) tab.Controller.IsVisible = true;
+        if (tab.Control is { } view)
+        {
+            view.Opacity = 1;
+            view.IsHitTestVisible = true;
+        }
     }
 
     private void Detach()
@@ -687,9 +710,9 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         }
     }
 
-    private async Task TrySaveAsync(Tab tab)
+    private async Task TrySaveAsync(Tab tab, int timeoutMs = 250)
     {
-        try { await SaveAsync(tab).WaitAsync(TimeSpan.FromMilliseconds(250)); }
+        try { await SaveAsync(tab).WaitAsync(TimeSpan.FromMilliseconds(timeoutMs)); }
         catch (Exception ex) { Debug.WriteLine(ex); }
     }
 
@@ -755,10 +778,13 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         _previewTimer.Stop();
         _timer.Stop();
         _timer.Tick -= PolicyTick;
+        var drain = App.CurrentApp.PlatformServices?.Pwa is PwaService { HasWindows: true }
+            ? Task.CompletedTask : _lifetime.DrainAsync(_environment);
         // Never queue shutdown behind a renderer or a pending transition.
         if (_active is { } active && _transition.CurrentCount != 0)
-            await TrySaveAsync(active);
-        _active = null;
+            await TrySaveAsync(active, 55);
+        try { Detach(); }
+        catch (Exception ex) { Debug.WriteLine(ex); }
         foreach (var tab in _tabs.Values.ToArray())
         {
             try { Release(tab); }
@@ -778,5 +804,6 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         _slot = null;
         _geometry?.Dispose();
         _geometry = null;
+        await drain;
     }
 }

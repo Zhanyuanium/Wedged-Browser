@@ -308,33 +308,23 @@ public partial class App : Application
             return;
         }
 
-        var initialPayload = await initialPayloadTask;
-        for (var i = 0; i < initialPayload.Targets.Count; i++)
-        {
-            var isLast = i == initialPayload.Targets.Count - 1;
-            CoreService.OpenTab(initialPayload.Targets[i], activate: isLast);
-        }
-
         var host = services.WebViewHost;
 
         var closed = false;
-        async Task CleanupAsync()
+        async Task CloseBrowserAsync()
         {
-            await Task.Yield();
-            await Task.WhenAll(host.DisposeAsync().AsTask(), services.DevTools.CloseAsync());
-        }
-
-        window.AppWindow.Closing += async (_, e) =>
-        {
-            if (closed) return;
-            e.Cancel = true;
             if (_closing) return;
             _closing = true;
+            _shellReady = false;
             ClearShareRequest();
-            if (!pwas.HasWindows) ArmExitFallback(800);
+            if (!pwas.HasWindows) ArmExitFallback(360);
+            // Leave the native close event before destroying controllers.
+            await Task.Yield();
             try
             {
-                await CleanupAsync().WaitAsync(TimeSpan.FromMilliseconds(500));
+                try { await services.DevTools.CloseAsync(); }
+                catch (Exception ex) { Debug.WriteLine(ex); }
+                await host.DisposeAsync();
             }
             catch (Exception ex) { Debug.WriteLine(ex); }
             finally
@@ -344,14 +334,33 @@ public partial class App : Application
                 closed = true;
                 window.Close();
             }
-        };
-        window.Closed += (_, _) =>
+        }
+        window.AppWindow.Closing += (sender, e) =>
         {
-            _shellReady = false;
+            if (closed) return;
+            e.Cancel = true;
+            _ = CloseBrowserAsync();
+        };
+        window.Closed += (sender, e) =>
+        {
+            // Window.Close() from the caption island bypasses AppWindow.Closing.
+            if (!closed)
+            {
+                e.Handled = true;
+                _ = CloseBrowserAsync();
+                return;
+            }
             MainWindowInstance = null;
             if (pwas.HasWindows) pwas.LastWindowClosed += ExitAfterLastWindow;
             else ExitAfterLastWindow();
         };
+        var initialPayload = await initialPayloadTask;
+        if (_closing) return;
+        for (var i = 0; i < initialPayload.Targets.Count; i++)
+        {
+            var isLast = i == initialPayload.Targets.Count - 1;
+            CoreService.OpenTab(initialPayload.Targets[i], activate: isLast);
+        }
         ((MainWindow)window).LoadMainPage();
         try
         {
