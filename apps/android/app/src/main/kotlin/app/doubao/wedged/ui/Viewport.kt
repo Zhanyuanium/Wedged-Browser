@@ -229,12 +229,16 @@ internal fun BrowserSession.Pages(
         }
     }
     val swiping by remember(motion) { derivedStateOf { abs(motion.tabProgress()) >= 0.001f } }
-    // A drag may cross the collapse threshold repeatedly. Commit the new
-    // vertical reserve once, after the rail settles. Rotation starts fresh.
-    var floating by remember(stage.width, stage.height) { mutableStateOf(stage.lifted) }
-    LaunchedEffect(stage.lifted) {
-        snapshotFlow { motion.isMotionSettled }.first { it }
-        floating = stage.lifted
+    // A rail drag can cross its collapse threshold repeatedly. Only settled
+    // bounds change CSS. Width still follows every measurement.
+    val currentStage by rememberUpdatedState(stage)
+    LaunchedEffect(host, target, inspecting, motion) {
+        if (host == null || target == null) return@LaunchedEffect
+        snapshotFlow {
+            if (motion.isMotionSettled) currentStage.documentInsets(motion.shrink, inspecting) else null
+        }.collect { insets ->
+            if (insets != null) host.updateViewportClearance(target, insets.first, insets.second)
+        }
     }
     val start by remember(stage, motion) {
         derivedStateOf {
@@ -251,12 +255,10 @@ internal fun BrowserSession.Pages(
                 // Read horizontal motion during measure. Chromium sees the actual
                 // width on this traversal, even while the rail is moving.
                 val end = maxOf(stage.safeRightInsetPx, stage.width * wideSplit.coerceIn(0f, 0.42f))
-                val top = stage.pageTop(floating).roundToInt()
-                val limit = if (inspecting && !stage.wide) stage.height / 2f else stage.height - stage.pageBottom(floating)
                 val pageWidth = (constraints.maxWidth - start - end.roundToInt()).coerceAtLeast(1)
-                val pageHeight = (limit.roundToInt() - top).coerceAtLeast(1)
+                val pageHeight = if (inspecting && !stage.wide) constraints.maxHeight / 2 else constraints.maxHeight
                 val page = measurable.measure(Constraints.fixed(pageWidth, pageHeight))
-                layout(constraints.maxWidth, constraints.maxHeight) { page.place(start, top) }
+                layout(constraints.maxWidth, constraints.maxHeight) { page.place(start, 0) }
             }
             .clipToBounds()
             .graphicsLayer {

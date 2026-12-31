@@ -255,7 +255,7 @@ class ChromeTest {
         assertEquals(285f, landing.webStartInsetPx, 0.001f)
     }
 
-    @Test fun restingAndMinimizedShareOneTextCapAndStableNativeViewport() {
+    @Test fun restingAndMinimizedShareOneTextCapWithSeparateDocumentInsets() {
         for (width in listOf(824f, 2200f)) for (position in AddressBarPosition.entries) {
             val stage = narrow.copy(
                 width = width, height = 1800f, density = 2f, top = 80f, bottom = 72f,
@@ -267,16 +267,12 @@ class ChromeTest {
             assertEquals(rest.restRect.width - 168f, rest.textSlotWidthPx, 0f)
             assertEquals(rest.textSlotWidthPx * MINI_TEXT_SCALE + 44f, mini.addressRect.width, 0.001f)
             val top = position == AddressBarPosition.Top
-            assertEquals(if (top) 188f else 80f, stage.pageTop(stage.lifted), 0f)
-            assertEquals(180f, stage.pageBottom(stage.lifted), 0f)
-            for (bar in listOf(rest, mini)) {
-                if (top) assertTrue(bar.addressRect.bottom <= stage.pageTop(stage.lifted))
-                else assertTrue(bar.addressRect.top >= stage.height - stage.pageBottom(stage.lifted))
-            }
+            assertEquals((if (top) 94 else 40) to 90, stage.documentInsets(0f))
+            assertEquals(if (top) 72 to 36 else 40 to 68, stage.documentInsets(1f))
             if (stage.wide) {
                 val docked = stage.copy(collapsed = false)
-                assertEquals(80f, docked.pageTop(docked.lifted), 0f)
-                assertEquals(72f, docked.pageBottom(docked.lifted), 0f)
+                assertEquals(40 to 36, docked.documentInsets(0f))
+                assertEquals(40 to 36, docked.documentInsets(1f))
             }
         }
     }
@@ -293,14 +289,28 @@ class ChromeTest {
     }
 
     @Test fun narrowCapsulesUseOneMarginAndDoNotShrinkTheOpenPanel() {
-        for (inset in listOf(0f, 10f, 24f, 36f)) {
-            val stage = narrow.copy(bottom = inset)
+        for (position in AddressBarPosition.entries) for (inset in listOf(0f, 10f, 24f, 36f)) {
+            val stage = narrow.copy(position = position, bottom = inset)
             val toolbar = stage.frame().toolbar
             val margin = maxOf(14f, inset)
             assertEquals(margin, toolbar.back.left, 0f)
             assertEquals(margin, stage.width - toolbar.more.right, 0f)
             assertEquals(margin, stage.height - toolbar.more.bottom, 0f)
             assertEquals(stage.width, stage.frame(open = 1f).panelRect.width, 0f)
+        }
+    }
+
+    @Test fun bottomMarginIsIndependentOfRotationAndAddressPosition() {
+        for (position in AddressBarPosition.entries) for (width in listOf(1224f, 2992f)) {
+            val stage = narrow.copy(width = width, height = 4216f - width, density = 3f,
+                top = 144f, bottom = 72f, collapsed = true, position = position)
+            val toolbar = stage.frame().toolbar
+            assertEquals(72f, stage.height - toolbar.back.bottom, 0f)
+            assertEquals(72f, stage.height - toolbar.more.bottom, 0f)
+            if (!stage.wide) {
+                assertEquals(72f, toolbar.back.left, 0f)
+                assertEquals(72f, stage.width - toolbar.more.right, 0f)
+            }
         }
     }
 

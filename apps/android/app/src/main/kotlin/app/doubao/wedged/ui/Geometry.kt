@@ -220,14 +220,14 @@ internal data class Stage(
     val barHeightPx: Float = 46f * density
     val mergedRowHeightPx: Float = maxOf(56f * density, 2f * addressLineHeightPx + 8f * density).roundToInt().toFloat()
     val miniHeightPx: Float = 24f * density
-    val outerPadPx: Float = (if (wide) 10f else 14f) * density
+    private val floatingMarginPx = 14f * density
+    val outerPadPx: Float = if (wide) 10f * density else floatingMarginPx
     val gapPx: Float = 8f * density
     val safeTopPx: Float = maxOf(top, 10f * density)
     // Insets already measure from the physical edge. Use one margin on all
     // three sides of the floating bottom group, without a second gap.
-    private val bottomGroup = !wide && position == AddressBarPosition.Bottom
-    val safeBottomPx: Float = maxOf(bottom, if (bottomGroup) outerPadPx else 12f * density)
-    private val groupPad = if (bottomGroup) safeBottomPx else outerPadPx
+    val safeBottomPx = maxOf(bottom, floatingMarginPx)
+    private val groupPad = if (wide) outerPadPx else safeBottomPx
     val toolbarTopY: Float = height - safeBottomPx - barHeightPx
 
     private val topAddress = position == AddressBarPosition.Top
@@ -250,10 +250,17 @@ internal data class Stage(
     val pullDistance = lowPanelHeight + 24f * density
     val highAnchor = 1f + (highPanelHeight - lowPanelHeight) / pullDistance
 
-    // The page owns a real viewport, including for position:fixed and 100dvh.
-    // Reserve the full hit region even as the capsule shrinks during a scroll.
-    fun pageTop(floating: Boolean) = if (floating && topAddress) safeTopPx + barHeightPx + gapPx else top
-    fun pageBottom(floating: Boolean) = if (floating) safeBottomPx + barHeightPx + gapPx else bottom
+    // CSS insets for the document only. The native page stays full height.
+    fun documentInsets(shrink: Float, inspecting: Boolean = false): Pair<Int, Int> {
+        val address = lerpFloat(barHeightPx, miniHeightPx, shrink.coerceIn(0f, 1f))
+        val upper = if (lifted && topAddress) safeTopPx + address + gapPx else top
+        val lower = when {
+            !wide && inspecting -> gapPx
+            !lifted || topAddress && shrink >= 1f -> bottom
+            else -> safeBottomPx + (if (topAddress) barHeightPx else address) + gapPx
+        }
+        return (upper / density).roundToInt() to (lower / density).roundToInt()
+    }
 
     val tabs = TrackGeometry((width - sidebar).coerceAtLeast(1f), 16f * density)
 
@@ -340,7 +347,7 @@ internal data class Stage(
         val railX = colX + panelSlideX
         val colY0 = safeTopPx + 4f * density
         val colY1 = toolbarTopY
-        val side = if (topAddress) 0f else h + gapPx
+        val side = if (topAddress) outerPadPx - groupPad else h + gapPx
         val restRect = BoxRect(
             groupLeft + side, if (topAddress) safeTopPx else toolbarTopY,
             (groupWidth - 2f * side).coerceAtLeast(80f * density), h,

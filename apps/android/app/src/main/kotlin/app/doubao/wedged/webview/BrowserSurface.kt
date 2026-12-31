@@ -216,59 +216,6 @@ internal class SurfaceLoadState(
     }
 }
 
-@ConsistentCopyVisibility
-internal data class ViewportClearance private constructor(val top: Int, val bottom: Int) {
-    companion object {
-        fun clamped(top: Int, bottom: Int) = ViewportClearance(top.coerceIn(0, 160), bottom.coerceIn(0, 160))
-    }
-
-    fun css(): String {
-        if (top == 0 && bottom == 0) return ""
-        return ":root { --wedged-top-clearance: ${top}px; --wedged-bottom-clearance: ${bottom}px; " +
-            "scroll-padding-top: ${top}px; scroll-padding-bottom: ${bottom}px; }"
-    }
-
-    // Keep the site's padding for fixed headers and paint both gaps inside its own body background.
-    fun script(): String = """
-        (() => {
-          const body = document.body;
-          if (!body) return;
-          function spacer(id, height, first) {
-            let node = document.getElementById(id);
-            if (height <= 0) {
-              node?.remove();
-              return;
-            }
-            if (!node) {
-              node = document.createElement('div');
-              node.id = id;
-              node.setAttribute('aria-hidden', 'true');
-              node.style.cssText = 'display:block;width:100%;pointer-events:none;flex:none;background:transparent;margin:0;padding:0;border:0;';
-            }
-            node.style.height = height + 'px';
-            if (first && node !== body.firstChild) body.prepend(node);
-            if (!first && node !== body.lastChild) body.append(node);
-          }
-          spacer('__wedged_top_clearance__', $top, true);
-          spacer('__wedged_bottom_clearance__', $bottom, false);
-          let style = document.getElementById('__wedged_clearance_style__');
-          const css = '${css()}';
-          if (!css) {
-            style?.remove();
-            document.documentElement.style.removeProperty('--wedged-top-clearance');
-            document.documentElement.style.removeProperty('--wedged-bottom-clearance');
-            return;
-          }
-          if (!style) {
-            style = document.createElement('style');
-            style.id = '__wedged_clearance_style__';
-            (document.head || document.documentElement).appendChild(style);
-          }
-          style.textContent = css;
-        })();
-    """.trimIndent()
-}
-
 // Changing the page background here would interfere with Dark Reader's native dark theme detection.
 private const val DARK_READER_READY =
     "!!(document.querySelector('style.darkreader') || document.documentElement?.hasAttribute('data-darkreader-scheme'))"
@@ -647,6 +594,7 @@ internal class BrowserSurface(
 
     private var clearance: ViewportClearance? = null
     private var appliedClearance: ViewportClearance? = null
+    private var committed = false
     val appliedTopClearancePx get() = clearance?.top ?: -1
 
     fun updateViewportClearance(topCssPx: Int, bottomCssPx: Int) {
@@ -657,7 +605,7 @@ internal class BrowserSurface(
     // Reapply the settled values once per new document.
     private fun applyViewportClearance() {
         val target = clearance ?: return
-        if (loading || appliedClearance == target || pageUrl(view.url) == null) return
+        if ((loading && !committed) || appliedClearance == target || pageUrl(view.url) == null) return
         view.evaluateJavascript(target.script(), null)
         appliedClearance = target
     }
@@ -777,6 +725,7 @@ internal class BrowserSurface(
             if (!valid()) return
             val target = pageUrl(url) ?: return
             loadState.onPageStarted()
+            committed = false
             appliedClearance = null
             pendingBlobs.clear()
             bindings.resetMedia()
@@ -794,7 +743,11 @@ internal class BrowserSurface(
         }
 
         override fun onPageCommitVisible(view: WebView, url: String?) {
-            if (!valid() || !showingPreviewMask || pageUrl(view.url) == null) return
+            if (!valid() || pageUrl(view.url) == null) return
+            // Don't wait for images or third-party resources before clearing the chrome.
+            committed = true
+            applyViewportClearance()
+            if (!showingPreviewMask) return
             val version = document
             fun stillMasked() = valid() && document == version && showingPreviewMask
             scope.launch {
