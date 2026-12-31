@@ -328,11 +328,7 @@ public sealed partial class MainPage : Page
             var vm = CoreService.ActivateTab(targetTab.Id);
             if (vm.ActiveTabId != targetTab.Id) return false;
 
-            if (delta != 0)
-            {
-                IncomingPreview.Source = ParallaxStage.IncomingImage(delta);
-            }
-            _ = PresentIncomingTabAsync(vm, ++_handoffVersion);
+            _ = PresentIncomingTabAsync(vm, delta != 0 ? ParallaxStage.IncomingImage(delta) : null);
             return true;
         };
 
@@ -454,7 +450,8 @@ public sealed partial class MainPage : Page
             var persistentHost = webViewHost.PersistentViewportHost;
             if (!ViewportHostSlot.Children.Contains(persistentHost))
             {
-                ViewportHostSlot.Children.Add(persistentHost);
+                // Keep the handoff image above both live surfaces until the target commits.
+                ViewportHostSlot.Children.Insert(0, persistentHost);
             }
             PreviewCanvasScroll.Visibility = Visibility.Collapsed;
             webViewHost.SetViewportCornerRadius(0f);
@@ -777,9 +774,7 @@ public sealed partial class MainPage : Page
             await OpenBlankTabAsync(focus: false);
             return;
         }
-        var version = ++_handoffVersion;
-        IncomingPreview.Source = ParallaxStage.CachedImage(tab.Id, PlatformServices?.WebViewHost);
-        await PresentIncomingTabAsync(vm, version);
+        await PresentIncomingTabAsync(vm, ParallaxStage.CachedImage(tab.Id, PlatformServices?.WebViewHost));
     }
 
     private void OnPreviewUpdated(string id, byte[] bytes)
@@ -813,16 +808,14 @@ public sealed partial class MainPage : Page
     {
         var vm = CoreService.ActivateTab(tabId);
         if (closeLiftedPanel && _motion.IsLiftedPanelOpen) _motion.SetPanelOpen(false);
-        await SyncActiveTabToWebViewAsync(vm);
+        await PresentIncomingTabAsync(vm, ParallaxStage.CachedImage(tabId, PlatformServices?.WebViewHost));
     }
 
     private async Task OpenBlankTabAsync(bool focus = true)
     {
         if (focus && _motion.IsLiftedPanelOpen) _motion.SetPanelOpen(false);
         var created = CoreService.OpenTab("about:blank", _currentViewModel.ActiveSpaceId);
-        // Hide the outgoing live surface before the parallax transform resets.
-        IncomingPreview.Source = null;
-        await PresentIncomingTabAsync(_currentViewModel, ++_handoffVersion);
+        await PresentIncomingTabAsync(_currentViewModel, null);
         if (focus && _currentViewModel.ActiveTabId == created.Id && IsLoaded) FocusAddressBar();
     }
 
@@ -906,11 +899,10 @@ public sealed partial class MainPage : Page
         return template.Replace("{query}", Uri.EscapeDataString(trimmed), StringComparison.Ordinal);
     }
 
-    private async Task PresentIncomingTabAsync(BrowserViewModel vm, int version)
+    private async Task PresentIncomingTabAsync(BrowserViewModel vm, ImageSource? preview)
     {
-        if (PlatformServices == null) return;
-        var live = PlatformServices.WebViewHost.PersistentViewportHost;
-        live.Opacity = IncomingPreview.Source is null ? 1 : 0;
+        var version = ++_handoffVersion;
+        if (preview != null) IncomingPreview.Source = preview;
         try
         {
             await SyncActiveTabToWebViewAsync(vm);
@@ -921,11 +913,6 @@ public sealed partial class MainPage : Page
         }
         finally
         {
-            if (version == _handoffVersion) live.Opacity = 1;
-        }
-        if (IncomingPreview.Source is not null)
-        {
-            await Task.Delay(120);
             if (version == _handoffVersion) IncomingPreview.Source = null;
         }
     }

@@ -6,6 +6,7 @@ using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Hosting;
+using Microsoft.UI.Xaml.Media;
 using Microsoft.Web.WebView2.Core;
 using Wedged.WinUI.Contracts;
 using Windows.Foundation;
@@ -20,11 +21,12 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         public CoreWebView2 Page { get; } = page;
         public CoreWebView2CompositionController? Controller { get; } = controller;
         public WebView2? Control { get; } = control;
+        public ContainerVisual? Surface { get; init; }
         public NavigationHistorySnapshot? Restore;
         public double Scroll;
         public double ScrollRange;
         public bool Loading;
-        public bool HasDocument;
+        public TaskCompletionSource FirstDocument { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public bool DomReady;
         public bool IsComposing;
         public bool Closed;
@@ -204,7 +206,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
     private static void Map(CoreWebView2 page, LocalProjectInfo info) =>
         page.SetVirtualHostNameToFolderMapping(info.VirtualHost, info.FolderPath, CoreWebView2HostResourceAccessKind.Allow);
 
-    private async Task<Tab> CreateTabAsync(string id, bool activate)
+    private async Task<Tab> CreateTabAsync(string id)
     {
         if (_initialization == null) throw new InvalidOperationException("Initialize the viewport first.");
         await _initialization;
@@ -222,17 +224,23 @@ internal sealed partial class WebView2HostService : IWebViewHostService
             }
             controller.ShouldDetectMonitorScaleChanges = false;
             controller.IsVisible = false;
+            var surface = _slot!.Compositor.CreateContainerVisual();
             try
             {
-                if (activate && _active == null) controller.RootVisualTarget = _slot;
+                // Give each controller its own root so a returning page can
+                // compose over the outgoing one without taking its surface.
+                surface.RelativeSizeAdjustment = Vector2.One;
+                controller.RootVisualTarget = surface;
+                controller.DefaultBackgroundColor = Microsoft.UI.Colors.Transparent;
                 WireFocus(controller);
-                return new Tab(id, controller.CoreWebView2, controller, null);
+                return new Tab(id, controller.CoreWebView2, controller, null) { Surface = surface };
             }
             catch (Exception ex) when (ex.HResult is unchecked((int)0x80004002) or unchecked((int)0x80070057))
             {
                 // Some runtimes accept only Windows.UI.Composition. WinUI's WebView2
                 // supplies the system composition bridge and forwards input itself.
                 controller.Close();
+                surface.Dispose();
                 _useWinUiBridge = true;
                 _viewport.IsTabStop = false;
                 // Clip the entire persistent host. WinUI owns the inner placement
@@ -241,7 +249,13 @@ internal sealed partial class WebView2HostService : IWebViewHostService
                 hostVisual.Clip = hostVisual.Compositor.CreateGeometricClip(_geometry);
             }
         }
-        var view = new WebView2 { Opacity = 0, IsHitTestVisible = false };
+        // Let the themed viewport show through before Chromium paints.
+        var view = new WebView2
+        {
+            DefaultBackgroundColor = Microsoft.UI.Colors.Transparent,
+            Opacity = 0,
+            IsHitTestVisible = false
+        };
         _viewport.Children.Add(view);
         try
         {
@@ -270,7 +284,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
             var created = !_tabs.TryGetValue(tabId, out var tab);
             if (tab == null)
             {
-                tab = await CreateTabAsync(tabId, activate);
+                tab = await CreateTabAsync(tabId);
                 if (!activate && tab.Control != null) _viewport.Children.Remove(tab.Control);
                 _tabs.Add(tabId, tab);
                 try
@@ -283,11 +297,8 @@ internal sealed partial class WebView2HostService : IWebViewHostService
                     {
                         // The extension probe uses this same controller. Keep it
                         // hidden until the first real document replaces the probe.
-                        if (!_disposed && !tab.Closed && !tab.HasDocument)
-                        {
-                            tab.HasDocument = true;
-                            if (_active == tab) ShowDocument(tab);
-                        }
+                        if (!_disposed && !tab.Closed && tab.FirstDocument.TrySetResult() && _active == tab)
+                            ShowDocument(tab);
                         tab.DomReady = false;
                         tab.AppliedClearance = null;
                         tab.IsComposing = false;
@@ -319,24 +330,6 @@ internal sealed partial class WebView2HostService : IWebViewHostService
             }
             if (tab.Page.IsSuspended) tab.Page.Resume();
             tab.Page.MemoryUsageTargetLevel = CoreWebView2MemoryUsageTargetLevel.Normal;
-            if (activate && _requestedTab != tabId)
-            {
-                activate = false;
-                if (tab.Control != null) _viewport.Children.Remove(tab.Control);
-            }
-            if (activate)
-            {
-                // Keep the previous surface through controller creation and
-                // extension setup. Swap both visuals in the same UI turn.
-                if (_active is { } previous && GetCachedTabPreview(previous.Id) == null)
-                    _ = CaptureTabPreviewAsync(previous.Id);
-                Detach();
-                _active = tab;
-                if (!created && tab.Control != null) _viewport.Children.Add(tab.Control);
-                if (tab.Controller != null) tab.Controller.RootVisualTarget = _slot;
-                if (tab.HasDocument) ShowDocument(tab);
-            }
-            Resize();
             if (created && tab.Page.Source.StartsWith("chrome-extension://", StringComparison.Ordinal) &&
                 Uri.TryCreate(url, UriKind.Absolute, out var target) && target.Scheme is "https" or "http" or "about")
             {
@@ -348,19 +341,79 @@ internal sealed partial class WebView2HostService : IWebViewHostService
             }
             else if (created) Navigate(tab, url);
             if (_disposed) return;
+            if (activate && _requestedTab != tabId)
+            {
+                activate = false;
+                if (tab.Control != null) _viewport.Children.Remove(tab.Control);
+            }
             if (activate)
             {
-                if (!created)
-                {
-                    SchedulePreview(tab);
-                    _ = SyncClearanceAsync(tab);
-                }
+                await PresentAsync(tab, created);
+                if (_disposed) return;
+                if (!created) SchedulePreview(tab);
                 PwaManifestDetected?.Invoke(tab.Id, tab.Manifest);
             }
             _core.SetTabMemoryTier(tabId, TabMemoryTier.Active);
         }
         catch (Exception) when (_disposed) { }
         finally { _transition.Release(); }
+    }
+
+    private async Task PresentAsync(Tab tab, bool created)
+    {
+        var previous = _active;
+        _previewTimer.Stop();
+        _viewport.ReleasePointerCaptures();
+        if (previous != null && GetCachedTabPreview(previous.Id) == null)
+            _ = CaptureTabPreviewAsync(previous.Id);
+
+        // The outgoing surface stays underneath even on a cache miss (for example,
+        // switching before the scroll idle timer or the JPEG decoder finishes).
+        if (tab.Surface != null) _slot!.Children.InsertAtTop(tab.Surface);
+        if (!created && tab.Control != null) _viewport.Children.Add(tab.Control);
+        if (previous?.Control != null) previous.Control.IsHitTestVisible = false;
+        _active = tab;
+        try
+        {
+            Resize();
+            if (tab.FirstDocument.Task.IsCompleted) ShowDocument(tab);
+            if (!created) _ = SyncClearanceAsync(tab);
+            if (previous != null) await WaitForFrameAsync(tab);
+        }
+        finally
+        {
+            if (previous is { Closed: false }) Unmount(previous);
+        }
+    }
+
+    private async Task WaitForFrameAsync(Tab tab)
+    {
+        // Visibility and a completed controller attach do not imply a painted
+        // surface. Wait for XAML layout, a browser paint opportunity and the
+        // composition commit. A hidden window must not block the tab queue.
+        var rendered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        void OnRendered(object? sender, object args) => rendered.TrySetResult();
+        CompositionTarget.Rendered += OnRendered;
+        try
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromMilliseconds(500));
+            await tab.FirstDocument.Task.WaitAsync(timeout.Token);
+            await rendered.Task.WaitAsync(timeout.Token);
+            if (_disposed || tab.Closed) return;
+            using var frame = await EvaluateAsync(tab.Page, """
+                new Promise(resolve => {
+                    const paint = () => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)));
+                    if (document.readyState === 'loading')
+                        addEventListener('DOMContentLoaded', paint, {once: true});
+                    else paint();
+                })
+                """).WaitAsync(timeout.Token);
+            if (!_disposed && _slot != null)
+                await _slot.Compositor.RequestCommitAsync().AsTask().WaitAsync(timeout.Token);
+        }
+        catch (OperationCanceledException) { }
+        catch (Exception ex) { Debug.WriteLine(ex); }
+        finally { CompositionTarget.Rendered -= OnRendered; }
     }
 
     private static void ShowDocument(Tab tab)
@@ -379,10 +432,15 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         _previewTimer.Stop();
         _active = null;
         _viewport.ReleasePointerCaptures();
+        Unmount(tab);
+    }
+
+    private void Unmount(Tab tab)
+    {
         if (tab.Controller != null)
         {
             tab.Controller.IsVisible = false;
-            tab.Controller.RootVisualTarget = null;
+            _slot!.Children.Remove(tab.Surface!);
         }
         if (tab.Control != null) _viewport.Children.Remove(tab.Control);
     }
@@ -766,6 +824,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
             tab.Control.Close();
         }
         tab.Controller?.Close();
+        tab.Surface?.Dispose();
     }
 
     private async void PolicyTick(DispatcherQueueTimer sender, object args)

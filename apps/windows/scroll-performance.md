@@ -95,3 +95,53 @@ comparison. A capture already in progress can still overlap new input.
   reported dynamic dark mode. The first site retained its dark gold colors.
 - During a touch swipe across the address bar, a mid-gesture desktop
   capture showed the live school page and the neighboring tab preview.
+
+## Switching immediately after scrolling
+
+The sidebar could activate a tab without showing its preview. The host
+removed the old surface in the same UI turn that attached the new one.
+A previously loaded document could still have no frame ready after
+reattachment. Scrolling also invalidates the cached scroll position before
+the next idle capture. In a local reproduction on 861515a, frame 105 of
+192 had a uniform web area (mean 32, standard deviation 0). The external
+QA capture also showed a white web area with the sidebar intact.
+
+The host now keeps the outgoing surface underneath the incoming one and
+uses a transparent WebView2 default background. A decoded preview, when
+available, covers both surfaces. Only the current transition may clear
+that image. The host waits for document availability, XAML rendering,
+two browser animation frames after DOM readiness and a compositor commit.
+This provides a paint opportunity. It cannot certify physical display
+presentation. A 500 ms timeout bounds the wait if rendering stalls.
+These checks run once per handoff and leave the scroll timer unchanged.
+
+### Desktop capture on the delivery build
+
+In a 2660 × 1580 window with Dark Reader 4.9.138, start both sites at
+57% of their scroll range. Send four Windows wheel pulses spaced 18 ms
+apart, then press the other sidebar tab about 48 ms after the last pulse.
+Repeat in both directions, alternating wheel direction each round. Check
+the visible URL and scroll offset after each activation. The observed
+offsets were 658–1058 of 1154 CSS px on xuzhunzhi.github.io and 6141–6541
+of 10774 CSS px on qhfz.edu.cn.
+
+| Capture | Round trips | Decoded frames | White | Empty gray | Median interval |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Desktop screenshot sequence | 10 | 503 | 0 | 0 | 41.75 ms |
+| DXGI desktop duplication | 10 | 629 | 0 | 0 | 9 ms |
+
+Scan every decoded frame at quarter scale, excluding the left 145 columns.
+Flag a mean channel value above 210 or a standard deviation below 9.
+The DXGI stream omitted duplicate frames and all 20 site changes were
+visible in the recording. Neither recording samples every monitor refresh.
+
+A separate wheel test used eight bursts of five pulses per layout. For
+each of the seven resumptions, measure time to the first captured web
+region with mean absolute pixel difference above 0.6. All 42 resumptions
+completed within 85 ms. These desktop observations include sampling
+delay and use a different metric from the browser timings above.
+
+| Site | Max docked | Max collapsed | Max narrow |
+| --- | ---: | ---: | ---: |
+| xuzhunzhi.github.io | 85 ms | 74 ms | 84 ms |
+| qhfz.edu.cn | 67 ms | 64 ms | 50 ms |
