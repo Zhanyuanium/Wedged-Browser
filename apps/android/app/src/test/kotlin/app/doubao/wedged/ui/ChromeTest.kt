@@ -110,7 +110,13 @@ class ChromeTest {
                 )
                 assertEquals(rest, stage.frame(mergedRow = row).addressRect)
                 assertEquals(row, stage.frame(open = 1f, mergedRow = row).addressRect)
-                for (open in listOf(0.25f, 0.45f, 0.75f)) {
+                // The shorter low panel takes a larger fraction of its travel
+                // to cover the stationary capsule. Test both sides of contact.
+                val contact = if (topAddress) rest.bottom else stage.height - rest.top
+                val growth = if (topAddress) rowHeight - rest.height else 0f
+                val covered = (contact + 24f * stage.density) / (stage.pullDistance - growth)
+                assertEquals(rest.top, stage.frame(open = covered / 2f, mergedRow = row).addressRect.top, 0.001f)
+                for (open in listOf(covered, 0.45f, 0.75f)) {
                     val frame = stage.frame(open = open, mergedRow = row)
                     val bar = frame.addressRect
                     val dy = frame.panelTranslationY
@@ -249,7 +255,7 @@ class ChromeTest {
         assertEquals(285f, landing.webStartInsetPx, 0.001f)
     }
 
-    @Test fun restingAndMinimizedShareOneTextCapAndInsetsAreCssPixels() {
+    @Test fun restingAndMinimizedShareOneTextCapWithSeparateDocumentInsets() {
         for (width in listOf(824f, 2200f)) for (position in AddressBarPosition.entries) {
             val stage = narrow.copy(
                 width = width, height = 1800f, density = 2f, top = 80f, bottom = 72f,
@@ -261,16 +267,124 @@ class ChromeTest {
             assertEquals(rest.restRect.width - 168f, rest.textSlotWidthPx, 0f)
             assertEquals(rest.textSlotWidthPx * MINI_TEXT_SCALE + 44f, mini.addressRect.width, 0.001f)
             val top = position == AddressBarPosition.Top
-            assertEquals(if (top) 98 else 40, rest.settledTopClearanceDp)
-            assertEquals(98, rest.settledBottomClearanceDp)
-            assertEquals(if (top) 72 else 40, mini.settledTopClearanceDp)
-            assertEquals(if (top) 36 else 72, mini.settledBottomClearanceDp)
+            assertEquals((if (top) 94 else 40) to 90, stage.documentInsets(0f))
+            assertEquals(if (top) 72 to 36 else 40 to 68, stage.documentInsets(1f))
             if (stage.wide) {
-                val docked = stage.copy(collapsed = false).frame(open = 1f)
-                assertEquals(40, docked.settledTopClearanceDp)
-                assertEquals(36, docked.settledBottomClearanceDp)
+                val docked = stage.copy(collapsed = false)
+                assertEquals(40 to 36, docked.documentInsets(0f))
+                assertEquals(40 to 36, docked.documentInsets(1f))
             }
         }
+    }
+
+    @Test fun onlyTheFullyOpenIntegratedPanelOwnsTheAddressOutsideEditing() {
+        for (width in listOf(408f, 997f)) for (collapsed in listOf(true, false)) {
+            val stage = narrow.copy(width = width, collapsed = collapsed, style = AddressBarStyle.Integrated)
+            assertFalse(stage.frame(open = 0.99f).addressInPane)
+            assertTrue(stage.frame(open = 1f).addressInPane)
+            assertTrue(stage.frame(open = stage.highAnchor).addressInPane)
+            assertFalse(stage.copy(style = AddressBarStyle.Independent).frame(open = 1f).addressInPane)
+            assertFalse(stage.resolveLayout(1f, 0.01f, 0f, 0f, 0f, 0f, 0f, null, 128f).addressInPane)
+        }
+    }
+
+    @Test fun narrowCapsulesUseOneMarginAndDoNotShrinkTheOpenPanel() {
+        for (position in AddressBarPosition.entries) for (inset in listOf(0f, 10f, 24f, 36f)) {
+            val stage = narrow.copy(position = position, bottom = inset)
+            val toolbar = stage.frame().toolbar
+            val margin = maxOf(14f, inset)
+            assertEquals(margin, toolbar.back.left, 0f)
+            assertEquals(margin, stage.width - toolbar.more.right, 0f)
+            assertEquals(margin, stage.height - toolbar.more.bottom, 0f)
+            assertEquals(stage.width, stage.frame(open = 1f).panelRect.width, 0f)
+        }
+    }
+
+    @Test fun bottomMarginIsIndependentOfRotationAndAddressPosition() {
+        for (position in AddressBarPosition.entries) for (width in listOf(1224f, 2992f)) {
+            val stage = narrow.copy(width = width, height = 4216f - width, density = 3f,
+                top = 144f, bottom = 72f, collapsed = true, position = position)
+            val toolbar = stage.frame().toolbar
+            assertEquals(72f, stage.height - toolbar.back.bottom, 0f)
+            assertEquals(72f, stage.height - toolbar.more.bottom, 0f)
+            if (!stage.wide) {
+                assertEquals(72f, toolbar.back.left, 0f)
+                assertEquals(72f, stage.width - toolbar.more.right, 0f)
+            }
+        }
+    }
+
+    @Test fun aRightCutoutDoesNotPadTheLeftSidebar() {
+        for (left in listOf(0f, 130f)) {
+            val stage = narrow.copy(width = 2992f, height = 1224f, density = 3f,
+                safeLeftInsetPx = left, safeRightInsetPx = 130f - left)
+            val open = stage.frame(open = 1f)
+            assertEquals(30f + left, open.panelContentStartPaddingPx, 0f)
+            assertEquals(852f + left, open.webStartInsetPx, 0f)
+            assertEquals(2010, 2992 - stage.pageStart(1f, 0f, true) - stage.safeRightInsetPx.toInt())
+        }
+    }
+
+    @Test fun directResizeDoesNotWaitForTheOpeningSpring() {
+        val motion = BrowserMotionController()
+        motion.syncAuxTargets(true, true, false)
+        motion.beginSidebarResize()
+        for (width in listOf(270f, 388f, 240f)) {
+            assertFalse(motion.dragSidebarTo(width, true))
+            assertEquals(1f, motion.drawerProgress, 0f)
+            assertEquals(0f, motion.poseProgress, 0f)
+            assertEquals(width, motion.sidebarWidthDp, 0f)
+        }
+        motion.endSidebarResize(false)
+    }
+
+    @Test fun railAndViewportShareTheSameLeadingEdgeDuringResize() {
+        for (width in listOf(222f, 284f, 350f, 455f)) {
+            val wide = narrow.copy(width = 1000f, sidebarWidthDp = width, safeLeftInsetPx = 43f)
+            for (step in 0..10) {
+                val open = step / 10f
+                val frame = wide.frame(open = open, pose = 0f)
+                assertEquals(maxOf(43f, frame.webStartInsetPx), wide.pageStart(open, 0f, true).toFloat(), 0.501f)
+            }
+        }
+    }
+
+    @Test fun liftedStopsIncludeControlsPinsAndThreeRowsInEitherOrientation() {
+        for (width in listOf(408f, 997f)) for (height in listOf(408f, 997f)) {
+            for (position in AddressBarPosition.entries) for (style in AddressBarStyle.entries) {
+                val stage = narrow.copy(width = width, height = height, collapsed = true, position = position,
+                    style = style, top = 28f, bottom = 24f)
+                val low = stage.frame(open = 1f).panelRect
+                val high = stage.frame(open = stage.highAnchor).panelRect
+                val controls = if (position == AddressBarPosition.Top) 28f else 24f + 56f
+                val address = if (style == AddressBarStyle.Integrated) 56f + 15f else 54f
+                assertTrue(low.height - controls - 26f - address - 52f >= 3 * 44f + 6f)
+                if (height > 900f) assertEquals(height * 0.4f, low.height, 0.001f)
+                assertTrue(high.height >= low.height)
+                if (position == AddressBarPosition.Top) assertEquals(height - 80f, high.bottom, 0.001f)
+                else assertEquals(28f, high.top, 0.001f)
+                val mid = stage.frame(open = (1f + stage.highAnchor) / 2f).panelRect
+                assertEquals((low.height + high.height) / 2f, mid.height, 0.001f)
+            }
+        }
+    }
+
+    @Test fun liftedStopsSnapBothWaysAndCollapseWhenRoomRunsOut() {
+        val motion = BrowserMotionController()
+        motion.syncAuxTargets(false, false, false, high = 2.25f)
+        fun release(from: Float, speed: Float, expected: Float) {
+            motion.pull(from)
+            motion.settleDrawer(speed)
+            repeat(120) { motion.advance(1f / 60) }
+            assertEquals(expected, motion.drawerProgress, 0f)
+        }
+        release(0.7f, 6f, 1f)
+        release(1.8f, 0f, 2.25f)
+        release(1.4f, 0f, 1f)
+        release(1.9f, 0f, 2.25f)
+        motion.syncAuxTargets(false, false, false, high = 1f)
+        assertEquals(1f, motion.drawerProgress, 0f)
+        release(0.3f, 0f, 0f)
     }
 
     @Test fun mergedDockedRowCutsOutItsWholeHeightBeforeTheFadeStarts() {
@@ -765,7 +879,7 @@ private class FakeWebViewHost(private val onAcquire: suspend (SurfaceOwner) -> W
     override suspend fun release(lease: WebViewLease) = Unit
     override fun currentLease(slot: Int): WebViewLease? = null
     override val missingFeatures: StateFlow<Set<String>> = MutableStateFlow(emptySet())
-    @Composable override fun Viewport(lease: WebViewLease, modifier: Modifier, onScroll: (ScrollDelta) -> Unit) = Unit
+    @Composable override fun Viewport(lease: WebViewLease?, modifier: Modifier, onScroll: (ScrollDelta) -> Unit) = Unit
     override fun load(lease: WebViewLease, url: String) = Unit
     override fun navigate(lease: WebViewLease, action: Navigation) = Unit
     override fun preview(owner: SurfaceOwner): Bitmap? = null

@@ -11,7 +11,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -20,7 +23,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import app.doubao.wedged.core.*
 import kotlin.math.abs
-import kotlin.math.floor
 import kotlin.math.roundToInt
 
 /**
@@ -30,15 +32,15 @@ import kotlin.math.roundToInt
 @Composable
 internal fun BrowserSession.ToolbarAndSpaces(
     stage: Stage,
-    layout: ChromeLayout,
-    panelOpenProgress: Float,
+    frame: State<ChromeLayout>,
 ) {
     val density = LocalDensity.current
+    val layout = frame.value
     val tb = layout.toolbar
     val tab = model.tab
     val canBack = current() != null && tab?.canGoBack == true
     val canForward = current() != null && tab?.canGoForward == true
-    val flatInsideSidebar = panelOpenProgress * (1f - layout.poseProgress) > 0.6f && motion.editProgress < 0.4f
+    val flatInsideSidebar = layout.openProgress * (1f - layout.poseProgress) > 0.6f && motion.editProgress < 0.4f
 
     val containerColor = if (flatInsideSidebar) {
         MaterialTheme.colorScheme.surfaceContainerHighest
@@ -138,12 +140,11 @@ internal fun BrowserSession.ToolbarAndSpaces(
         SpaceStripBar(
             stage = stage,
             bounds = strip,
-            alpha = stripAlpha,
+            frame = frame,
             vertical = vertical,
             lensCenter = if (vertical) tb.lensCenterY else strip.width / 2f,
             containerColor = containerColor.copy(alpha = containerColor.alpha * tb.stripShellAlpha),
             elevationPx = elevationPx * tb.stripShellAlpha,
-            panelOpenProgress = panelOpenProgress,
         )
     }
 
@@ -184,11 +185,10 @@ internal fun BrowserSession.ToolbarAndSpaces(
 private fun BrowserSession.SpaceStripBar(
     stage: Stage,
     bounds: BoxRect,
-    alpha: Float,
+    frame: State<ChromeLayout>,
     vertical: Boolean,
     containerColor: androidx.compose.ui.graphics.Color,
     elevationPx: Float,
-    panelOpenProgress: Float,
     lensCenter: Float,
 ) {
     val density = LocalDensity.current
@@ -196,8 +196,11 @@ private fun BrowserSession.SpaceStripBar(
     if (spaces.isEmpty()) return
 
     val activeIdx = spaces.indexOfFirst { it.id == model.activeSpaceId }.coerceAtLeast(0)
-    val continuousIdx = motion.continuousSpaceIndex(spaces.size, activeIdx)
-        .coerceIn(0f, spaces.lastIndex.toFloat())
+    val continuousIdx by remember(motion, activeIdx, spaces.size) {
+        derivedStateOf {
+            motion.continuousSpaceIndex(spaces.size, activeIdx).coerceIn(0f, spaces.lastIndex.toFloat())
+        }
+    }
 
     val textMeasurer = rememberTextMeasurer()
     val labelStyle = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
@@ -232,7 +235,9 @@ private fun BrowserSession.SpaceStripBar(
     }
     val vCellHeightPx = 40f * stage.density
 
-    val itemSpansPx = if (vertical) List(spaces.size + 1) { vCellHeightPx } else hCellWidthsPx
+    val itemSpansPx = remember(vertical, hCellWidthsPx, vCellHeightPx) {
+        if (vertical) List(spaces.size + 1) { vCellHeightPx } else hCellWidthsPx
+    }
     val itemCentersPx = remember(itemSpansPx) {
         val centers = FloatArray(itemSpansPx.size)
         var cursor = 0f
@@ -244,26 +249,28 @@ private fun BrowserSession.SpaceStripBar(
     }
     val totalTrackPx = remember(itemSpansPx) { itemSpansPx.sum() }
 
-    val maxIndex = itemCentersPx.lastIndex.coerceAtLeast(0)
-    val i0 = floor(continuousIdx).toInt().coerceIn(0, maxIndex)
-    val i1 = (i0 + 1).coerceIn(0, maxIndex)
-    val frac = (continuousIdx - i0).coerceIn(0f, 1f)
-    val focusCenterOnTrack = lerpFloat(itemCentersPx[i0], itemCentersPx[i1], frac)
     val viewportLen = if (vertical) bounds.height else bounds.width
-    val lensSpan = minOf(
-        (viewportLen - 6f * stage.density).coerceAtLeast(16f * stage.density),
-        lerpFloat(itemSpansPx[i0], itemSpansPx[i1], frac),
-    )
-    val trackOffset = lensCenter - focusCenterOnTrack
-
-    // Progressive edge dissolve ONLY on edges where track content overflows the strip viewport (Doc 07 §7 & §8.7)
-    val startOverflow = (-trackOffset).coerceAtLeast(0f)
-    val endOverflow = (totalTrackPx + trackOffset - viewportLen).coerceAtLeast(0f)
+    val trackOffset by remember(itemCentersPx, lensCenter, activeIdx) {
+        derivedStateOf {
+            val index = continuousIdx.toInt()
+            lensCenter - lerpFloat(itemCentersPx[index], itemCentersPx[index + 1], continuousIdx - index)
+        }
+    }
+    val lensSpan by remember(itemSpansPx, viewportLen, activeIdx, stage.density) {
+        derivedStateOf {
+            val index = continuousIdx.toInt()
+            minOf(
+                (viewportLen - 6f * stage.density).coerceAtLeast(16f * stage.density),
+                lerpFloat(itemSpansPx[index], itemSpansPx[index + 1], continuousIdx - index),
+            )
+        }
+    }
     val maxFadeDp = with(density) { (minOf(24f * stage.density, (viewportLen - 36f * stage.density).coerceAtLeast(0f) * 0.35f)).toDp() }
 
-    val nearestSpaceIndex = continuousIdx.roundToInt().coerceIn(0, spaces.lastIndex)
-    val accentBase = parseAccentColor(spaces[nearestSpaceIndex].accentHex, MaterialTheme.colorScheme.primary)
-    val lensColor = accentBase.copy(alpha = 0.32f)
+    val primary = MaterialTheme.colorScheme.primary
+    val lensColors = remember(spaces, primary) {
+        spaces.map { parseAccentColor(it.accentHex, primary).copy(alpha = 0.32f) }
+    }
 
     val wDp = with(density) { bounds.width.toDp() }
     val hDp = with(density) { bounds.height.toDp() }
@@ -275,7 +282,8 @@ private fun BrowserSession.SpaceStripBar(
             .graphicsLayer {
                 translationX = bounds.left
                 translationY = bounds.top
-                this.alpha = alpha
+                val toolbar = frame.value.toolbar
+                alpha = if (vertical) toolbar.verticalStripAlpha else toolbar.horizontalStripAlpha
                 this.shape = stripShape
                 shadowElevation = elevationPx * alpha
             },
@@ -283,9 +291,9 @@ private fun BrowserSession.SpaceStripBar(
         color = containerColor,
     ) {
         val dissolveMod = if (vertical) {
-            Modifier.verticalEdgeDissolve({ startOverflow }, { endOverflow }, maxDepth = maxFadeDp)
+            Modifier.verticalEdgeDissolve({ -trackOffset }, { totalTrackPx + trackOffset - viewportLen }, maxDepth = maxFadeDp)
         } else {
-            Modifier.horizontalEdgeDissolve({ startOverflow }, { endOverflow }, maxDepth = maxFadeDp)
+            Modifier.horizontalEdgeDissolve({ -trackOffset }, { totalTrackPx + trackOffset - viewportLen }, maxDepth = maxFadeDp)
         }
 
         Box(
@@ -294,19 +302,19 @@ private fun BrowserSession.SpaceStripBar(
                 .clipToBounds()
                 .then(dissolveMod),
         ) {
-            // Fixed central selection lens
-            val lensW = with(density) { (if (vertical) bounds.width - 6f * stage.density else lensSpan).toDp() }
-            val lensH = with(density) { (if (vertical) lensSpan else bounds.height - 6f * stage.density).toDp() }
-            Box(
-                modifier = Modifier
-                    .size(lensW, lensH)
-                    .graphicsLayer {
-                        translationX = (if (vertical) bounds.width / 2f else lensCenter) - size.width / 2f
-                        translationY = (if (vertical) lensCenter else bounds.height / 2f) - size.height / 2f
-                    }
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(lensColor),
-            )
+            // Vary the lens in draw, without measuring the strip or text on each drag sample.
+            Canvas(Modifier.matchParentSize()) {
+                val width = if (vertical) size.width - 6.dp.toPx() else lensSpan
+                val height = if (vertical) lensSpan else size.height - 6.dp.toPx()
+                val x = if (vertical) size.width / 2f else lensCenter
+                val y = if (vertical) lensCenter else size.height / 2f
+                drawRoundRect(
+                    color = lensColors[continuousIdx.roundToInt()],
+                    topLeft = Offset(x - width / 2f, y - height / 2f),
+                    size = Size(width, height),
+                    cornerRadius = CornerRadius(18.dp.toPx()),
+                )
+            }
 
             // Moving Space track beneath the central lens (anchored strictly at TopStart = 0,0)
             if (vertical) {
@@ -321,7 +329,6 @@ private fun BrowserSession.SpaceStripBar(
                     horizontalAlignment = Alignment.CenterHorizontally,
                 ) {
                     spaces.forEachIndexed { idx, sp ->
-                        val itemAlpha = 0.55f + 0.45f * (1f - abs(idx - continuousIdx)).coerceIn(0f, 1f)
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -336,7 +343,10 @@ private fun BrowserSession.SpaceStripBar(
                             Text(
                                 text = itemLabels[idx],
                                 style = labelStyle,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = itemAlpha),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.graphicsLayer {
+                                    this.alpha = 0.55f + 0.45f * (1f - abs(idx - continuousIdx)).coerceIn(0f, 1f)
+                                },
                                 maxLines = 1,
                                 softWrap = false,
                                 textAlign = TextAlign.Center,
@@ -374,7 +384,6 @@ private fun BrowserSession.SpaceStripBar(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     spaces.forEachIndexed { idx, sp ->
-                        val itemAlpha = 0.55f + 0.45f * (1f - abs(idx - continuousIdx)).coerceIn(0f, 1f)
                         val cellW = with(density) { itemSpansPx[idx].toDp() }
                         Box(
                             modifier = Modifier
@@ -384,6 +393,7 @@ private fun BrowserSession.SpaceStripBar(
                                     floatingMenu = null
                                     val sameSpace = sp.id == model.activeSpaceId
                                     if (!sameSpace) perform { core.switchSpace(sp.id) }
+                                    val panelOpenProgress = frame.value.openProgress
                                     if (stage.lifted && (sameSpace || panelOpenProgress < 0.5f)) {
                                         motion.settleDrawer(open = panelOpenProgress < 0.5f)
                                     }
@@ -393,7 +403,10 @@ private fun BrowserSession.SpaceStripBar(
                             Text(
                                 text = itemLabels[idx],
                                 style = labelStyle,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = itemAlpha),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.graphicsLayer {
+                                    this.alpha = 0.55f + 0.45f * (1f - abs(idx - continuousIdx)).coerceIn(0f, 1f)
+                                },
                                 maxLines = 1,
                                 softWrap = false,
                                 textAlign = TextAlign.Center,

@@ -69,15 +69,11 @@ internal fun BrowserSession.AddressBar(
         0f
     }
 
-    val flightState = motion.activeFlight
-    val spaceFlightActive = flightState?.track == MotionTrack.Spaces && abs(motion.progress) > 0.004f
-    val hideDuringIntegratedSpaceSwap =
-        stage.style == AddressBarStyle.Integrated && spaceFlightActive && oc > 0.96f && editing < 0.03f
-
+    val addressInPane = layout.addressInPane && !focused
     val rect = layout.addressRect
     SideEffect {
-        zones.addressSlot = layout.addressHitPill.toBoxRect()
-        zones.pills[1] = layout.addressHitPill
+        zones.addressSlot = if (addressInPane) BoxRect(0f, 0f, 0f, 0f) else layout.addressHitPill.toBoxRect()
+        zones.pills[1] = layout.addressHitPill.takeUnless { addressInPane }
         zones.pills[0] = null
         zones.pills[2] = null
     }
@@ -270,13 +266,13 @@ internal fun BrowserSession.AddressBar(
         )
     }
 
-    if (hideDuringIntegratedSpaceSwap) return
+    if (addressInPane) return
 
     val space = model.space
     val allTabsById = remember(space) {
         space?.tabs.orEmpty().associateBy { it.id }
     }
-    val tabFlight = flightState?.track == MotionTrack.Tabs
+    val tabFlight by remember(motion) { derivedStateOf { motion.activeFlight?.track == MotionTrack.Tabs } }
     val baseIndex = swipeSequence.indexOf(centerId ?: model.activeTabId).coerceAtLeast(0)
     val continuousTabIdx = if (tabFlight && oc < 0.05f && editing < 0.05f) {
         baseIndex + motion.progress
@@ -311,7 +307,7 @@ internal fun BrowserSession.AddressBar(
         val renderIndices = if (swipeSequence.isEmpty()) {
             listOf(-1)
         } else {
-            swipeSequence.indices.filter { abs(it - continuousTabIdx) < 1.02f }
+            (maxOf(0, baseIndex - 1)..minOf(swipeSequence.lastIndex, baseIndex + 1))
         }
 
         for (seqIndex in renderIndices) {

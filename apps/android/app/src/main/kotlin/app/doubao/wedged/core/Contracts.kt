@@ -152,7 +152,7 @@ interface WebViewHost {
     val missingFeatures: StateFlow<Set<String>>
 
     @Composable
-    fun Viewport(lease: WebViewLease, modifier: Modifier, onScroll: (ScrollDelta) -> Unit)
+    fun Viewport(lease: WebViewLease?, modifier: Modifier, onScroll: (ScrollDelta) -> Unit)
     @MainThread fun load(lease: WebViewLease, url: String)
     @MainThread fun navigate(lease: WebViewLease, action: Navigation)
     @MainThread fun backForwardHistory(lease: WebViewLease): List<HistoryItem> = emptyList()

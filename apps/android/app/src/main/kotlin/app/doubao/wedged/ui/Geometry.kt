@@ -174,6 +174,8 @@ internal data class ToolbarLayout(
 )
 
 internal data class ChromeLayout(
+    val openProgress: Float,
+    val addressInPane: Boolean,
     val poseProgress: Float,
     val panelRect: BoxRect,
     val panelContentEndPaddingPx: Float,
@@ -192,8 +194,6 @@ internal data class ChromeLayout(
     val suggestionsMaxHeightPx: Float,
     val toolbar: ToolbarLayout,
     val webStartInsetPx: Float,
-    val settledTopClearanceDp: Int,
-    val settledBottomClearanceDp: Int,
 )
 
 internal data class Stage(
@@ -220,28 +220,58 @@ internal data class Stage(
     val barHeightPx: Float = 46f * density
     val mergedRowHeightPx: Float = maxOf(56f * density, 2f * addressLineHeightPx + 8f * density).roundToInt().toFloat()
     val miniHeightPx: Float = 24f * density
-    val outerPadPx: Float = (if (wide) 10f else 14f) * density
+    private val floatingMarginPx = 14f * density
+    val outerPadPx: Float = if (wide) 10f * density else floatingMarginPx
     val gapPx: Float = 8f * density
     val safeTopPx: Float = maxOf(top, 10f * density)
-    val safeBottomPx: Float = maxOf(bottom, 12f * density)
+    // Insets already measure from the physical edge. Use one margin on all
+    // three sides of the floating bottom group, without a second gap.
+    val safeBottomPx = maxOf(bottom, floatingMarginPx)
+    private val groupPad = if (wide) outerPadPx else safeBottomPx
     val toolbarTopY: Float = height - safeBottomPx - barHeightPx
 
     private val topAddress = position == AddressBarPosition.Top
     val pullSign = if (topAddress) 1f else -1f
     private val usableWidth = width - safeLeftInsetPx - safeRightInsetPx
-    private val groupWidth = minOf(if (wide) 420f * density else width, usableWidth - 2f * outerPadPx)
+    private val groupWidth = minOf(if (wide) 420f * density else width, usableWidth - 2f * groupPad)
         .coerceAtLeast(80f * density)
     private val groupLeft = safeLeftInsetPx + (usableWidth - groupWidth) / 2f
-    private val exposedPageStripPx =
-        maxOf(78f * density, (height - safeTopPx - safeBottomPx) * 0.16f).coerceAtMost(140f * density)
-    private val liftedTop = if (topAddress) 0f else safeTopPx + exposedPageStripPx
-    private val liftedBottom = if (topAddress) toolbarTopY - exposedPageStripPx else height
-    private val liftedPanel = BoxRect(
-        groupLeft - outerPadPx, liftedTop, groupWidth + 2f * outerPadPx,
-        (liftedBottom - liftedTop).coerceAtLeast(1f),
-    )
-    val pullDistance = liftedPanel.height + 24f * density
+    // One pin row, three tree rows, the grabber and the address row. A selected
+    // pin in integrated mode also needs its pointer and the gap to the tree.
+    private val pinAndTree = (44f + 8f + 3 * 44f + 2 * 3f) * density
+    private val addressReserve = if (style == AddressBarStyle.Integrated) {
+        mergedRowHeightPx + (7f + 8f) * density
+    } else barHeightPx + gapPx
+    private val toolbarReserve = safeBottomPx + barHeightPx + 10f * density
+    val minimumPanelHeight = pinAndTree + addressReserve + 26f * density +
+        if (topAddress) safeTopPx else toolbarReserve
+    val highPanelHeight = (height - if (topAddress) toolbarReserve else safeTopPx).coerceAtLeast(1f)
+    val lowPanelHeight = maxOf(height * 0.4f, minimumPanelHeight).coerceAtMost(highPanelHeight)
+    val pullDistance = lowPanelHeight + 24f * density
+    val highAnchor = 1f + (highPanelHeight - lowPanelHeight) / pullDistance
+
+    // CSS insets for the document only. The native page stays full height.
+    fun documentInsets(shrink: Float, inspecting: Boolean = false): Pair<Int, Int> {
+        val address = lerpFloat(barHeightPx, miniHeightPx, shrink.coerceIn(0f, 1f))
+        val upper = if (lifted && topAddress) safeTopPx + address + gapPx else top
+        val lower = when {
+            !wide && inspecting -> gapPx
+            !lifted || topAddress && shrink >= 1f -> bottom
+            else -> safeBottomPx + (if (topAddress) barHeightPx else address) + gapPx
+        }
+        return (upper / density).roundToInt() to (lower / density).roundToInt()
+    }
+
     val tabs = TrackGeometry((width - sidebar).coerceAtLeast(1f), 16f * density)
+
+    fun pageStart(open: Float, pose: Float, initialized: Boolean): Int {
+        val rail = when {
+            !wide -> 0f
+            !initialized -> sidebar
+            else -> panelWidthPx * open.coerceIn(0f, 1f) * (1f - pose)
+        }
+        return maxOf(safeLeftInsetPx, rail).roundToInt()
+    }
 
     fun safe(point: Offset): Boolean =
         point.x >= left && point.x < width - right && point.y >= top && point.y < height - bottom
@@ -295,6 +325,12 @@ internal data class Stage(
         val p2 = (mv * 2f - 1f).coerceIn(0f, 1f)
         val q = (mv * 3.5f).coerceIn(0f, 1f)
         val up = (p2 * 2f).coerceIn(0f, 1f)
+        val liftedHeight = (lowPanelHeight + (panelOpenProgress - 1f).coerceAtLeast(0f) * pullDistance)
+            .coerceAtMost(highPanelHeight)
+        val liftedPanel = BoxRect(
+            groupLeft - groupPad, if (topAddress) 0f else height - liftedHeight,
+            groupWidth + 2f * groupPad, liftedHeight,
+        )
         val panelRect = lerpBox(BoxRect(0f, 0f, panelWidthPx, height), liftedPanel, pose)
         val panelSlideX = (oc - 1f) * (panelWidthPx + 4f * density) * docking
         val panelSlideY = (oc - 1f) * pullSign * pullDistance * pose
@@ -311,18 +347,18 @@ internal data class Stage(
         val railX = colX + panelSlideX
         val colY0 = safeTopPx + 4f * density
         val colY1 = toolbarTopY
-        val side = if (topAddress) 0f else h + gapPx
+        val side = if (topAddress) outerPadPx - groupPad else h + gapPx
         val restRect = BoxRect(
             groupLeft + side, if (topAddress) safeTopPx else toolbarTopY,
             (groupWidth - 2f * side).coerceAtLeast(80f * density), h,
         )
         val backPos = BoxRect(
-            lerpFloat(groupLeft, lerpFloat(panelRect.left + outerPadPx + safeLeftInsetPx * docking, colX, p1), oc),
+            lerpFloat(groupLeft, lerpFloat(panelRect.left + groupPad + safeLeftInsetPx * docking, colX, p1), oc),
             lerpFloat(toolbarTopY, colY0, oc * p1.pow(1.3f)),
             lerpFloat(h, itemW, oc * p1), h,
         )
         val moreOpenX = lerpFloat(
-            lerpFloat(panelRect.right - outerPadPx - h, colX + itemW + 6f * density, p1), colX, up,
+            lerpFloat(panelRect.right - groupPad - h, colX + itemW + 6f * density, p1), colX, up,
         )
         val morePos = BoxRect(
             lerpFloat(groupLeft + groupWidth - h, moreOpenX, oc), toolbarTopY,
@@ -440,8 +476,8 @@ internal data class Stage(
         // The controls live in the root. Back and More return to the floating
         // group while the rail rides out with the panel. Both strip orientations
         // meet on exactly the same rectangle, even during a partial slide.
-        val horizontalStart = lerpFloat(groupLeft, panelRect.left + outerPadPx + safeLeftInsetPx * docking, oc)
-        val horizontalEnd = lerpFloat(groupLeft + groupWidth, panelRect.right - outerPadPx, oc)
+        val horizontalStart = lerpFloat(groupLeft, panelRect.left + groupPad + safeLeftInsetPx * docking, oc)
+        val horizontalEnd = lerpFloat(groupLeft + groupWidth, panelRect.right - groupPad, oc)
         val stripGap = h + 6f * density
         val hX = lerpFloat(horizontalStart + stripGap, railX, p1)
         val hW = lerpFloat((horizontalEnd - horizontalStart - 2f * stripGap).coerceAtLeast(h), itemW, p1)
@@ -456,19 +492,9 @@ internal data class Stage(
         val verticalStripRect = BoxRect(railX, ve - vH, itemW, vH)
         val verticalStripAlpha = if (mv >= 0.5f) buttonOp * oc else 0f
 
-        val minimized = m >= 0.5f && oc < 0.5f
-        val topExtra = when {
-            dockedAmount >= 0.5f || !topAddress -> 0f
-            minimized -> miniHeightPx + 8f * density
-            else -> barHeightPx + 12f * density
-        }
-        val bottomExtra = when {
-            dockedAmount >= 0.5f || minimized && topAddress -> 0f
-            minimized -> miniHeightPx + 12f * density
-            else -> barHeightPx + 16f * density
-        }
-
         return ChromeLayout(
+            openProgress = oc,
+            addressInPane = style == AddressBarStyle.Integrated && oc == 1f && e == 0f,
             poseProgress = pose,
             panelRect = panelRect,
             panelContentTopPaddingPx = topPadding,
@@ -503,8 +529,6 @@ internal data class Stage(
                 columnOpacity = q,
             ),
             webStartInsetPx = panelWidthPx * dockedAmount,
-            settledTopClearanceDp = ((top + topExtra) / density).roundToInt(),
-            settledBottomClearanceDp = ((bottom + bottomExtra) / density).roundToInt(),
         )
     }
 }
@@ -519,7 +543,8 @@ internal class HitZones {
     var panelGrabber: Rect = Rect.Zero
 
     fun containsPill(point: Offset): Boolean =
-        pills.any { it?.contains(point) == true } || addressSlot.toRect().contains(point)
+        pills.any { it?.contains(point) == true } || addressSlot.toRect().contains(point) ||
+            spaces.any { it.address.contains(point) }
 
     val spaces = mutableSetOf<SpaceZones>()
     fun inSpace(point: Offset): Boolean = spaces.any { it.contains(point) }
@@ -529,6 +554,7 @@ internal class SpaceZones {
     var list = Rect.Zero
     var pins = Rect.Zero
     var blank = Rect.Zero
+    var address = Rect.Zero
     fun contains(point: Offset): Boolean =
         list.contains(point) || pins.contains(point) || blank.contains(point)
 }

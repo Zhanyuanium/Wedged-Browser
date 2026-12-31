@@ -68,7 +68,7 @@ class CdpTest {
         override fun restoreTab(lease: WebViewLease) = Unit
         override suspend fun manifestLink(lease: WebViewLease, pageUrl: String): String? = null
         @Composable
-        override fun Viewport(lease: WebViewLease, modifier: Modifier, onScroll: (ScrollDelta) -> Unit) = Unit
+        override fun Viewport(lease: WebViewLease?, modifier: Modifier, onScroll: (ScrollDelta) -> Unit) = Unit
         override fun load(lease: WebViewLease, url: String) = Unit
         override fun navigate(lease: WebViewLease, action: Navigation) = Unit
         override fun preview(owner: SurfaceOwner): Bitmap? = null

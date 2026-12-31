@@ -201,27 +201,31 @@ private fun BrowserSession.Window(candidate: PwaManifestCandidate?) {
         val addressTextWidthPx = remember(displayAddr, textStyle, textMeasurer) {
             textMeasurer.measure(displayAddr, style = textStyle, maxLines = 1).size.width.toFloat()
         }
-        val predictingDrawer = stage.lifted && !focused && !findVisible && panel == null && floatingMenu == null
-        val initialDock = !motion.initialized && !stage.lifted
-        val rawPanelOpen = if (initialDock) 1f else
-            motion.drawerProgress * (if (predictingDrawer) 1f - motion.backProgress else 1f)
-        val imeBottomPx = ime.getBottom(density).toFloat()
-
-        val layout = stage.resolveLayout(
-            panelOpenProgress = rawPanelOpen,
-            poseProgress = if (initialDock) 0f else motion.poseProgress,
-            editProgress = motion.editProgress,
-            shrinkProgress = motion.shrink,
-            toolbarMorphProgress = motion.toolbarMorphProgress,
-            forwardProgress = motion.forwardProgress,
-            imeBottomPx = imeBottomPx,
-            suggestionsHeightPx = if (focused) measuredSuggestionsHeightPx else 0f,
-            activeMergedRowInRoot = mergedRowBounds?.invoke(),
-            addressTextWidthPx = addressTextWidthPx,
-        )
+        val frame = remember(stage, addressTextWidthPx, ime, density) {
+            derivedStateOf {
+                val predictingDrawer = stage.lifted && !focused && !findVisible && panel == null && floatingMenu == null
+                val initialDock = !motion.initialized && !stage.lifted
+                val open = if (initialDock) 1f else
+                    motion.drawerProgress * (if (predictingDrawer) 1f - motion.backProgress else 1f)
+                stage.resolveLayout(
+                    panelOpenProgress = open,
+                    poseProgress = if (initialDock) 0f else motion.poseProgress,
+                    editProgress = motion.editProgress,
+                    shrinkProgress = motion.shrink,
+                    toolbarMorphProgress = motion.toolbarMorphProgress,
+                    forwardProgress = motion.forwardProgress,
+                    imeBottomPx = if (focused) ime.getBottom(density).toFloat() else 0f,
+                    suggestionsHeightPx = if (focused) measuredSuggestionsHeightPx else 0f,
+                    activeMergedRowInRoot = if (open > 0f && (open < 1f || focused || motion.editProgress > 0f)) {
+                        mergedRowBounds?.invoke()
+                    } else null,
+                    addressTextWidthPx = addressTextWidthPx,
+                )
+            }
+        }
 
         val currentStage by rememberUpdatedState(stage)
-        val currentLayout by rememberUpdatedState(layout)
+        val currentLayout by rememberUpdatedState(frame)
         val editing = focused
         val handlesBack = floatingMenu != null || findVisible || panel != null || drawerVisible || model.tab?.canGoBack == true
         val selectedTab = model.activeTabId
@@ -236,7 +240,7 @@ private fun BrowserSession.Window(candidate: PwaManifestCandidate?) {
             motion.density = density.density
             motion.bind(swipeTabs, selectedTab, swipeSpaces, selectedSpaceId)
             motion.updateChrome(!stage.lifted, editing, handlesBack)
-            motion.syncAuxTargets(stage.wide, collapsed, canForward)
+            motion.syncAuxTargets(stage.wide, collapsed, canForward, stage.highAnchor)
         }
         // Unified root coordinate gesture routing per Doc 07 §4 & §5
         Box(
@@ -250,7 +254,8 @@ private fun BrowserSession.Window(candidate: PwaManifestCandidate?) {
                     val onHorizStrip = zones.horizontalSpaceStrip.contains(point)
                     val onVertStrip = zones.verticalSpaceStrip.contains(point)
                     val onGrabber = area.lifted && panelOpen && zones.panelGrabber.contains(point)
-                    val pagerStride = currentLayout.pagerStridePx
+                    val layout = currentLayout.value
+                    val pagerStride = layout.pagerStridePx
                     val safe = if (!area.lifted && panelOpen) {
                         point.x >= maxOf(18f * area.density, area.safeLeftInsetPx) &&
                             point.x < area.width - area.right && point.y in area.top..(area.height - area.bottom)
@@ -280,7 +285,7 @@ private fun BrowserSession.Window(candidate: PwaManifestCandidate?) {
                         !safe -> null
                         onPill -> DragSite(
                             track = if (panelOpen) MotionTrack.Spaces else MotionTrack.Tabs,
-                            stride = if (panelOpen) pagerStride else currentLayout.restRect.width + area.gapPx,
+                            stride = if (panelOpen) pagerStride else layout.restRect.width + area.gapPx,
                             pullDistance = if (area.lifted) area.pullDistance else 0f,
                             pullSign = area.pullSign,
                             acceptWheel = true,
@@ -303,17 +308,8 @@ private fun BrowserSession.Window(candidate: PwaManifestCandidate?) {
             val selectedSpace = visual?.takeIf { it.first == MotionTrack.Spaces }?.second
                 ?: model.activeSpaceId
 
-            Pages(stage, layout, swipeTabs, center, inspecting = panel == Panel.Inspector)
-            NavigationTree(stage, layout, selectedSpace, rawPanelOpen)
-            ToolbarAndSpaces(stage, layout, rawPanelOpen)
-            AddressBar(
-                stage = stage,
-                layout = layout,
-                swipeSequence = swipeTabs,
-                centerId = center,
-                panelOpenProgress = rawPanelOpen,
-                onMeasuredSuggestionsHeight = { measuredSuggestionsHeightPx = it },
-            )
+            Pages(stage, swipeTabs, center, inspecting = panel == Panel.Inspector)
+            ChromeLayer(stage, frame, selectedSpace, swipeTabs, center) { measuredSuggestionsHeightPx = it }
             Panels(stage, candidate)
 
             infoBanner?.let { text ->
@@ -346,6 +342,22 @@ private fun BrowserSession.Window(candidate: PwaManifestCandidate?) {
             }
         }
     }
+}
+
+@Composable
+private fun BrowserSession.ChromeLayer(
+    stage: Stage,
+    frame: State<ChromeLayout>,
+    selectedSpace: String,
+    swipeTabs: List<String>,
+    center: String?,
+    onSuggestionsMeasured: (Float) -> Unit,
+) {
+    // Keep motion reads out of the WebView, dialogs and session effects.
+    val layout = frame.value
+    NavigationTree(stage, frame, selectedSpace)
+    ToolbarAndSpaces(stage, frame)
+    AddressBar(stage, layout, swipeTabs, center, layout.openProgress, onSuggestionsMeasured)
 }
 
 @Composable
