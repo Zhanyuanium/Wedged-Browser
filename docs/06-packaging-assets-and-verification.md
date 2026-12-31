@@ -21,11 +21,12 @@ A single vector master artwork (`assets/icons/source/`) **must never** be raster
 
 ## 2. Real-World Golden Verification Matrix
 
-**Hard Redline**: Offline static mock pages, single-posture captures, and trivial "toy" extensions **must never** substitute for real-world acceptance. Before merging, every platform deliverable must pass all three golden verification pillars:
+**Hard Redline**: Offline static mock pages, single-posture captures, and trivial "toy" extensions **must never** substitute for real-world acceptance. Before merging, every platform deliverable must pass all four verification checks:
 
 1. **Live Complex Public Websites**: Test against real, complex public websites over live networks—mandatorily including **`bing.com`** and **`github.com`**—verifying rendering, scroll coupling, fixed bottom-bar clearance, IME input focus, history navigation, and content blocking under real CSP headers and dynamic DOM mutations.
-2. **Multi-Posture Real-Device Visual QA**: Perform systematic screenshot Visual QA on real mobile/responsive targets across **portrait**, **landscape**, **soft-keyboard active (IME focused)**, and **open menu / drawer states** (specifically the **More Menu** and tab drawer), confirming top/bottom safe-area clearance, first-party material fidelity, crisp alignment, and zero clipped or occluded web controls. On a real device, test <https://xuzhunzhi.github.io> with the floating capsule at the top and again at the bottom. Page content and fixed bars at both edges must remain unobstructed.
+2. **Multi-Posture Real-Device Visual QA**: Perform systematic screenshot Visual QA on real mobile/responsive targets across **portrait**, **landscape**, **soft-keyboard active (IME focused)**, and **open menu / drawer states** (specifically the **More Menu** and tab drawer), confirming top/bottom safe-area clearance, first-party material fidelity, crisp alignment, and zero clipped or occluded web controls. On a real device, test <https://xuzhunzhi.github.io> in all four combinations of portrait/landscape and top/bottom address bar. Keep page content and fixed bars clear at both edges. Verify transparent Edge-to-Edge behind the capsule and status bar with no solid bands, identical bottom margins across all four states and equal left, right and bottom margins in portrait.
 3. **Real `Dark Reader` Extension Engine Litmus Test**: Validate every platform's extension runtime (`WebView2` shim, Apple `WKWebExtensionController` adapter, and Android Isolated-World engine) end-to-end using the **authentic `Dark Reader` extension** on live complex sites (`bing.com`, `github.com`), proving Dynamic theme analysis, cross-origin stylesheet fetching, and live Popup controls.
+4. **Idle and process recovery (C-08)** After a long idle period, sleep/wake or network reconnection, navigation must work. Verify automatic recovery after unexpected termination of either the WebContent or network process. On both ends, TLS and network failures must show a native error with a retry action. Silent failures are forbidden.
 
 ---
 
@@ -36,11 +37,11 @@ In addition to video frames, record P95/P99 frame times on physical mobile devic
 **Hard Redline**: Passing unit tests, zero-warning builds, and static screenshots **cannot** prove interactive motion quality. Static captures conceal coordinate feedback jitter, mid-air gesture freezes, snap-back capsules, stale-screenshot jumps, and post-swipe lockups.
 
 Before merging any gesture, responsive transition, or scroll-coupled UI change on any platform, agents **must** record real-device / real-simulator video (`winapp ui record --fps 30 --frames` on Windows; `xcrun simctl io recordVideo` / ScreenCaptureKit on Apple; `adb shell screenrecord` on Android) and inspect the resulting frames to verify:
-1. **Continuous 1:1 Tracking & Zero White Flash**: Both pages/spaces and chrome move smoothly together without sudden snaps or blank frames.
+1. **Continuous 1:1 Tracking & Zero White Flash**: Both pages/spaces and chrome move smoothly together without sudden snaps or blank frames. Start horizontal Space swipes on a **regular tab row**, both at the top and after scrolling the list at least 300 px. Capture mid-swipe frames showing the Merged active row translating with its page and the main web view switching in sync.
 2. **Deep-Scroll Zero-Jump Fidelity**: Scroll a long instrumented page deep into the middle (`scrollY >> 0`) before initiating horizontal tab swipes; confirm the live page never jumps to top and returning to it preserves exact scroll content.
 3. **High-Speed Consecutive Swipes**: Fire $\ge 3$ rapid back-to-back swipes spaced shorter than the spring settle time (~120–150ms apart) across tabs and Spaces; every swipe must advance cleanly without dropping input or locking up.
-4. **Mid-Flight Reversal Interruption**: Flick toward an adjacent tab/space, then re-grab and reverse mid-flight (~80–120ms later) across both touchscreen and precision trackpad inputs; confirm zero-jump catch and smooth cancellation.
-5. **Continuous Focused Breakpoint Resize & Monotonic Scroll Shrink**: Drag window continuously across the wide/narrow breakpoint in focused edit mode and scroll rapidly down/up, confirming monotonic smooth curves with zero jitter or layout jumps.
+4. **Mid-Flight Reversal Interruption**: Flick toward an adjacent tab/space, then re-grab and reverse mid-flight (~80–120ms later) across both touchscreen and precision trackpad inputs; confirm zero-jump catch and smooth cancellation. Reverse without lifting mid-drag. Drag the wide sidebar back in and pull it out again in one continuous gesture.
+5. **Continuous Focused Breakpoint Resize & Monotonic Scroll Shrink**: Drag window continuously across the wide/narrow breakpoint in focused edit mode and scroll rapidly down/up, confirming monotonic smooth curves with zero jitter or layout jumps. Measure the capsule’s **outer width**. It must be narrower when minimized than at rest.
 
 ---
 
