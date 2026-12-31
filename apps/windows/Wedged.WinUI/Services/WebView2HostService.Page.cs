@@ -63,7 +63,7 @@ internal sealed partial class WebView2HostService
             tab.Loading = false;
             Publish();
             if (!args.IsSuccess || tab.Closed || _disposed || !IsNavigablePage(page.Source)) return;
-            SchedulePreview(tab, 300);
+            SchedulePreview(tab);
             try
             {
                 if (tab.Restore is { } restore)
@@ -165,7 +165,7 @@ internal sealed partial class WebView2HostService
             var reflow = tab.ScrollRange != max && top >= max - 1;
             tab.ScrollRange = max;
             tab.Scroll = top;
-            if (delta != 0) SchedulePreview(tab, 200);
+            if (delta != 0) SchedulePreview(tab);
             // Preserve the (delta, offset) contract. Zero travel resets the follower
             // on short documents, even if resize alone changed the scroll range.
             if (_active == tab && ((!reflow && delta != 0) || top == 0 || max < 160))

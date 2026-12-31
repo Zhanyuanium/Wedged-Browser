@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Diagnostics;
 using Microsoft.Web.WebView2.Core;
 using Windows.Storage.Streams;
@@ -9,15 +8,16 @@ internal sealed partial class WebView2HostService
 {
     // All access stays on the UI dispatcher. A swipe only promotes an existing node.
     private const int PreviewCapacity = 16;
-    private sealed record Preview(LinkedListNode<string> Node, byte[] Bytes, int PixelWidth, int PixelHeight,
-        string Url, double ScrollY);
+    private sealed record Preview(LinkedListNode<string> Node, byte[] Bytes, string Url, double ScrollY);
     private readonly LinkedList<string> _recent = new();
     private readonly Dictionary<string, Preview> _previews = new();
 
+    private const int PreviewIdleMs = 500;
     private readonly Microsoft.UI.Dispatching.DispatcherQueueTimer _previewTimer;
+    private long _previewDueMs;
     internal event Action<string, byte[]>? PreviewUpdated;
 
-    public byte[]? GetCachedTabPreviewPng(string tabId)
+    public byte[]? GetCachedTabPreview(string tabId)
     {
         if (!_previews.TryGetValue(tabId, out var preview)) return null;
         if (_tabs.TryGetValue(tabId, out var tab) &&
@@ -32,12 +32,26 @@ internal sealed partial class WebView2HostService
         if (_previews.Remove(id, out var preview)) _recent.Remove(preview.Node);
     }
 
-    private void SchedulePreview(Tab tab, int milliseconds)
+    private void SchedulePreview(Tab tab)
     {
         if (_disposed || _active != tab || tab.Loading) return;
-        _previewTimer.Stop();
-        _previewTimer.Interval = TimeSpan.FromMilliseconds(milliseconds);
+        // A scroll frame only moves the deadline. Leave the pending timer alone.
+        _previewDueMs = Environment.TickCount64 + PreviewIdleMs;
+        if (!_previewTimer.IsRunning) ArmPreviewTimer(PreviewIdleMs);
+    }
+
+    private void ArmPreviewTimer(long delayMs)
+    {
+        _previewTimer.Interval = TimeSpan.FromMilliseconds(delayMs);
         _previewTimer.Start();
+    }
+
+    private void OnPreviewTimerTick()
+    {
+        if (_disposed || _active is not { } tab) return;
+        var remaining = _previewDueMs - Environment.TickCount64;
+        if (remaining > 0) ArmPreviewTimer(remaining);
+        else _ = CaptureTabPreviewAsync(tab.Id);
     }
 
     private async Task RefreshBeforeDetachAsync(Tab tab)
@@ -55,14 +69,14 @@ internal sealed partial class WebView2HostService
         async Task RefreshAsync()
         {
             if (tab.Capture is { } pending) await pending;
-            if (_active == tab) await CaptureTabPreviewPngAsync(tab.Id);
+            if (_active == tab) await CaptureTabPreviewAsync(tab.Id);
         }
     }
 
-    public async Task<byte[]?> CaptureTabPreviewPngAsync(string tabId)
+    public async Task<byte[]?> CaptureTabPreviewAsync(string tabId)
     {
         if (_disposed || !_tabs.TryGetValue(tabId, out var tab) || tab != _active || tab.Loading)
-            return GetCachedTabPreviewPng(tabId);
+            return GetCachedTabPreview(tabId);
         if (tab.Capture != null) return await tab.Capture;
         tab.Capture = CaptureAsync(tab);
         try { return await tab.Capture; }
@@ -77,28 +91,27 @@ internal sealed partial class WebView2HostService
             var url = tab.Page.Source;
             var scroll = tab.Scroll;
             using var stream = new InMemoryRandomAccessStream();
-            await tab.Page.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Png, stream);
-            if (stream.Size is < 24 or > (8 << 20) || _disposed || tab.Closed) return null;
+            // WebView2 can queue input behind PNG encoding for hundreds of ms.
+            // These transient neighbor previews are decoded by BitmapImage.
+            await tab.Page.CapturePreviewAsync(CoreWebView2CapturePreviewImageFormat.Jpeg, stream);
+            if (stream.Size is 0 or > (8 << 20) || _disposed || tab.Closed) return null;
             using var reader = new DataReader(stream.GetInputStreamAt(0));
             var size = (uint)stream.Size;
             if (await reader.LoadAsync(size) != size || _disposed || tab.Closed || version != tab.NavigationVersion)
                 return null;
-            var png = new byte[size];
-            reader.ReadBytes(png);
+            var bytes = new byte[size];
+            reader.ReadBytes(bytes);
             if (tab.Scroll != scroll || tab.Page.Source != url) return null;
-            // PNG IHDR dimensions are physical pixels, independent of XAML DPI.
-            var width = BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(16));
-            var height = BinaryPrimitives.ReadInt32BigEndian(png.AsSpan(20));
             RemovePreview(tab.Id);
             if (_recent.Count == PreviewCapacity) RemovePreview(_recent.Last!.Value);
-            _previews.Add(tab.Id, new Preview(_recent.AddFirst(tab.Id), png, width, height, url, scroll));
-            PreviewUpdated?.Invoke(tab.Id, png);
-            return png;
+            _previews.Add(tab.Id, new Preview(_recent.AddFirst(tab.Id), bytes, url, scroll));
+            PreviewUpdated?.Invoke(tab.Id, bytes);
+            return bytes;
         }
         catch (Exception ex)
         {
             Debug.WriteLine(ex);
-            return GetCachedTabPreviewPng(tab.Id);
+            return GetCachedTabPreview(tab.Id);
         }
     }
 }
