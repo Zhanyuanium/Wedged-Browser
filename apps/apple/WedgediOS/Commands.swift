@@ -15,6 +15,8 @@ extension BrowserController: PanelActions {
     func send(_ command: BrowserCommand) async {
         do {
             guard !isBackground else { return }
+            if pool.shutdown != nil { await pool.foreground() }
+            guard !isBackground else { return }
             let store = self.store
             try await store.send(command)
             guard store === self.store, !isBackground else { return }
@@ -86,7 +88,7 @@ extension BrowserController: PanelActions {
                 if url.isFileURL {
                     openDocument(url)
                 } else if allows(url) {
-                    active?.web.load(URLRequest(url: url))
+                    if let active { active.recovery.load(url) } else { newTab(url) }
                 }
             } else if address.lowercased().hasPrefix("file:") {
                 report(URLError(.unsupportedURL))

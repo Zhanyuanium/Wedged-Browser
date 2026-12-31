@@ -119,6 +119,29 @@ struct SiteIcon: View {
     }
 }
 
+struct AddressLabel: Equatable {
+    let text: String
+    let insecure: Bool
+
+    init(tab: TabNodeSnapshot?, fallback: String, new: Bool = false) {
+        let value = new ? "New Tab" : tab?.shortAddress ?? fallback
+        text = value.isEmpty || value == "about:blank" ? "Search or enter address" : value
+        insecure = URL.web(tab?.url)?.scheme == "http" && tab?.isLocalProject != true
+    }
+
+    static let smallFont: CGFloat = 11
+    var side: CGFloat { insecure ? 24 : 10 }
+    var compactWidth: CGFloat {
+        #if os(macOS)
+            let font = NSFont.systemFont(ofSize: Self.smallFont)
+        #else
+            let font = UIFont.systemFont(ofSize: Self.smallFont)
+        #endif
+        let width = (text as NSString).size(withAttributes: [.font: font]).width
+        return ceil(width) + 2 * side + 2
+    }
+}
+
 struct AddressBar<Page: View>: View {
     let state: PanelState
     let g: PanelLayout
@@ -165,12 +188,10 @@ struct AddressBar<Page: View>: View {
     }
 
     @ViewBuilder private func content(tab: TabNodeSnapshot?, slot: Int, new: Bool) -> some View {
-        let bad = URL.web(tab?.url)?.scheme == "http" && tab?.isLocalProject != true
-        let host = tab?.shortAddress
-        let address = new ? "New Tab" : (host ?? (slot == 0 ? state.text : tab?.title) ?? "")
-        let label = address.isEmpty || address == "about:blank" ? "Search or enter address" : address
+        let label = AddressLabel(tab: tab, fallback: slot == 0 ? state.text : (tab?.title ?? ""), new: new)
+        let bad = label.insecure
         let t = g.minimized
-        let side = 42 * (1 - t) + (bad ? 24 : 8) * t
+        let side = 42 * (1 - t) + label.side * t
         HStack(spacing: 0) {
             Group {
                 if bad {
@@ -200,6 +221,7 @@ struct AddressBar<Page: View>: View {
                 }.labelStyle(.iconOnly).frame(width: 42, height: 44)
             } else {
                 Button {
+                    guard !state.suppressAddressTap else { return }
                     actions?.handle(t > 0.5 ? .restore : .focus)
                 } label: {
                     VStack(alignment: g.merged ? .leading : .center, spacing: 1) {
@@ -208,8 +230,8 @@ struct AddressBar<Page: View>: View {
                                 .system(size: 14, weight: .medium)
                             ).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                         }
-                        Text(label).lineLimit(1).truncationMode(.tail)
-                            .font(.system(size: g.merged ? 12 : 15 - 4 * t))
+                        Text(verbatim: label.text).lineLimit(1).truncationMode(.tail)
+                            .font(.system(size: g.merged ? 12 : 15 + (AddressLabel.smallFont - 15) * t))
                             .frame(maxWidth: .infinity, alignment: g.merged ? .leading : .center)
                             .foregroundStyle(bad ? Color.red : g.merged ? .secondary : .primary)
                     }.frame(maxWidth: .infinity, maxHeight: .infinity)

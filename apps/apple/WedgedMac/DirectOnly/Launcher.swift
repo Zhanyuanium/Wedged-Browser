@@ -36,6 +36,12 @@
       }
     }
 
+    // Installed PWAs embed the host executable, so upgrading the browser alone
+    // otherwise leaves existing standalone windows on the previous input code.
+    private static let hostVersion = Bundle.main.executableURL.flatMap {
+      try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+    }.map { String($0.timeIntervalSince1970) } ?? ""
+
     // Upgrade only registered, matching legacy shortcuts. Preserve the
     // user's chosen name, original icon, start URL and Dock location.
     static func upgradeLegacyShortcuts() {
@@ -46,7 +52,10 @@
         guard UUID(uuidString: id) != nil, let path = defaults.url(forKey: key),
           path.deletingLastPathComponent().standardizedFileURL == root.standardizedFileURL,
           let bundle = Bundle(url: path), bundle.bundleIdentifier == prefix + id,
-          bundle.object(forInfoDictionaryKey: "CFBundleExecutable") as? String == "WedgedLauncher",
+          let executable = bundle.object(forInfoDictionaryKey: "CFBundleExecutable") as? String,
+          executable == "WedgedLauncher" || (executable == "WedgedWebApp"
+            && bundle.object(forInfoDictionaryKey: "WedgedHost") as? String == Bundle.main.bundleURL.path
+            && bundle.object(forInfoDictionaryKey: "WedgedHostVersion") as? String != hostVersion),
           let start = URL.web(bundle.object(forInfoDictionaryKey: "WedgedStart") as? String),
           let host = Bundle.main.bundleIdentifier
         else { continue }
@@ -113,7 +122,7 @@
         "CFBundleIdentifier": prefix + id, "CFBundleName": clean, "CFBundleDisplayName": clean,
         "CFBundleExecutable": executable.lastPathComponent, "CFBundlePackageType": "APPL",
         "CFBundleIconFile": "AppIcon.icns", "CFBundleShortVersionString": "1.0",
-        "WedgedHost": Bundle.main.bundleURL.path, "WedgedHostID": hostID,
+        "WedgedHostVersion": hostVersion, "WedgedHost": Bundle.main.bundleURL.path, "WedgedHostID": hostID,
         "CFBundleVersion": "1", "WedgedStart": start.absoluteString,
       ]
       let resources = contents.appending(path: "Resources")

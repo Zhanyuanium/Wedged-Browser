@@ -196,7 +196,7 @@ extension BrowserController: UIGestureRecognizerDelegate {
             positionChrome()
             wake()
         case .drawer:
-            drawer.drag(stageDeltaY: delta.y * chrome.layout.sign, travel: travel)
+            drawer.drag(stageDeltaY: delta.y * chrome.layout.sign, travel: travel, extraTravel: chrome.layout.extraTravel)
             positionChrome()
         default: break
         }
@@ -298,7 +298,6 @@ extension BrowserController: UIGestureRecognizerDelegate {
     func positionSpaces() { chrome.spaces = spacePager }
 
     func togglePanel() {
-        if !docked && drawer.open { toggleLift(); return }
         if wide {
             guard store.sidebarCollapsible else { return }
             sidebar.toggle()
@@ -312,9 +311,7 @@ extension BrowserController: UIGestureRecognizerDelegate {
     private func toggleLift() {
         active?.follower = .init()
         chrome.shrink = 0
-        drawer.begin()
-        drawer.end(
-            stageVelocityY: drawer.open ? 6 * travel : -6 * travel, travel: travel, at: CACurrentMediaTime())
+        drawer.setOpen(!drawer.open, at: CACurrentMediaTime())
         wake()
     }
 

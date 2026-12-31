@@ -1,6 +1,8 @@
 import ImageIO
 import UniformTypeIdentifiers
 import WebKit
+import SwiftUI
+import WedgedDesignSystem
 import WedgedContentBlocking
 import WedgedCoreBridge
 import WedgedMotion
@@ -26,13 +28,14 @@ final class Preview: NSView {
 // An attached inspector is a sibling of the page. Move their common parent
 // without interfering with WebKit's resizing of the split or detached window.
 private final class WebViewport: NSView {
+  weak var surface: Surface?
   override func didAddSubview(_ subview: NSView) {
     super.didAddSubview(subview)
-    superview?.needsLayout = true
+    surface?.needsLayout = true
   }
   override func willRemoveSubview(_ subview: NSView) {
     super.willRemoveSubview(subview)
-    superview?.needsLayout = true
+    surface?.needsLayout = true
   }
 }
 
@@ -40,6 +43,27 @@ private final class WebViewport: NSView {
 final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
   let key: SurfaceKey
   let web: WKWebView
+  lazy var recovery = NavigationRecovery(web)
+  private var failure: NSView?
+  private func showFailure(_ error: NSError?) {
+    failure?.removeFromSuperview()
+    failure = nil
+    guard let error else { return }
+    cover.isHidden = true
+    let content = LoadFailure(error, recovery: recovery) { [weak self] in self?.showFailure(nil) }
+    let card = NSHostingView(rootView: content)
+    card.translatesAutoresizingMaskIntoConstraints = false
+    addSubview(card)
+    NSLayoutConstraint.activate([
+      card.centerXAnchor.constraint(equalTo: viewport.centerXAnchor),
+      card.centerYAnchor.constraint(equalTo: centerYAnchor),
+      card.widthAnchor.constraint(lessThanOrEqualTo: viewport.widthAnchor, constant: -16)
+    ])
+    failure = card
+  }
+  private var navigation: WKNavigation?
+
+  private let extensionView = NSBackgroundExtensionView()
   private let viewport = WebViewport()
   private var clearance = NSEdgeInsetsZero
   private var dividerEnd: CGFloat = 0
@@ -63,7 +87,7 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
   private weak var clip: NSClipView?
   private var observation: NSKeyValueObservation?
   private var capture: Task<Void, Never>?
-  private var request = UUID()
+  private var pendingPolicy = 0
   private var live = true
   private var restoreURL: URL?
   let history = PageHistory()
@@ -101,11 +125,15 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
     }
     web.isInspectable = true
     web.navigationDelegate = self
+    recovery.present = { [weak self] in self?.showFailure($0) }
     web.uiDelegate = self
     web.allowsBackForwardNavigationGestures = true
     web.autoresizingMask = [.width, .height]
+    viewport.surface = self
     viewport.clipsToBounds = true
-    addSubview(viewport)
+    extensionView.automaticallyPlacesContentView = false
+    extensionView.contentView = viewport
+    addSubview(extensionView)
     viewport.addSubview(web)
     welcome.alignment = .center
     welcome.textColor = .secondaryLabelColor
@@ -128,12 +156,14 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
 
   private func fitViewport() {
     let attached = viewport.subviews.contains { $0 is WKWebView && $0 !== web }
-    let insets = attached ? NSEdgeInsetsZero : clearance
+    if extensionView.frame != bounds { extensionView.frame = bounds }
+    var insets = attached ? NSEdgeInsetsZero : clearance
+    insets.left = 0
     let left = max(clearance.left, dividerEnd)
     let frame = attached
       ? CGRect(x: left, y: clearance.bottom, width: max(1, bounds.width - left),
                height: max(1, bounds.height - clearance.top - clearance.bottom))
-      : bounds
+      : CGRect(x: clearance.left, y: 0, width: max(1, bounds.width - clearance.left), height: bounds.height)
     if viewport.frame != frame { viewport.frame = frame }
     if !NSEdgeInsetsEqual(web.obscuredContentInsets, insets) { web.obscuredContentInsets = insets }
   }
@@ -190,7 +220,7 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
       let saved = try? await store.history(for: token)
       guard let self, live, token == self.token, !web.isLoading else { return }
       history.restore(saved, matching: url)
-      web.load(URLRequest(url: url))
+      recovery.load(url)
     }
   }
 
@@ -206,26 +236,32 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
   {
     guard live, let url = action.request.url else { return .cancel }
     if url.isFileURL {
-      return action.targetFrame?.isMainFrame == true && document?.allows(url) == true ? .allow : .cancel
+      guard action.targetFrame?.isMainFrame == true, document?.allows(url) == true else { return .cancel }
+      pendingPolicy &+= 1
+      recovery.allow(action.request)
+      return .allow
     }
     if action.shouldPerformDownload && (url.isWebPage || url.scheme == "blob" || url.scheme == "data") {
       return .download
     }
     guard action.targetFrame?.isMainFrame == true else { return .allow }
     guard url.isWebPage, let host = url.host else {
-      return url.scheme == "about" ? .allow : .cancel
+      guard url.scheme == "about" else { return .cancel }
+      pendingPolicy &+= 1
+      recovery.allow(action.request)
+      return .allow
     }
-    let generation = UUID()
-    request = generation
+    pendingPolicy &+= 1
+    let request = pendingPolicy
+    let filters = try? await store.cosmeticFilters(pageURL: url.absoluteString)
+    guard request == pendingPolicy, live else { return .cancel }
     do {
-      let filters = try await store.cosmeticFilters(pageURL: url.absoluteString)
-      guard request == generation, live else { return .cancel }
-      try blocker.attach(web.configuration.userContentController, host: host, filters: filters) {
-        [weak web] in
-        web?.reload()
+      try blocker.attach(webView.configuration.userContentController, host: host, filters: filters) {
+        [weak webView] in webView?.reload()
       }
     } catch { report?(error) }
-    return live && request == generation ? .allow : .cancel
+    recovery.allow(action.request)
+    return .allow
   }
 
   func webView(
@@ -243,20 +279,24 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
   }
 
   func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
+    recovery.finish()
     store.downloads.receive(download)
   }
 
   func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) {
+    recovery.finish()
     store.downloads.receive(download)
   }
 
   func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+    self.navigation = navigation
     token = store.beginNavigation(tabId: key.tab)
     notifications.invalidate()
     capture?.cancel()
   }
 
   func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
+    guard navigation === self.navigation else { return }
     loaded = false
     image = nil
     welcome.isHidden = true
@@ -264,6 +304,7 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
     scroll = ScrollFollower()
     fallbackOffset = .zero
     if web.url?.isFileURL == true { onChange?() }
+    recovery.commit()
     history.didCommit(web)
     signals.reset()
     dirty = true
@@ -273,11 +314,14 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
   }
 
   func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+    guard navigation === self.navigation else { return }
+    self.navigation = nil
     if let restoreURL, web.url != restoreURL {
       retryRestore()
       return
     }
     restoreURL = nil
+    recovery.finish()
     history.didFinish(web)
     loaded = true
     cover.isHidden = true
@@ -291,17 +335,30 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
     _ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!,
     withError error: Error
   ) {
-    guard !Downloads.interrupted(error) else { return }
+    self.webView(webView, didFail: navigation, withError: error)
+  }
+
+  func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+    guard navigation === self.navigation else { return }
+    if Downloads.interrupted(error) {
+      if !webView.isLoading { recovery.finish() }
+      return
+    }
+    self.navigation = nil
     if restoreURL != nil {
       retryRestore()
     } else {
       cover.isHidden = true
-      report?(error)
+      recovery.fail(error)
     }
   }
 
   func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
-    if live { webView.reload() }
+    guard live else { return }
+    pendingPolicy &+= 1
+    navigation = nil
+    if restoreURL != nil { retryRestore() }
+    else { recovery.terminated() }
   }
 
   func flushPublication() {
@@ -431,6 +488,7 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
     capture?.cancel()
     observation?.invalidate()
     NotificationCenter.default.removeObserver(self)
+    recovery.pause()
     web.navigationDelegate = nil
     web.uiDelegate = nil
     notifications.invalidate(closing: true)

@@ -18,6 +18,8 @@ final class BrowserWindow: NSWindow {
   private enum Mode { case tabs, spaces, strip, drawer, divider, pane, page, corner }
   private var hide: Task<Void, Never>?
   private var pulled = false
+  private var collapsedAt: CGFloat?
+  private var edgeContact: CGPoint?
   private var geometry: PageGeometry {
     if mode == .strip { return .init(viewportWidth: c.ui.layout.stripStep, gap: 0) }
     return mode == .tabs ? c.tabGeometry : c.spaceGeometry
@@ -92,7 +94,7 @@ final class BrowserWindow: NSWindow {
     guard !c.focused else { return nil }
     // Standalone windows still need their traffic lights. A minimized top
     // capsule takes precedence wherever it overlaps the reveal area.
-    if touch && !c.sidebar && p.x < 210 && p.y < 18 && !c.pill(at: p) { return .corner }
+    if touch && !c.sidebar && p.x < 210 && p.y < 36 && !c.pill(at: p) { return .corner }
     guard !c.standalone else { return nil }
     if c.wide && browser.store.sidebarCollapsible {
       let grip = c.divider
@@ -154,6 +156,7 @@ final class BrowserWindow: NSWindow {
     c.ui.touch = true
     let point = touch.location(in: browser.stage)
     if pan.contact == nil {
+      c.ui.suppressAddressTap = false
       pan.contact = point
       pan.time = CACurrentMediaTime()
       if c.controls && !c.buttonRect.contains(point) { c.controls = false }
@@ -191,7 +194,7 @@ final class BrowserWindow: NSWindow {
     let point = pan.location(in: browser.stage)
     TouchProbe.shared?.log("pan state=\(pan.state.rawValue)", point)
     switch pan.state {
-    case .changed:
+    case .began, .changed:
       if let origin = pan.contact { changeTouch(.stage, from: origin, to: point) }
     case .ended: endTouch(.stage, at: point)
     case .cancelled, .failed: endTouch(.stage)
@@ -213,7 +216,7 @@ final class BrowserWindow: NSWindow {
     case .strip: return vertical == c.ui.layout.vertical ? .strip : .page
     case .divider: return vertical ? .page : .divider
     case .drawer, .pane: return vertical ? target : .page
-    case .corner: return vertical && point.y > origin.y ? .corner : .page
+    case .corner: return point.y > origin.y ? .corner : .page
     case .page: return .page
     }
   }
@@ -221,6 +224,9 @@ final class BrowserWindow: NSWindow {
   func changeTouch(_ path: TouchPath, from origin: CGPoint, to point: CGPoint) {
     guard !browser.closed, touchPath == nil || touchPath == path else { return }
     let now = CACurrentMediaTime()
+    if !c.ui.suppressAddressTap && abs(point.x - origin.x) >= Self.touchSlop && c.pill(at: origin) {
+      c.ui.suppressAddressTap = true
+    }
     if touchPath == nil {
       c.ui.touch = true
       guard let target = direction(from: origin, to: point) else { return }
@@ -233,7 +239,10 @@ final class BrowserWindow: NSWindow {
       start = origin
       last = origin
       touchVertical = target == .strip && c.ui.layout.vertical
-      if target == .divider { gripOffset = c.sidebar ? origin.x - c.sidebarWidth - 8 : 0 }
+      if target == .divider {
+        gripOffset = c.sidebar ? origin.x - c.sidebarWidth - 8 : 0
+        collapsedAt = c.collapsed ? origin.x : nil
+      }
       previous = touchPan?.time ?? now
       velocity = 0
     }
@@ -260,16 +269,47 @@ final class BrowserWindow: NSWindow {
 
   private func resize(to point: CGPoint) {
     pulled = true
-    if c.collapsed && point.x > start.x + 3 { c.collapsed = false }
-    if point.x < 130 && point.x < start.x - 3 { c.collapsed = true }
-    let edge = point.x - (source == .touch ? gripOffset : 0)
-    if edge >= 188 { c.sidebarWidth = min(460, max(216, edge - 8)) }
-    browser.layout()
+    if !c.resizing { c.resizing = true }
+    let wasCollapsed = c.collapsed
+    if c.collapsed {
+      let origin = min(collapsedAt ?? start.x, point.x)
+      collapsedAt = origin
+      guard point.x > origin + 3 else { return }
+      // Re-anchor the contact at the minimum width on reversal. Even when
+      // the finger is still inside that width, each further point grows it.
+      gripOffset = min(0, point.x - 8 - 216)
+      c.sidebarWidth = max(216, min(460, point.x - 8))
+      c.collapsed = false
+    } else if point.x < 130 && point.x < last.x && point.x - gripOffset <= 224 {
+      collapsedAt = point.x
+      c.collapsed = true
+    } else {
+      let width = min(460, max(216, point.x - gripOffset - 8))
+      if c.sidebarWidth != width { c.sidebarWidth = width }
+    }
+    if wasCollapsed != c.collapsed { browser.placeLights() }
   }
 
   func receive(_ e: NSEvent) -> Bool {
     if e.type == .directTouch {
       c.ui.touch = true
+      // WebKit and the title bar can take the pan before the stage recognizer begins.
+      // Observe the original contact without consuming the window's event stream.
+      for touch in e.touches(matching: .any, in: nil) where touch.type == .direct {
+        let point = touch.location(in: browser.stage)
+        switch touch.phase {
+        case .began:
+          c.ui.suppressAddressTap = false
+          edgeContact = zone(point, touch: true) == .corner ? point : nil
+          if c.controls && !c.buttonRect.contains(point) { c.controls = false }
+        case .moved:
+          if let edgeContact, point.y - edgeContact.y >= 16, !c.controls { reveal() }
+        case .ended, .cancelled:
+          if edgeContact != nil && c.controls { reveal(3) }
+          edgeContact = nil
+        default: break
+        }
+      }
       return false
     }
     switch e.type {
@@ -293,6 +333,7 @@ final class BrowserWindow: NSWindow {
       }
     case .leftMouseDown:
       if source == .touch { return false }
+      c.ui.suppressAddressTap = false
       if c.controls && !c.buttonRect.contains(p) { c.controls = false }
       if c.draggable(p) || (p.y < 8 && !c.buttonRect.contains(p) && !c.focused && !c.sidebar)
       {
@@ -308,6 +349,8 @@ final class BrowserWindow: NSWindow {
       pulled = false
       source = .mouseDrag
       mode = zone(p)
+      gripOffset = 0
+      collapsedAt = nil
       start = p
       last = p
       previous = e.timestamp
@@ -317,6 +360,7 @@ final class BrowserWindow: NSWindow {
       guard source == .mouseDrag, let mode else { return false }
       if mode == .divider {
         resize(to: p)
+        last = p
         return true
       }
       if mode == .pane {
@@ -324,6 +368,7 @@ final class BrowserWindow: NSWindow {
         return true
       }
       if last == start && hypot(p.x - start.x, p.y - start.y) < 3 { return false }
+      if abs(p.x - start.x) >= 3 { c.ui.suppressAddressTap = true }
       let consumed = move(dx: p.x - last.x, dy: p.y - last.y, at: e.timestamp)
       last = p
       return consumed
@@ -413,7 +458,7 @@ final class BrowserWindow: NSWindow {
     previous = time
     if mode == .drawer {
       let travel = c.travel
-      c.drawer.drag(stageDeltaY: dy * c.ui.layout.sign, travel: travel)
+      c.drawer.drag(stageDeltaY: dy * c.ui.layout.sign, travel: travel, extraTravel: c.ui.layout.extraTravel)
     } else {
       c.pager?.drag(source, stageDeltaX: along, geometry: geometry, multiple: mode == .strip)
       pan()
@@ -445,17 +490,28 @@ final class BrowserWindow: NSWindow {
       wake()
     }
     if mode == .corner && c.controls { reveal(3) }
+    if c.resizing {
+      c.resizing = false
+      browser.layout()
+    }
     touchPath = nil
     mode = nil
     source = nil
   }
 
+  func interrupt() {
+    finish()
+    c.pager = nil
+    c.drawer = .init()
+    edgeContact = nil
+    browser.pool.endTracking()
+    browser.refresh()
+  }
+
   func setDrawer(_ open: Bool) {
     guard !c.sidebar, c.drawer.open != open else { return }
-    let travel = c.travel
     browser.pool.beginTracking()
-    c.drawer.begin()
-    c.drawer.end(stageVelocityY: travel * (open ? -6 : 6), travel: travel, at: CACurrentMediaTime())
+    c.drawer.setOpen(open, at: CACurrentMediaTime())
     wake()
   }
 
@@ -485,15 +541,18 @@ final class BrowserWindow: NSWindow {
           guard let browser, !browser.closed, browser.c.pager?.input == nil,
             browser.c.pager?.flying == false
           else { return }
-          browser.c.pager = nil
           browser.pool.endTracking()
-          if commit?.id == BrowserViewModel.newTabSlot {
-            browser.handle(.newTab)
-          } else if let commit {
-            browser.send(commit.scope == .tabs ? .activateTab(commit.id) : .switchSpace(commit.id))
-          } else {
-            browser.refresh()
+          if let commit, commit.id != BrowserViewModel.newTabSlot {
+            // Keep the settled slot on screen until Rust publishes the selection.
+            do {
+              try await browser.store.send(commit.scope == .tabs ? .activateTab(commit.id) : .switchSpace(commit.id))
+              try await browser.ensureActiveTab()
+            } catch { browser.report(error) }
+            guard !browser.closed, browser.c.pager?.input == nil, browser.c.pager?.flying == false else { return }
           }
+          browser.c.pager = nil
+          browser.refresh()
+          if commit?.id == BrowserViewModel.newTabSlot { browser.handle(.newTab) }
         }
       }
     }
@@ -508,7 +567,7 @@ final class BrowserWindow: NSWindow {
       }
     }
     c.ui.frame(at: time)
-    if !moving { browser.clearance() }
+    if !moving && !browser.pool.tracking && !c.resizing { browser.clearance() }
     display.isPaused =
       !c.ui.moving && !moving && !c.drawer.flying && c.pager?.flying != true
   }

@@ -44,6 +44,9 @@ final class Chrome {
       owner?.input.wake()
     }
   }
+  var resizing = false {
+    didSet { ui.resizing = resizing }
+  }
   var collapsed = false { didSet { syncPanel() } }
   var controls = false {
     didSet {
@@ -54,12 +57,12 @@ final class Chrome {
   var drawer = DrawerMotion() { didSet { syncPanel() } }
   var pager: Pager? {
     didSet {
-      ui.tabs = pager?.scope == .tabs ? pager : nil
-      ui.spaces = pager?.scope == .spaces ? pager : nil
+      if pager?.scope == .tabs || ui.tabs != nil { ui.tabs = pager?.scope == .tabs ? pager : nil }
+      if pager?.scope == .spaces || ui.spaces != nil { ui.spaces = pager?.scope == .spaces ? pager : nil }
     }
   }
   func syncPanel() {
-    ui.sync(wide: wide, sidebar: sidebar, lift: drawer.progress)
+    ui.sync(wide: wide, sidebar: sidebar, lift: drawer.progress, expansion: drawer.expansion * ui.layout.travel, snap: resizing)
     if ui.moving { owner?.input.wake() }
   }
   var scroll = ScrollFollower() { didSet { ui.shrink = sidebar ? 0 : scroll.progress } }
@@ -243,8 +246,8 @@ struct ChromeOverlay: View {
         c.downloadsVisible = true
       }
       Divider()
-      Button(c.ui.open > 0.5 ? "Close Tab List" : "Open Tab List", systemImage: "sidebar.left") {
-        b.handle(.tabs)
+      Button(c.ui.panelMenuTitle, systemImage: "sidebar.left") {
+        if c.wide { b.toggleSidebar() } else { b.handle(.tabs) }
       }
       .disabled(c.wide && !b.store.sidebarCollapsible)
       Button("Settings…", systemImage: "gearshape") { b.showSettings() }

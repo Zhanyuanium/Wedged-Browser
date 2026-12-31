@@ -112,6 +112,14 @@ final class SurfacePool: NSView {
     }
   }
 
+  func pause() {
+    for page in surfaces.values { page.recovery.pause() }
+  }
+
+  func resume() {
+    for page in surfaces.values { page.recovery.resume(visible: current === page) }
+  }
+
   func beginTracking() {
     guard !tracking else { return }
     tracking = true

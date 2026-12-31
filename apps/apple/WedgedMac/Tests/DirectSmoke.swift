@@ -160,11 +160,17 @@
       }
       check(
         NativeInspector.show(browser.pool.current!.web, detached: true), "native Inspector detach")
-      for _ in 0..<100 where tools.window === window || web.obscuredContentInsets.left == 0 {
+      for _ in 0..<100 where tools.window === window || web.convert(web.bounds, to: browser.stage).minX != browser.c.inset {
         try await Task.sleep(for: .milliseconds(30))
       }
-      check(tools.window !== window && web.obscuredContentInsets.left == browser.c.inset &&
-            web.convert(web.bounds, to: browser.stage).minX == 0, "detaching restores full web background")
+      let background = browser.pool.current?.subviews.compactMap { $0 as? NSBackgroundExtensionView }.first
+      let center = web.convert(CGPoint(x: web.bounds.midX, y: web.bounds.midY), to: browser.stage)
+      let hit = browser.stage.hitTest(center)
+      check(hit === web || hit?.isDescendant(of: web) == true, "extended background passes input to WebKit")
+      check(tools.window !== window && web.obscuredContentInsets.left == 0 &&
+            web.convert(web.bounds, to: browser.stage).minX == browser.c.inset &&
+            background?.frame == browser.pool.bounds && background?.contentView === web.superview,
+            "detaching restores full web background and inset content")
       let start = URL(string: "https://probe.invalid/\(UUID())")!
       let candidate = try await browser.store.parsePwaManifest(
         manifestJson: #"{"name":"Probe"}"#, pageUrl: start.absoluteString)

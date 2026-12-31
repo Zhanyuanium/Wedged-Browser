@@ -164,6 +164,26 @@
             XCTAssertGreaterThan(app.webViews.firstMatch.frame.minX, start.maxX)
         }
 
+        func testFailedNavigationOffersRetry() async throws {
+            continueAfterFailure = false
+            let server = try fixture()
+            defer { server.cancel() }
+            for _ in 0..<100 where (server.port?.rawValue ?? 0) == 0 { try await Task.sleep(for: .milliseconds(20)) }
+            let port = try XCTUnwrap(server.port)
+            app.launchEnvironment["WEDGED_DB_PATH"] = ":memory:"
+            app.launch()
+            if !app.buttons["Cancel"].exists { edit() }
+            // The loopback fixture speaks plain HTTP, never TLS.
+            app.textFields.firstMatch.typeText("https://127.0.0.1:\(port.rawValue)/one\n")
+            let retry = app.buttons["Retry"]
+            XCTAssertTrue(retry.waitForExistence(timeout: 15))
+            retry.tap()
+            XCTAssertTrue(app.buttons["Dismiss"].waitForExistence(timeout: 15))
+            app.buttons["Dismiss"].tap()
+            XCTAssertTrue(retry.waitForNonExistence(timeout: 3))
+            open("one", port: port)
+        }
+
         func testViewport() async throws {
             continueAfterFailure = false
             XCUIDevice.shared.orientation = .portrait
@@ -198,10 +218,12 @@
                 XCTAssertTrue(footer.waitForExistence(timeout: 4))
                 XCTAssertLessThanOrEqual(footer.frame.maxY, app.buttons["Address"].frame.minY)
                 capture("web-clearance")
+                let restingWidth = app.buttons["Address"].frame.width
                 page.swipeUp()
                 page.swipeUp()
                 let rows = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Row '"))
                 capture("deep-scroll")
+                XCTAssertLessThan(app.buttons["Address"].frame.width, restingWidth * 0.75)
                 XCTAssertLessThanOrEqual(footer.frame.maxY, app.buttons["Address"].frame.minY)
                 let before = try XCTUnwrap(rows.allElementsBoundByIndex.first { $0.isHittable })
                 let label = before.label
@@ -236,12 +258,13 @@
             func collapse() {
                 XCTAssertTrue(sidebar.waitForExistence(timeout: 5))
                 app.buttons["More"].firstMatch.tap()
-                app.buttons["Close Tab List"].firstMatch.tap()
+                app.buttons["Close Sidebar"].firstMatch.tap()
                 XCTAssertTrue(sidebar.waitForNonExistence(timeout: 5))
             }
             collapse()
             let button = page.buttons["Edge 0"]
             XCTAssertTrue(button.waitForExistence(timeout: 5))
+            capture("collapsed-edge")
             let rect = button.frame
             XCTAssertEqual(rect.minX, page.frame.minX, accuracy: 1)
             XCTAssertEqual(rect.width, 48, accuracy: 1)

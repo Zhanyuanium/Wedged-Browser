@@ -362,7 +362,7 @@ final class SurfacePool: UIView {
     func foreground() async {
         if let shutdown {
             _ = await shutdown.value
-            guard !closed, host?.isBackground == false else { return }
+            guard !closed, self.shutdown != nil, host?.isBackground == false else { return }
             self.shutdown = nil
             session = ProfileSession.acquire(profile, owner: self)
             for page in live.values { page.token = store.beginNavigation(tabId: page.key.tab) }

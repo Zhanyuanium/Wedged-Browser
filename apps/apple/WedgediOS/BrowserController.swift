@@ -15,13 +15,23 @@ import WedgedMotion
     }
 }
 
+// The mirrored edge belongs to the stage. Inside the real page bypass
+// the extension's decorative hosting view so WebKit and Retry receive taps.
+final class PageExtension: UIBackgroundExtensionView {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard let contentView, bounds.contains(point) else { return nil }
+        return contentView.hitTest(contentView.convert(point, from: self), with: event) ?? self
+    }
+}
+
 @MainActor
 final class BrowserController: UIViewController {
     var store: BrowserStore { pool.store }
     let pool: SurfacePool
     let chrome = PanelState()
     let bar = BarContainer()
-    let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterial))
+    private let pageExtension = PageExtension()
+    let blur = UIVisualEffectView(effect: UIBlurEffect(style: .systemUltraThinMaterial))
     let gradient = CAGradientLayer()
     private var previousWidthClass: Bool?
     let banner = UIButton(type: .system)
@@ -70,7 +80,9 @@ final class BrowserController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
-        view.addSubview(pool)
+        pageExtension.automaticallyPlacesContentView = false
+        pageExtension.contentView = pool
+        view.addSubview(pageExtension)
         blur.isUserInteractionEnabled = false
         gradient.colors = [UIColor.black.cgColor, UIColor.black.cgColor, UIColor.clear.cgColor]
         gradient.locations = [0, 0.45, 1]
@@ -148,6 +160,7 @@ final class BrowserController: UIViewController {
             drawer = .init()
             bindSpaces()
         }
+        pageExtension.frame = view.bounds
         blur.frame = CGRect(x: 0, y: 0, width: view.bounds.width, height: safe.minY + 20)
         gradient.frame = blur.bounds
         bar.bounds = view.bounds
@@ -162,11 +175,11 @@ final class BrowserController: UIViewController {
         guard safe.width > 80, safe.height > 120 else { return }
         let hidden = workspace != nil
         bar.isHidden = hidden
-        blur.isHidden = hidden
+        blur.isHidden = hidden || safe.minY <= 0 || view.bounds.width > view.bounds.height
         chrome.focused = editingAddress
         chrome.bounds = view.bounds
         chrome.safe = safe
-        chrome.sync(wide: wide, sidebar: sidebar, lift: drawer.progress)
+        chrome.sync(wide: wide, sidebar: sidebar, lift: drawer.progress, expansion: drawer.expansion * travel)
         if chrome.moving { wake() }
         chrome.keyboard = keyboardTop
         if let scene = view.window?.windowScene, let status = scene.statusBarManager?.statusBarFrame {
@@ -223,6 +236,11 @@ final class BrowserController: UIViewController {
     @objc func background() {
         guard !isBackground else { return }
         let deadline = ContinuousClock.now.advanced(by: .milliseconds(500))
+        grab = nil
+        spacePager = nil
+        chrome.spaces = nil
+        drawer = .init()
+        for page in pool.live.values { page.recovery.pause() }
         if pool.tracking {
             pool.finishTracking()
             chrome.tabs = nil
@@ -242,6 +260,7 @@ final class BrowserController: UIViewController {
         Task {
             await pool.foreground()
             guard ready, !isBackground else { return }
+            for page in pool.live.values { page.recovery.resume(visible: active === page) }
             await startProfile()
             wake()
         }

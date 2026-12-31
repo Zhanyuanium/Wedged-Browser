@@ -138,6 +138,7 @@
       check(c.pager?.scope == .tabs && c.pager?.input == .touch && c.pager?.position == offset,
             "single owner and stable horizontal lock")
       input.endTouch(.panel)
+      check(c.ui.suppressAddressTap, "horizontal address drag suppresses the release click")
       await wait { c.pager == nil && !browser.pool.tracking }
       mouse(.mouseMoved, capsule)
       check(!c.ui.touch, "pointer restores hover-only close buttons")
@@ -208,10 +209,22 @@
       check(c.pager?.scope == .spaces && (c.pager?.progress ?? 0) > 0, "vertical space strip")
       input.endTouch(.panel)
       await wait { c.pager == nil && !browser.pool.tracking }
-      sample(center(c.divider), -320, 1)
+      let grip = center(c.divider)
+      sample(grip, 85 - grip.x, 1)
+      check(!c.sidebar, "collapse during drag")
+      sample(grip, 110 - grip.x, 1)
+      check(c.sidebar && c.sidebarWidth == 216, "reverse from minimum width without release")
+      sample(grip, 122 - grip.x, 1)
+      check(c.sidebarWidth == 228, "no dead zone below the minimum width")
+      sample(grip, 254 - grip.x, 1)
+      check(c.sidebarWidth == 360, "continuous width after reversal")
+      sample(grip, 85 - grip.x, 1)
       input.endTouch(.panel)
       await wait { !c.ui.moving }
       check(!c.sidebar && !browser.pool.tracking, "touch collapses sidebar and releases tracking")
+      sample(center(c.bar), -40, 0)
+      input.interrupt()
+      check(!browser.pool.tracking && c.pager == nil, "sleep releases an interrupted drag")
     }
 
     static func run(_ browser: Browser) async {
@@ -552,6 +565,10 @@
             && !background.web.isLoading
         }
         check(background.web.backForwardList.currentItem?.url == destination, "complete history")
+        let oldToken = background.token
+        background.webViewWebContentProcessDidTerminate(background.web)
+        await wait { background.token != oldToken && !background.web.isLoading }
+        check(background.token != oldToken && background.web.url == destination, "recover a terminated content page")
         browser.send(.activateTab(first))
         await wait { browser.pool.current === original }
         browser.pool.apply(.suspended, to: background)

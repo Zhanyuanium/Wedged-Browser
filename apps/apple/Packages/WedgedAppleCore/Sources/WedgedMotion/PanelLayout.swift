@@ -32,7 +32,7 @@ public struct ToolbarMotion: Sendable {
 public struct PanelLayout: Equatable, Sendable {
     public let panel, list, handle, divider, bar, hit, suggestions, back, more, strip, forward: CGRect
     public let vertical, above, top, wide, merged: Bool
-    public let openness, minimized, travel: CGFloat
+    public let openness, minimized, travel, extraTravel: CGFloat
     public let rail, lights: CGRect
     public let dock, turn, stripOffset, webTop, webBottom: CGFloat
     public static let radius: CGFloat = 22 + 10
@@ -44,7 +44,7 @@ public struct PanelLayout: Equatable, Sendable {
         bounds: CGRect, safe: CGRect, wide: Bool, desktop: Bool,
         width: CGFloat, open: CGFloat, morph: CGFloat, top: Bool, integrated: Bool,
         activeRow: CGRect?, focus: Bool, keyboard: CGFloat?, shrink: CGFloat,
-        canForward: Bool, island: Bool, suggestionCount: Int, status: CGRect = .zero, pose: CGFloat? = nil, pins: Int = 0, activePin: Bool = false
+        canForward: Bool, island: Bool, suggestionCount: Int, status: CGRect = .zero, pose: CGFloat? = nil, pins: Int = 0, activePin: Bool = false, expansion: CGFloat = 0, compactWidth: CGFloat = 80
     ) {
         func clamp(_ x: CGFloat) -> CGFloat { max(0, min(1, x)) }
         func mix(_ a: CGFloat, _ b: CGFloat, _ t: CGFloat) -> CGFloat { a + (b - a) * t }
@@ -77,7 +77,8 @@ public struct PanelLayout: Equatable, Sendable {
         let reserve = duo ? 0 : col * clamp(morph * 5) * sideOpen
         let x = safe.minX + margin
         let y = safe.minY + margin
-        let end = safe.maxY - margin
+        let compact = !desktop && bounds.height > bounds.width
+        let end = safe.maxY - mix(compact ? 4 - pad : margin, margin, d)
         lights = CGRect(x: x, y: y + pad, width: col, height: h)
         let width = max(1, min(width, safe.width - 70))
         let room = max(1, safe.width - 2 * (margin + pad))
@@ -89,12 +90,16 @@ public struct PanelLayout: Equatable, Sendable {
         let rest = CGRect(x: gx + flank, y: top ? y + pad : bottom,
                           width: max(1, group - 2 * flank), height: h)
         let restingPanel = CGRect(x: gx - pad, y: y, width: group + 2 * pad, height: max(h, end - y))
-        let visiblePage = max(72, safe.height * 0.16)
-        let inset = min(visiblePage, max(0, restingPanel.height - 148))
+        // Room for one pin row, three ordinary rows, address, toolbar, grip and padding.
+        let minimum: CGFloat = 48 + 3 * 48 + 2 * gap + 32 + 2 * pad
+        let low = min(restingPanel.height, max(minimum, bounds.height * 0.4))
+        let remaining = restingPanel.height - low
+        extraTravel = remaining >= h ? remaining : 0
+        let inset = remaining - min(extraTravel, max(0, expansion))
         let liftedY = y + (top ? 0 : inset)
         let liftedEnd = end - (top ? inset : 0)
-        let distance = top ? liftedEnd - bounds.minY : bounds.maxY - liftedY
-        travel = distance + 24
+        let fromEdge = top ? end - bounds.minY : bounds.maxY - y
+        travel = fromEdge - remaining + 24
         let dx = (o - 1) * (x - bounds.minX + width + 28) * d
         let dy = (1 - o) * travel * (top ? -1 : 1) * (1 - d)
         let px = mix(restingPanel.minX, x, d)
@@ -128,7 +133,7 @@ public struct PanelLayout: Equatable, Sendable {
         list = CGRect(x: listX + dx, y: listY + dy, width: listW, height: max(1, listEnd - listY))
         let spare = desktop && top ? max(0, col * d - reserve) : 0
         var target = CGRect(x: listX + spare, y: top ? head : tail - h, width: max(1, listW - spare), height: h)
-        let fixed = Self.pinHeight(count: pins, height: list.height, active: integrated && activePin)
+        let fixed = Self.pinHeight(count: pins, height: list.height, active: integrated && activePin, lifted: d < 1)
         if integrated {
             let lo = top ? fixed : 0
             let hi = max(lo, list.height - 52 - (top ? 0 : fixed))
@@ -138,10 +143,10 @@ public struct PanelLayout: Equatable, Sendable {
         }
         let t = focus ? 0 : clamp(shrink) * (1 - o)
         minimized = t
-        let compact = t >= 0.5
-        let clearance: CGFloat = compact ? 32 : 70
+        let mini = t >= 0.5
+        let clearance: CGFloat = mini ? 32 : (!top && compact ? 56 : 70)
         webTop = top ? clearance : 0
-        webBottom = top && (compact || duo) ? 0 : clearance
+        webBottom = top && (mini || duo) ? 0 : clearance
         merged = integrated && o > 0.5 && !focus
         let rect = CGRect(
             x: mix(rest.minX, target.minX, o), y: mix(rest.minY, target.minY, o),
@@ -158,7 +163,7 @@ public struct PanelLayout: Equatable, Sendable {
             bar = CGRect(x: editX, y: max(low, min(high, rect.minY)),
                          width: max(1, min(editWidth, safe.maxX - editX - margin)), height: h)
         } else {
-            let miniWidth = min(rect.width, max(144, rect.width * 0.8))
+            let miniWidth = min(rect.width, max(44, compactWidth))
             let w = mix(rect.width, miniWidth, t)
             let miniY = top ? safe.minY + 3 : safe.maxY - 27
             bar = CGRect(x: rect.midX - w / 2, y: mix(rect.minY, miniY, t),
@@ -194,9 +199,10 @@ public struct PanelLayout: Equatable, Sendable {
         stripOffset = -crop / 2
     }
 
-    public static func pinHeight(count: Int, height: CGFloat, active: Bool) -> CGFloat {
+    public static func pinHeight(count: Int, height: CGFloat, active: Bool, lifted: Bool = false) -> CGFloat {
         guard count > 0 else { return 0 }
-        return min(CGFloat((count + 3) / 4) * 48, max(0, height - (active ? 108 : 60)))
+        let reserve: CGFloat = lifted ? 144 + (active ? 56 : 0) : (active ? 108 : 60)
+        return min(CGFloat((count + 3) / 4) * 48, max(0, height - reserve))
     }
 
     public func slice(slot: Int, progress: CGFloat) -> CGRect {

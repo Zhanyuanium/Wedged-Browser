@@ -244,7 +244,20 @@ public final class BrowserStore {
     }
 
     public func cosmeticFilters(pageURL: String) async throws -> CosmeticFilterResult {
-        try await read { try $0.cosmeticFilters(pageURL: pageURL) }
+        // WebKit cannot start a load until policy returns. A stalled profile or
+        // an interrupted gesture must not hold the decision handler indefinitely.
+        let (results, sink) = AsyncStream<Result<CosmeticFilterResult, Error>>.makeStream()
+        worker.submit({ try $0.cosmeticFilters(pageURL: pageURL) }) { result in
+            sink.yield(result)
+            sink.finish()
+        }
+        let timeout = Task {
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            sink.finish()
+        }
+        defer { timeout.cancel() }
+        for await result in results { return try result.get() }
+        throw URLError(.timedOut)
     }
 
     /// Return false to withhold disposal acknowledgement for an incomplete checkpoint.

@@ -100,6 +100,9 @@ final class Browser: NSWindowController, NSWindowDelegate {
     }
     stage.addSubview(lights)
     input.installTouch()
+    let workspace = NSWorkspace.shared.notificationCenter
+    workspace.addObserver(self, selector: #selector(sleeping), name: NSWorkspace.willSleepNotification, object: nil)
+    workspace.addObserver(self, selector: #selector(awoke), name: NSWorkspace.didWakeNotification, object: nil)
     pool.onChange = { [weak self] in self?.refresh() }
     pool.onOpen = { [weak self] url in self?.openPage(url) }
     pool.onScroll = { [weak self] in self?.input.wake() }
@@ -144,19 +147,30 @@ final class Browser: NSWindowController, NSWindowDelegate {
 
   func placeLights() {
     let r = c.buttonRect
-    let size = lights.fittingSize
+    let size = lights.frame.isEmpty ? lights.fittingSize : lights.frame.size
     lights.frame = CGRect(x: r.midX - size.width / 2, y: r.midY - size.height / 2,
                           width: size.width, height: size.height)
     lights.isHidden = !(c.sidebar || c.controls)
   }
 
   func clearance() {
-    guard !c.drawer.tracking, !c.drawer.flying, let surface = pool.current else { return }
+    guard !c.resizing, !pool.tracking, !c.drawer.tracking, !c.drawer.flying, let surface = pool.current else { return }
     let layout = c.ui.layout
     let top: CGFloat = standalone || c.sidebar ? 0 : layout.webTop
     let bottom: CGFloat = standalone || c.sidebar ? 0 : layout.webBottom
     surface.setClearance(NSEdgeInsets(top: top, left: c.inset, bottom: bottom, right: 0),
                          dividerEnd: c.sidebar ? c.divider.maxX : 0)
+  }
+
+  @objc private func sleeping() {
+    input.interrupt()
+    pool.pause()
+  }
+
+  @objc private func awoke() {
+    input.interrupt()
+    pool.resume()
+    refresh()
   }
 
   func windowDidResize(_ notification: Notification) { layout() }
@@ -166,6 +180,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
   }
   func prepareToClose() {
     closed = true
+    NSWorkspace.shared.notificationCenter.removeObserver(self)
     (window as? BrowserWindow)?.browser = nil
     if ready {
       input.close()
@@ -178,17 +193,20 @@ final class Browser: NSWindowController, NSWindowDelegate {
     c.owner = nil
   }
 
+  func ensureActiveTab() async throws {
+    if !closed, store.model?.activeTabId == nil {
+      try await store.send(
+        .openTab(url: "about:blank", spaceId: nil, parentTabId: nil, activate: true, pinned: false))
+    }
+  }
+
   func send(_ command: BrowserCommand, completion: (() -> Void)? = nil) {
     Task { [weak self, store] in
       guard self?.closed == false else { return }
       do {
         try await store.send(command)
         guard let self, !closed else { return }
-        if store.model?.activeTabId == nil {
-          try await store.send(
-            .openTab(
-              url: "about:blank", spaceId: nil, parentTabId: nil, activate: true, pinned: false))
-        }
+        try await ensureActiveTab()
         refresh()
         switch command {
         case .updateSetting(let key, _) where AddressPreference(rawValue: key) != nil:
@@ -294,7 +312,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
       } else if pool.current == nil {
         openPage(url)
       } else {
-        pool.current?.web.load(URLRequest(url: url))
+        pool.current?.recovery.load(url)
       }
     case .choose(let item):
       if let id = item.tabId {

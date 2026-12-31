@@ -78,8 +78,8 @@ struct MobileChrome: View {
                 }
             }
             Divider()
-            Button(b.exposed ? "Close Tab List" : "Open Tab List", systemImage: "sidebar.left") {
-                b.handle(.tabs)
+            Button(state.panelMenuTitle, systemImage: "sidebar.left") {
+                b.togglePanel()
             }.disabled(b.wide && !b.store.sidebarCollapsible)
             Button("Settings", systemImage: "gearshape") { [weak b] in
                 guard let b else { return }

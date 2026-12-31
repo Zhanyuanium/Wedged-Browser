@@ -44,7 +44,10 @@ public struct CapsulePose: Sendable {
 public struct DrawerMotion: Sendable {
     private var spring = Spring()
     private var lastFrame: TimeInterval?
-    public private(set) var open = false
+    private var target = 0.0
+    private var limit = 1.0
+    public var open: Bool { target > 0 }
+    public var expansion: Double { max(0, spring.value - 1) }
     public private(set) var tracking = false
     public var progress: Double { min(1, max(0, spring.value)) }
     public var flying: Bool { lastFrame != nil }
@@ -53,29 +56,40 @@ public struct DrawerMotion: Sendable {
 
     public mutating func begin() {
         lastFrame = nil
-        spring = Spring(value: progress)
+        spring = Spring(value: min(limit, max(0, spring.value)))
         tracking = true
     }
 
-    public mutating func drag(stageDeltaY: Double, travel: Double) {
+    public mutating func drag(stageDeltaY: Double, travel: Double, extraTravel: Double = 0) {
         guard tracking, travel > 0, stageDeltaY.isFinite else { return }
-        spring.value = min(1, max(0, progress - stageDeltaY / travel))
+        limit = 1 + extraTravel / travel
+        spring.value = min(limit, max(0, spring.value - stageDeltaY / travel))
     }
 
     public mutating func end(stageVelocityY: Double, travel: Double, at time: TimeInterval) {
         guard tracking else { return }
         tracking = false
         spring.velocity = travel > 0 && stageVelocityY.isFinite ? -stageVelocityY / travel : 0
-        open = progress + spring.velocity * 0.18 >= 0.5
+        let projected = spring.value + spring.velocity * 0.18
+        if projected < 0.5 { target = 0 }
+        else if spring.value > 1 && projected > (1 + limit) / 2 { target = limit }
+        else { target = 1 }
+        spring.velocity = min(24 * (limit - spring.value), max(-24 * spring.value, spring.velocity))
+        lastFrame = time
+    }
+
+    public mutating func setOpen(_ open: Bool, at time: TimeInterval) {
+        tracking = false
+        target = open ? 1 : 0
+        spring.velocity = 0
         lastFrame = time
     }
 
     public mutating func frame(at time: TimeInterval) {
         guard let previous = lastFrame, time > previous else { return }
         lastFrame = time
-        let target = open ? 1.0 : 0.0
         spring.advance(by: time - previous, toward: target, frequency: 24)
-        if abs(progress - target) < 0.0001 && abs(spring.velocity) < 0.002 {
+        if abs(spring.value - target) < 0.0001 && abs(spring.velocity) < 0.002 {
             spring = Spring(value: target)
             lastFrame = nil
         }
