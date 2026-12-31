@@ -88,7 +88,7 @@ Both are stored in the shared core settings and apply to wide and narrow alike.
 | Tap on the address bar | Edit (restore first if minimized) | Edit |
 | Long press / right-click on the address bar | Page menu | Page menu |
 
-- **Blank sidebar area is divided by input, not by region**: mouse drag moves the window; touch and precision touchpad swipes switch Spaces. If a platform's native caption region cannot pass touchpad input through, limit Space swipes there to the list and strip.
+- **The sidebar never moves the window**, blank areas included. A horizontal drag or swipe there switches Spaces with every kind of input. Windows are moved by the window island only (§7.2).
 - **Close buttons follow the current input, not the platform**: always visible for touch, revealed on hover for a pointer. The latest input decides, because Macs can have touch and iPads can have mice.
 - The minimized capsule keeps a full-size touch target, extended away from the system gesture area.
 
@@ -111,8 +111,8 @@ Structure is shared; material, shape, type, icons and controls are native.
 
 | Platform | Standard |
 | :--- | :--- |
-| **Windows** | Fluent Design. Mica for the panel, Acrylic for floating chrome, standard list selection with the accent indicator, Fluent corner radii. The rail uses the same selection style as the tab list, with the indicator in the Space color. **The address bar is a rounded rectangle in every state, not a capsule.** Caption buttons follow [03](./03-responsive-ux-and-motion.md) §1 |
-| **macOS** | Liquid Glass. The sidebar floats and the page background continues beneath it. Its corners are concentric with the capsules inside: panel radius = capsule radius + margin. A hairline separates the rail from the list. Window controls are the **native traffic lights at the top left**: beside a top address bar, on their own row otherwise, and centered at the head of the rail. **They stay on the same pixel while the toolbar transforms.** With the sidebar hidden they are hidden too, and return as a floating glass island at that same spot, mirroring the Windows caption island ([03](./03-responsive-ux-and-motion.md) §1) |
+| **Windows** | Fluent Design. Mica for the panel, Acrylic for floating chrome, standard list selection with the accent indicator, Fluent corner radii. The rail uses the same selection style as the tab list, with the indicator in the Space color. **The address bar is a rounded rectangle in every state, not a capsule.** Window controls follow §7.2 |
+| **macOS** | Liquid Glass. The sidebar floats and the page background continues beneath it. Its corners are concentric with the capsules inside: panel radius = capsule radius + margin. A hairline separates the rail from the list. Window controls are the **native traffic lights at the top left**: beside a top address bar, on their own row otherwise, and centered at the head of the rail. **They stay on the same pixel while the toolbar transforms.** With the sidebar hidden they are hidden too, and return at that same spot as the window island (§7.2) |
 | **iOS / iPadOS** | Liquid Glass capsules with a top progressive blur. The wide iPad layout follows macOS, without the traffic lights |
 | **Android** | Material 3 Expressive with the official components. **Expressive must be visible**: several tonal roles, connected list shapes, and shape changes on selection and press. One gray, one corner radius and outlines everywhere do not meet this standard. The rail follows the Material navigation rail and is set apart by tone, not by a line. Do not imitate glass. Other looks are optional skins (§7.1) |
 
@@ -136,6 +136,17 @@ Material 3 Expressive (M3E) is the default. Users may choose another skin in And
 - Skin names must not imply that a vendor made or endorsed them. Do not bundle vendor fonts, icons or other assets without a license.
 - Background blur is allowed only where a skin declares it, with an opaque or tonal fallback on devices that cannot render it.
 
+### 7.2 Window island (Windows and macOS)
+
+One floating island holds the window controls and is **the only place that moves the window**. There is no title bar, no extra sidebar row and no other drag region. When it appears and hides is defined in [03](./03-responsive-ux-and-motion.md) §1.
+
+- **The whole island drags, buttons included**: press and move to drag, press and release to click. Buttons respond only once the island has settled. A short handle marks the free part. A finger that pulls the island out and keeps pulling carries the window in the same gesture.
+- **Windows: always at the top right**, in the native order Minimize · Maximize · Close with Close outermost, whether the sidebar is open, closed or shows the rail. **It never enters the sidebar, and the sidebar never reacts to it.**
+- **macOS: around the traffic lights at the top left.** The lights never move. With the sidebar open they stay visible, and the island grows around them on approach without leaving their column: across the column, beside a top address bar, or downward at the head of the rail.
+- **Standalone web app windows use the same island in the same corner**, with the app name, Back and Reload added.
+- Only what the island would cover gives way: a top address bar, or Back in the macOS rail. The selected Space, the tab list, the bottom controls and the page stay still. If a top address bar has no room beside the island, it moves below it.
+- Keep native window behavior: Snap Layouts on Maximize, the system window menu, and double-clicking the free part.
+
 ## 8. Acceptance
 
 Verify on real devices via the [Pilot Preflight Checklist](./verification/preflight-checklist.md), in addition to the gates in [06](./06-packaging-assets-and-verification.md):
@@ -147,7 +158,7 @@ Verify on real devices via the [Pilot Preflight Checklist](./verification/prefli
 5. With the keyboard open, the address bar and all visible suggestions are unobstructed.
 6. With 10 or more Spaces, both strips work by touch, touchpad and notched wheel.
 7. Every scrolling region dissolves at an edge that has more content and is crisp at an edge that does not, including during a Space swipe.
-8. The window control island on Windows and macOS works by pointer and by touch pull, and stays hidden otherwise.
+8. The window island works by pointer and by touch pull in browser and web app windows, with the sidebar open, closed and showing the rail, and stays hidden otherwise (the macOS lights remain while the sidebar is open). Dragging from a button moves the window without triggering it. On Windows no sidebar element moves when the island appears.
 9. Switching between touch and pointer on the same device updates close buttons immediately.
 10. With the wide sidebar closed, pulling the capsule opens the panel, docking it moves the same panel to the side without a jump and, if the sidebar is wide enough, arrives in the rail layout in one uninterrupted motion. Only one panel exists in the view tree.
 11. In Merged style, no row is visible through the active row while it is docked to either edge of the list.

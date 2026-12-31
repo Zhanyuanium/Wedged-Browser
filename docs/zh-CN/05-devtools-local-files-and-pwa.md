@@ -53,7 +53,7 @@
 
 - **Windows**：生成多尺寸 `.ico` 与桌面/开始菜单 `.lnk`，通过已注册的 App Execution Alias（`wedged.exe --pwa=<id>`）拉起**100% 无边框宿主窗口**（与主浏览器共享零常驻顶栏 + 顶边浮出控制条规范）；显式绑定窗口级 `AppUserModelID` (`app.doubao.wedged.pwa.<id>`) 与 `PKEY_AppUserModel_RelaunchCommand`，实现独立任务栏身份、分组与右键固定。
 - **容器虚拟化穿透红线**：在打包/沙盒运行态（Windows MSIX VFS、macOS App Sandbox、Android Scoped Storage）下，向常规用户数据目录写入可能被静默重定向到容器私有缓存，导致外部系统壳（Explorer / 开始菜单）读不到图标（图标空白）或找不到快捷方式。所有交由系统壳消费的外部产物（`.ico`、`.lnk`、`.app` 启动器）**必须落盘到容器外可直读的真实物理路径**，并在进程外模拟双击直启实测。
-- **无边框一视同仁铁律**：桌面端独立 PWA 窗口必须与主浏览器一致保持顶边直抵零常驻标题栏，绝不退回常驻顶部黑条。
+- **无边框一视同仁铁律**：桌面端独立 PWA 窗口必须与主浏览器一致保持顶边直抵零常驻标题栏，绝不退回常驻顶部黑条。两者共用 [07](./07-interaction-and-visual-design.md) §7.2 定义的窗口岛。
 - **macOS**：`DIRECT_DIST` 下自动在 `~/Applications/<Name>.app` 生成极薄 Launcher Bundle（`app.doubao.wedged.pwa.<id>`）并调 `/usr/bin/codesign --force --deep -s -` 本地 ad-hoc 签名驻留 Dock。**`[STORE-GATE]`**：`STORE_COMPLIANT` 沙盒版**严禁**静默写 `~/Applications` 与调 `codesign`，降级为用户手动导出或应用内启动台。
 - **Android**：`ShortcutManagerCompat.requestPinShortcut` + 独立 `PwaStandaloneActivity`（`FLAG_ACTIVITY_NEW_DOCUMENT | FLAG_ACTIVITY_MULTIPLE_TASKS` 独立最近任务卡片）；坦诚接受无 Google Play 特权真 WebAPK 带来的桌面图标宿主角标客观限制。
 - **iOS**：**明确废弃繁琐且易失效的 `.mobileconfig` WebClip 描述文件假安装引导**（所有发行轨道一律裁撤跳转系统设置输密码装描述文件的重链路）；统一收口为**「内置无框独立应用工作台 + 尽量自动/半自动的快捷指令（`Shortcuts` / `App Intents`）添加到主屏幕」**。
