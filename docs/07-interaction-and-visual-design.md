@@ -140,13 +140,14 @@ Material 3 Expressive (M3E) is the default. Users may choose another skin in And
 
 ### 7.2 Window island (Windows and macOS)
 
-One floating island holds the window controls and is **the only place that moves the window**. There is no title bar, no extra sidebar row and no other drag region. When it appears and hides is defined in [03](./03-responsive-ux-and-motion.md) §1.
+One floating island holds the window controls and is **the only place that moves the window**. There is no title bar, no extra sidebar row and no other drag region. It is hidden at rest, with one exception below; when it appears and hides is defined in [03](./03-responsive-ux-and-motion.md) §1.
 
 - **The whole island drags, buttons included**: press and move to drag, press and release to click. Buttons respond only once the island has settled. A short handle marks the free part. A finger that pulls the island out and keeps pulling carries the window in the same gesture.
 - **Windows: always at the top right**, in the native order Minimize · Maximize · Close with Close outermost, whether the sidebar is open, closed or shows the rail. **It never enters the sidebar, and the sidebar never reacts to it.**
 - **macOS: around the traffic lights at the top left.** With the sidebar open the lights stay visible and never move; they stand on the panel itself, **without a second shell**. On approach only the handle appears, and the draggable area is the lights' row, the space beside a top address bar, or the head of the rail. With the sidebar closed the island has its own shell, a capsule concentric with the lights.
 - **Standalone web app windows use the same island in the same corner**, with the app name, Back and Reload added.
-- Only what the island would cover gives way: a top address bar, or Back in the macOS rail. The selected Space, the tab list, the bottom controls and the page stay still. If a top address bar has no room beside the island, it moves below it.
+- Only what the island would cover gives way: a top address bar, or Back in the macOS rail. The selected Space, the tab list, the bottom controls and the page stay still.
+- **Exception: a narrow window with a top address bar.** There the top edge already belongs to the address bar, so revealing the island from it would cause mis-hits and clash with pulling the bar down. The controls are instead **a permanent capsule beside the bar**, on the same side and in the same order as the island and without a handle; all of it still drags. The bar gives up exactly that width. The capsule stays in place while the panel is open, leaves with the bar when scrolling minimizes it, returns with it (also when a pointer reaches the edge of that corner), and steps aside while the address is edited. In Merged style it has its own row above the pinned tabs. With a bottom address bar, and in web app windows, the hidden island applies.
 - Keep native window behavior: Snap Layouts on Maximize, the system window menu, and double-clicking the free part.
 
 ## 8. Acceptance
@@ -160,7 +161,7 @@ Verify on real devices via the [Pilot Preflight Checklist](./verification/prefli
 5. With the keyboard open, the address bar and all visible suggestions are unobstructed.
 6. With 10 or more Spaces, both strips work by touch, touchpad and notched wheel.
 7. Every scrolling region dissolves at an edge that has more content and is crisp at an edge that does not, including during a Space swipe.
-8. The window island works by pointer and by touch pull in browser and web app windows, with the sidebar open, closed and showing the rail, and stays hidden otherwise (the macOS lights remain while the sidebar is open). Dragging from a button moves the window without triggering it. On Windows no sidebar element moves when the island appears.
+8. The window island works by pointer and by touch pull in browser and web app windows, with the sidebar open, closed and showing the rail, and stays hidden otherwise (the macOS lights remain while the sidebar is open). Dragging from a button moves the window without triggering it. On Windows no sidebar element moves when the island appears. In a narrow window with a top address bar, the capsule never overlaps the bar down to the minimum window width, and pulling the bar down opens the panel without moving the window.
 9. Switching between touch and pointer on the same device updates close buttons immediately.
 10. With the wide sidebar closed, pulling the capsule opens the panel, docking it moves the same panel to the side without a jump and, if the sidebar is wide enough, arrives in the rail layout in one uninterrupted motion. Only one panel exists in the view tree.
 11. In Merged style, no row is visible through the active row while it is docked to either edge of the list.
