@@ -10,7 +10,7 @@ body{margin:16px auto;padding:0 12px;max-width:1200px;background:var(--paseo-bg)
 </style>
 <style>
 /* Wedged one-panel interaction prototype. Self-contained; follows the host theme, or system colors when opened on its own. */
-.ui{font:13px/1.35 system-ui,sans-serif}
+.ui{font:13px/1.35 system-ui,sans-serif;-webkit-tap-highlight-color:transparent}
 .ctl{display:flex;flex-wrap:wrap;gap:8px 18px;margin-bottom:12px}
 .ctl>div{display:flex;align-items:center;gap:7px}
 .ctl small{color:var(--paseo-muted);font-size:12px;white-space:nowrap}
@@ -21,7 +21,7 @@ body{margin:16px auto;padding:0 12px;max-width:1200px;background:var(--paseo-bg)
 .both{display:flex;flex-wrap:wrap;gap:16px;justify-content:center}
 .st{--r:21px;--rr:21px;--rl:18px;--rh:42px;position:relative;height:530px;border:1px solid var(--paseo-border);overflow:hidden;background:var(--paseo-bg);color:var(--paseo-fg);user-select:none;-webkit-user-select:none;box-sizing:border-box}
 .st.n{height:640px;width:min(320px,100%);border-radius:36px;flex:none}
-.st.w{flex:1 1 520px;min-width:0;border-radius:12px}.st.w.and{border-radius:20px}
+.st.w{flex:1 1 520px;min-width:0;border-radius:12px}.st.w.mac{border-radius:20px}.st.w.and{border-radius:20px}
 .st.duo{border-radius:30px}.st.n.duo{width:min(364px,100%)}.st.w.duo{max-width:753px}
 .st.win{--r:8px;--rr:4px;--rl:5px;--rh:38px;border-radius:8px}.st.mac{--rr:10px;--rh:36px}
 .st *{box-sizing:border-box}
@@ -50,7 +50,7 @@ body{margin:16px auto;padding:0 12px;max-width:1200px;background:var(--paseo-bg)
 .and .pn{background:color-mix(in srgb,var(--paseo-surface) 92%,var(--paseo-accent))}
 .n .pn{box-shadow:0 0 24px rgba(0,0,0,.18)}
 .n.bot .pn{border-radius:26px 26px 0 0}.n.tp .pn{border-radius:0 0 26px 26px}
-.gr{overflow:hidden;height:20px;flex:none;display:grid;place-items:center;cursor:grab;touch-action:none;margin:0 -14px}
+.gr{overflow:hidden;height:20px;flex:none;display:grid;place-items:center;cursor:grab;touch-action:none;margin:0 -16px}
 .gr:before{content:"";width:40px;height:5px;border-radius:3px;background:var(--paseo-muted);opacity:.55}
 .pager{flex:1;min-height:0;position:relative;overflow:hidden;touch-action:pan-y;cursor:grab}
 .pane{position:absolute;inset:0;display:flex;flex-direction:column;gap:8px}
@@ -60,7 +60,7 @@ body{margin:16px auto;padding:0 12px;max-width:1200px;background:var(--paseo-bg)
 .bot .ls.an:before{margin-top:0;height:var(--sp);flex:none}.ls.an:after{content:"";flex:none;height:var(--sq)}.sb .ls .act{z-index:1}
 .sb .ls.an{mask:var(--mk),linear-gradient(#000 calc(var(--p,-99px) - var(--pd,0px)),transparent var(--p,-99px),transparent calc(var(--p,-99px) + 52px),#000 calc(var(--p,-99px) + 52px + var(--pu,0px)));mask-composite:intersect}
 .pager.mv{-webkit-mask:linear-gradient(90deg,transparent,#000 var(--fx),#000 calc(100% - var(--fx)),transparent);mask:linear-gradient(90deg,transparent,#000 var(--fx),#000 calc(100% - var(--fx)),transparent)}
-.pins{display:grid;grid-template-columns:repeat(4,1fr);gap:6px;flex:none}
+.pins{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;flex:none}
 .pins div{position:relative;height:42px;border-radius:var(--r);background:color-mix(in srgb,var(--paseo-fg) 7%,transparent);display:grid;place-items:center;cursor:pointer}
 .pins .on{background:color-mix(in srgb,var(--paseo-accent) 26%,transparent)}
 .sb .pins .on:after{content:"";position:absolute;left:50%;margin-left:-6px;border:6px solid transparent}
@@ -90,10 +90,10 @@ button.tb{transition:background-color .2s,box-shadow .2s;width:42px;display:grid
 .st.duo .col{background:none;border:0}.duo .col:before{content:"";position:absolute;inset:0 0 0 -18px;background:color-mix(in srgb,var(--paseo-surface) 66%,transparent);backdrop-filter:blur(18px) saturate(1.5);-webkit-mask:linear-gradient(90deg,transparent,#000 28px);mask:linear-gradient(90deg,transparent,#000 28px)}
 .cam{position:absolute;top:20px;left:50%;width:19px;height:19px;margin-left:-10px;border-radius:50%;background:#000}.tm{position:absolute;top:50px;left:0;right:0;text-align:center;font-weight:600;font-size:12px}
 .isl{position:absolute;left:0;top:0;z-index:8;touch-action:none;cursor:default}.isl>*{position:absolute;left:0;top:0}.shl{border-radius:var(--r);transition:background-color .2s,box-shadow .2s}
-.isl b{display:grid;place-items:center;border-radius:max(4px,calc(var(--r) - 4px))}.win .isl b:hover,.isl u:hover{background:color-mix(in srgb,var(--paseo-fg) 11%,transparent)}.win .isl b.cx:hover{background:#c42b1c;color:#fff}.isl .ic{width:12px;height:12px;stroke-width:1.3}.isl u .ic{width:14px;height:14px}.mac .isl b{width:14px;height:14px;border-radius:50%}
+.isl>b{display:grid;place-items:center;border-radius:max(4px,calc(var(--r) - 4px))}.win .isl>b:hover,.isl u:hover{background:color-mix(in srgb,var(--paseo-fg) 11%,transparent)}.win .isl>b.cx:hover{background:#c42b1c;color:#fff}.isl .ic{width:12px;height:12px;stroke-width:1.3}.isl u .ic{width:14px;height:14px}.mac .isl>b{width:12px;height:12px;border-radius:50%}
 .isl:not(.rdy) b,.isl:not(.rdy) u{pointer-events:none}.isl .gp{width:28px;height:4px;border-radius:2px;background:var(--paseo-fg);pointer-events:none}.isl .nm{display:none;align-items:center;gap:8px;font-size:12px;white-space:nowrap;overflow:hidden;pointer-events:none}.isl u{display:none;text-decoration:none;width:32px;height:32px;place-items:center;border-radius:max(4px,calc(var(--r) - 4px))}.pwa .isl .nm{display:flex}.pwa .isl u{display:grid}.pwa .isl .gp{display:none}
 .sn{position:absolute;top:0;height:8px;z-index:7;touch-action:none}.touch .sn{height:14px}
-.mac.flat .shl{box-shadow:none;border-color:transparent;background-color:color-mix(in srgb,var(--paseo-fg) 7%,transparent);backdrop-filter:none}
+
 .pwa .pn,.pwa .col,.pwa .tb,.pwa .sl,.pwa .sg,.pwa .eg,.pwa .dim,.pwa .pd{display:none!important}
 .st.rail .tb,.st.duo .tb{box-shadow:none;backdrop-filter:none;background-color:color-mix(in srgb,var(--paseo-fg) 8%,transparent)}
 .st.rail .str,.st.duo .str{background-color:color-mix(in srgb,var(--paseo-fg) calc(7% * var(--cv)),transparent);border-color:color-mix(in srgb,var(--paseo-border) calc(80% * var(--cv)),transparent)}
@@ -108,7 +108,7 @@ button.tb{transition:background-color .2s,box-shadow .2s;width:42px;display:grid
 .hs .trk{height:100%;align-items:center}.vs .trk{flex-direction:column;width:100%}
 .it{flex:none;font-weight:600;font-size:13px;text-align:center;white-space:nowrap}
 .hs .it{padding:0 13px;line-height:34px}.vs .it{height:38px;line-height:38px;font-size:12px}.en .vs .it{font-size:11px;letter-spacing:-.1px}
-.lens{position:absolute;border-radius:var(--rl)}.hs .lens{top:3px;bottom:3px}.vs .lens{left:3px;right:3px}
+.lens{position:absolute;border-radius:var(--rl)}.hs .lens{top:3px;bottom:3px}.vs .lens{left:calc(3px*var(--cv));right:calc(3px*var(--cv))}.vs.tb{border-left-width:calc(1px*var(--cv));border-right-width:calc(1px*var(--cv))}.win.rail .vs .lens{border-radius:var(--r)}
 /* the single address bar */
 .sl{position:absolute;top:0;left:0;z-index:6;touch-action:none;cursor:grab}
 .cp{position:absolute;top:0;height:100%;overflow:hidden;white-space:nowrap}
@@ -164,7 +164,7 @@ class Lab{
 constructor(el,wide){this.el=el;this.wide=wide;this.H=wide?528:638;this.S=JSON.parse(JSON.stringify(SP.map(mkS)));this.k=0;const s=(x,k,c)=>({x,to:x,v:0,k,c});
 // d panel pose (0 docked at the side, 1 lifted from the capsule; always 1 when narrow), o panel open, e editing, m scroll-minimised, x tab, z space, b A->B, s sidebar width, dy row hand-over
 this.o=s(1,280,31);this.e=s(0,340,35);this.m=s(0,400,40);this.x=s(0,300,33);this.z=s(0,300,33);this.b=s(0,300,33);this.s=s(276,300,34);this.dy=s(0,300,33);this.fw=s(0,300,33);this.iv=s(0,500,35);this.d=s(wide?0:1,260,32);this.dir=0;this.acc=0;this.build();
-const im=e=>{if(e.pointerType=='mouse')this.mp=e.clientX+','+e.clientY;if(CFG.inp=='auto')this.input(e.pointerType=='mouse'?'mouse':'touch')};el.addEventListener('pointermove',im);el.addEventListener('pointerdown',im);el.addEventListener('wheel',e=>{if(this.wf)this.wf(e)},{passive:false,capture:true});new ResizeObserver(()=>this.place()).observe(el)}
+const im=e=>{if(e.pointerType=='mouse'){const k=e.clientX+','+e.clientY;if(e.type!='pointerdown'&&k==this.mp)return;this.mp=k}if(CFG.inp=='auto')this.input(e.pointerType=='mouse'?'mouse':'touch')};el.addEventListener('pointermove',im);el.addEventListener('pointerdown',im);el.addEventListener('wheel',e=>{if(this.wf)this.wf(e)},{passive:false,capture:true});new ResizeObserver(()=>this.place()).observe(el)}
 // The panel is one object. `sheet` tells whether it is (or was last) lifted from the capsule instead of docked.
 get sheet(){return!this.wide||this.d.to>.5}
 get sp(){return this.S[this.k]}
@@ -176,7 +176,7 @@ all(s){return this.el.querySelectorAll(s)}
 input(v){this.el.classList.toggle('mouse',v=='mouse');this.el.classList.toggle('touch',v!='mouse')}
 build(){const w=this.wide,top=CFG.pos=='top',duo=this.duo=CFG.dev=='duo',gd=CFG.dev=='google'||CFG.dev=='andt',pf=this.pf=duo?'duo':w?{apple:'mac',google:'win',ipad:'pad',andt:'and'}[CFG.dev]:gd?'and':'phone';this.mac=pf=='mac';this.fl=this.mac||pf=='pad';const win=pf=='win';
 // rail: zone width, item width, first item; radius of the panel when docked and when lifted
-this.G={mac:{cw:80,bw:60,y0:68,r:31,R:31},pad:{cw:80,bw:60,y0:18,r:31,R:31},win:{cw:76,bw:68,y0:10,r:0,R:8},and:{cw:84,bw:60,y0:14,r:0,R:28},duo:{cw:72,bw:60,y0:84,r:0,R:31},phone:{cw:0,bw:42,y0:0,r:0,R:26}}[pf];if(!w)this.d.x=this.d.to=1;else if(this.o.to>.5)this.d.x=this.d.to=0;this.R=win?8:21;this.b.x=this.b.to=duo?1:w&&this.s.to>=350?1:0;this.dy.x=0;clearTimeout(this.it);this.iv.x=this.iv.to=this.iv.v=0;
+this.G={mac:{cw:85,bw:68,y0:52,r:12,R:29},pad:{cw:85,bw:68,y0:16,r:12,R:29},win:{cw:77,bw:60,y0:8,r:0,R:8},and:{cw:80,bw:64,y0:8,r:0,R:28},duo:{cw:72,bw:60,y0:84,r:0,R:29},phone:{cw:0,bw:42,y0:0,r:0,R:26}}[pf];if(!w)this.d.x=this.d.to=1;else if(this.o.to>.5)this.d.x=this.d.to=0;this.R=win?8:21;this.b.x=this.b.to=duo?1:w&&this.s.to>=350?1:0;this.dy.x=0;clearTimeout(this.it);this.iv.x=this.iv.to=this.iv.v=0;
 this.el.className=`st ${w?'w':'n'} ${CFG.pwa&&w&&/^(apple|google)$/.test(CFG.dev)?'pwa':''} s${CFG.sem} ${top?'tp':'bot'} ${duo?'duo':''} ${this.fl?'mac':win?'win':pf=='and'?'and':''} ${CFG.lang}`;this.input(CFG.inp=='auto'?(this.mac||win?'mouse':'touch'):CFG.inp);
 const as=CFG.sem=='b'?'':'<div style="height:42px;flex:none"></div>',gr=`<div class="gr" title="${tr('拖动调整高度或收起')}"></div>`,pg='<div class="pager"></div>';
 const fit=this.S.every(s=>(cv.font=(CFG.lang=='en'?'600 11px':'600 12px')+' system-ui,sans-serif',cv.measureText(tr(s.n)).width)<=this.G.bw-6),it=v=>this.S.map((s,i)=>`<div class="it" data-s="${i}" title="${tr(s.n)}">${v&&!fit?[...tr(s.n)][0]:tr(s.n)}</div>`).join('')+'<div class="it" data-ns>＋</div>',str=c=>`<div class="tb g str ${c}"><div class="vw"><div class="lens"></div><div class="trk">${it(c=='vs')}</div></div></div>`;
@@ -221,30 +221,32 @@ menu(kind,a){const m=this.q('.mn');if(!kind){m.style.display='none';this.mk=0;re
 m.querySelectorAll('button').forEach(b=>b.onclick=()=>{const g=b.dataset.g;if(g=='addr')this.menu('addr',this.ma);else if(g=='tog')this.toggle();else{this.menu();if(g=='fwd')this.hist(-1);if(g=='back')this.hist(1)}})}
 off(n){let x=0;const pn=this.q('.pn'),y=n.getBoundingClientRect().y-pn.getBoundingClientRect().y;while(n&&n!=pn){x+=n.offsetLeft;n=n.offsetParent}return{x:x+pn.clientLeft,y}}
 // One geometry for every layout. The panel is a rectangle with paddings, interpolated between the docked pose and the lifted pose; narrow is simply always lifted.
-geo(){const W=this.el.clientWidth,H=this.H,w=this.wide,duo=this.duo,mac=this.mac,top=CFG.pos=='top',sb=CFG.sem=='b',I=this.fl?8:0,Q=10,P=Q+I,h=42,{cw,bw,y0}=this.G,AW=duo?W-cw:W;
+geo(){const W=this.el.clientWidth,H=this.H,w=this.wide,duo=this.duo,mac=this.mac,top=CFG.pos=='top',sb=CFG.sem=='b',I=this.fl?8:0,Q=8,P=Q+I,h=42,{cw,bw,y0}=this.G,AW=duo?W-cw:W;
 const o=Math.min(this.o.x,1),tall=C(this.o.x-1,0,1),oc=C(o,0,1),b=C(this.b.x,0,1),e=C(this.e.x,0,1),m=C(this.m.x,0,1),dv=w?C(this.d.x,0,1):1,u=oc*(1-dv),pw=C(this.s.x,180,Math.max(180,AW-40)),B=w&&!duo?b:0,kd=1-dv,KH=.56,mv=B*(kd<KH?kd/KH/2:.5+(kd-KH)/(1-KH)/2),p1=C(mv*2,0,1),p2=C(mv*2-1,0,1),q=C(mv*3.5,0,1),up=C(p2*2,0,1),tr1=C(p2*1.6-.6,0,1),trb=C((B*2-1)*1.6-.6,0,1),wt=(a,z)=>L(kd,C((kd-a)/(z-a),0,1),B),kp=wt(0,.6),wf=wt(0,KH),wl=wt(.42,KH),uy=oc*L(kd,C((kd-.31)/.69,0,1)**1.2,B);
 // resting group: Back, address, More. Shared by the narrow layout and the wide layout without a sidebar.
 // The window island. `t`: how far it is out, `rv`: 0 lying in a wide column, 1 standing at the head of the rail.
-const win=this.pf=='win',t=w&&(mac||win)?C(this.iv.x,0,1):0,rv=mac?C(B*2-1,0,1)*u:0,pwa=CFG.pwa&&w&&(mac||win),nw=pwa?Math.min(170,tw(title(this.cur))+34):0,side=mac&&top&&!sb,iw=(mac?84:108)+(pwa?nw+(mac?74:78):66),
-isl=mac?{x:L(8,12,Math.max(u,rv)),y:L(side?18:L(18,21,u),18,rv),w:L(L(iw,side?96:pw-16,u),72,rv),h:L(side?42:L(42,36,u),64,rv),nw,gw:side?18:28}:{x:W-18-iw,y:18,w:iw,h:42,nw,gw:28},T=mac?20*t:0;
-const M=18,rt=w?18:duo?12:44,ty=H-18-h,LM=top&&mac?L(M,18+iw,t):M,RM=top&&win?L(M,26+iw,t):M,gw=w?Math.min(420,AW-LM-RM):AW-2*M,cx=w?C(AW/2,LM+gw/2,AW-RM-gw/2):AW/2,g0=cx-gw/2,Gw=w?Math.min(420,AW-2*M):gw,G0=w?L(AW/2-Gw/2,g0,oc):g0,GW=w?L(Gw,gw,oc):gw;
-const lit=mac&&(sb||!top)?42:0,S={x:I,y:I,w:pw-I,h:H-2*I},sp=[Q+(duo?2:0)+lit*(1-trb),Q,Q+(duo?0:50*(1-tr1)),Q+C(B*3.5,0,1)*cw];
+const win=this.pf=='win',t=w&&(mac||win)?C(this.iv.x,0,1):0,rv=mac?C(B*2-1,0,1)*u:0,pwa=CFG.pwa&&w&&(mac||win),nw=pwa?Math.min(170,tw(title(this.cur))+34):0,side=mac&&top&&!sb,iw=(mac?82:108)+(pwa?nw+(mac?74:78):66),
+T=mac?14*t:0,ly=side?31:24,
+// macOS: `lx, ly` is the first light. Inside the sidebar the lights stand on the panel itself; only the free-floating island has a shell, concentric with the lights.
+isl=mac?{x:L(16,8,u),y:L(16,8,u),w:L(iw,L(side?78+26*t:pw-8,84,rv),u),h:L(42,L(side?50:44,ly+20+T,rv),u),lx:L(31,24,u),ly:L(31,ly,u),gw:side?L(28,18,u*(1-rv)):28,gx:L(16+(76+iw)/2,L(side?95:(76+pw)/2,50,rv),u),gy:L(37,L(ly+6,ly+12+15*t,rv),u),nw}:{x:W-16-iw,y:16,w:iw,h:42,nw,gw:28};
+const M=16,rt=w?16:duo?12:44,ty=H-M-h,LM=top&&mac?L(M,24+iw,t):M,RM=top&&win?L(M,24+iw,t):M,gw=w?Math.min(420,AW-LM-RM):AW-2*M,cx=w?C(AW/2,LM+gw/2,AW-RM-gw/2):AW/2,g0=cx-gw/2,Gw=w?Math.min(420,AW-2*M):gw,G0=w?L(AW/2-Gw/2,g0,oc):g0,GW=w?L(Gw,gw,oc):gw;
+const lit=mac&&(sb||!top)?36:0,S={x:I,y:I,w:pw-I,h:H-2*I},sp=[Q+(duo?2:0)+lit*(1-trb),Q,Q+(duo?0:50*(1-tr1)),Q+C(B*3.5,0,1)*cw];
 // lifted height: low stop = 2/5 of the screen but never less than address, toolbar, one pinned row and three tabs; high stop = next to the opposite safe area
-const dl=w?Q:14,dr=dl+(duo&&!w?cw:0),dp=top?[w?Q:rt,dr,0,dl]:[0,dr,(w?Q:18)+(duo?0:50),dl],near=w?8:0,edge=top?near:H-near,far=top?w?duo?H-60:ty-14:ty-(duo?-20:12):w?16:rt+10,hmax=Math.abs(far-edge),rh=this.fl?36:this.pf=='win'?38:42,hlow=Math.min(hmax,Math.max(H*.4,dp[0]+dp[2]+106+(sb?55:50)+3*rh)),dh=L(hlow,hmax,tall),D={x:w?g0-Q:0,w:w?gw+2*Q:W,y:top?near:edge-dh,h:dh},R=MX(S,D,dv),pad=sp.map((v,i)=>L(v,dp[i],i==3?1-kp:dv)),
+const dl=w?Q:M,dr=dl+(duo&&!w?cw:0),dp=top?[w?Q:rt,dr,0,dl]:[0,dr,(w?Q:M)+(duo?0:50),dl],near=w?8:0,edge=top?near:H-near,far=top?w?duo?H-60:ty-14:ty-(duo?-20:12):w?16:rt+10,hmax=Math.abs(far-edge),rh=this.fl?36:this.pf=='win'?38:42,hlow=Math.min(hmax,Math.max(H*.4,dp[0]+dp[2]+106+(sb?55:50)+3*rh)),dh=L(hlow,hmax,tall),D={x:w?g0-Q:0,w:w?gw+2*Q:W,y:top?near:edge-dh,h:dh},R=MX(S,D,dv),pad=sp.map((v,i)=>L(v,dp[i],i==3?1-kp:dv)),
 // tools ride with the moving panel while it is open, and return to their own place when it closes
 fb=(R.x-S.x)*B,ride=(a,z,k)=>L(a,z+fb,oc*k)+(R.x-D.x)*B*oc*(1-k);
 const ps=this.q('.pn').style;ps.left=R.x+'px';ps.width=R.w+'px';ps.top=R.y+'px';ps.height=R.h+'px';ps.padding=pad.map(v=>v+'px').join(' ');if(w)ps.borderRadius=L(this.G.r,this.G.R,dv)+'px';const gs=this.q('.gr').style;gs.height=20*dv+'px';gs.opacity=dv;gs[top?'marginTop':'marginBottom']=-8*(1-dv)+'px';// growing or shrinking keeps the rows next to the address bar where they are
 if(!top)this.all('.ls').forEach(l=>{const c=l.clientHeight;if(dv==1&&l._h&&l._h!=c)l.scrollTop=l.scrollHeight-c-l._b;else l._b=l.scrollHeight-c-l.scrollTop;l._h=dv==1?c:0});
 if(w){const ed=(r,p,v)=>[r.y+p[0]+(top?0:28*v),r.y+r.h-p[2]-(top?28*v:0)],zp=k=>[Q+(duo?2:0)+lit*(1-k),0,Q+(duo?0:50*(1-k))],now=ed(R,pad,dv);dv?this.anchor(kd,now,ed(D,dp,1),ed(S,zp(trb),0),top):this.anchor(duo?1:tr1,now,ed(S,zp(0),0),ed(S,zp(1),0),top)}
-const sy=H-P-h,col={x:(duo?W-cw:I)+(cw-bw)/2,y0:y0+T,y1:duo?H-20-h:sy};
-const rest=duo||top?{x:g0,y:top?rt:ty,w:gw,h}:{x:g0+h+8,y:ty,w:gw-2*h-16,h},bk=duo?{x:col.x,y:col.y0}:{x:ride(G0,L(P,col.x,p1),wf),y:L(ty,L(sy,col.y0,C(B*2,0,1)**1.3),uy)},mo=duo?{x:col.x,y:col.y1}:{x:ride(G0+GW-h,L(L(pw-Q-h,col.x+bw+6,p1),col.x,up),wf),y:L(ty,sy,u)};
+const sy=H-P-h,col={x:duo?W-cw+(cw-bw)/2:P,y0:(side?59:y0)+T,y1:duo?H-20-h:sy};
+const rest=duo||top?{x:g0,y:top?rt:ty,w:gw,h}:{x:g0+h+8,y:ty,w:gw-2*h-16,h},bk=duo?{x:col.x,y:col.y0}:{x:ride(G0,L(P,col.x,p1),wf),y:L(ty,L(sy,col.y0,C(B*2,0,1)**1.3),uy)},mo=duo?{x:col.x,y:col.y1}:{x:ride(G0+GW-h,L(L(pw-Q-h,col.x+bw+8,p1),col.x,up),wf),y:L(ty,sy,u)};
 // the strip while horizontal: between Back and More, wherever they are
-const hr={x:G0+h+6,y:ty,w:Math.max(h,GW-2*h-12)},hs={x:L(P+h+6,col.x,p1),y:sy,w:L(Math.max(h,pw-Q-P-2*h-12),bw,p1)},hz=mv>=.5?hr:{x:ride(hr.x,hs.x,wl),y:L(hr.y,hs.y,u),w:ride(hr.x+hr.w,hs.x+hs.w,wf)-ride(hr.x,hs.x,wl)};
-const lp=side?(1-C(B*3.5,0,1))*(68+28*t)*(1-dv):0;let open=null;if(sb){const l=this.all('.ls')[this.k],a=this.all('.pane')[this.k]?.querySelector('.act');if(a){const inl=l.contains(a),p=this.off(inl?l:a);open={x:R.x+p.x+(inl?a.offsetLeft:0),y:R.y+p.y+(inl?this.ap??C(a.offsetTop-l.scrollTop,0,Math.max(0,l.clientHeight-52)):0)+this.dy.x,w:a.offsetWidth,h:52}}}
+const hr={x:G0+h+8,y:ty,w:Math.max(h,GW-2*h-16)},hs={x:L(P+h+8,col.x,p1),y:sy,w:L(Math.max(h,pw-Q-P-2*h-16),bw,p1)},hz=mv>=.5?hr:{x:ride(hr.x,hs.x,wl),y:L(hr.y,hs.y,u),w:ride(hr.x+hr.w,hs.x+hs.w,wf)-ride(hr.x,hs.x,wl)};
+const lp=side?(1-C(B*3.5,0,1))*(72+26*t)*(1-dv):0;let open=null;if(sb){const l=this.all('.ls')[this.k],a=this.all('.pane')[this.k]?.querySelector('.act');if(a){const inl=l.contains(a),p=this.off(inl?l:a);open={x:R.x+p.x+(inl?a.offsetLeft:0),y:R.y+p.y+(inl?this.ap??C(a.offsetTop-l.scrollTop,0,Math.max(0,l.clientHeight-52)):0)+this.dy.x,w:a.offsetWidth,h:52}}}
 if(!open)open={x:R.x+pad[3]+lp,y:top?R.y+pad[0]:R.y+R.h-pad[2]-h,w:R.w-pad[1]-pad[3]-lp,h};
 const cap=this.all('.cp'),j=this.x.x,i0=C(Math.floor(j),0,cap.length-1),i1=Math.min(i0+1,cap.length-1),tq=L(+cap[i0].dataset.w,+cap[i1].dataset.w,C(j-i0,0,1)),MS=.72,mw=Math.min(tq,rest.w-84)*MS+18,mh=20;
 const mini={x:rest.x+rest.w/2-mw/2,y:top?(w||duo?6:rt-6):H-(w?8:12)-mh,w:mw,h:mh};let r=MX(MX(rest,mini,m),open,o);
-const kb=w&&!duo?0:170,sh=148,av=sb?L(top?0:1,open.y>H*.5?1:0,C(u*2-.5,0,1)):top?0:1,above=av>.5,ec=w?Math.min(560,AW-LM-RM):AW-2*M,exS=S.x+sp[3]+lp,ew=L(ec,Math.min(560,AW-exS-RM),u),ex=L(w?C(AW/2-ec/2,LM,AW-RM-ec):M,exS,u),lo=L(rt,P,u)+(sh+8)*av,hi=H-(kb?kb+10:18)-h-(sh+8)*(1-av);
+const kb=w&&!duo?0:170,sh=148,av=sb?L(top?0:1,open.y>H*.5?1:0,C(u*2-.5,0,1)):top?0:1,above=av>.5,ec=w?Math.min(560,AW-LM-RM):AW-2*M,exS=S.x+sp[3]+lp,ew=L(ec,Math.min(560,AW-exS-RM),u),ex=L(w?C(AW/2-ec/2,LM,AW-RM-ec):M,exS,u),lo=L(rt,P,u)+(sh+8)*av,hi=H-(kb?kb+8:M)-h-(sh+8)*(1-av);
 r=MX(r,{x:ex,y:C(r.y,lo,Math.max(lo,hi)),w:ew,h},e);return{W,H,I,h,bw,hlow,seg:Math.max(40,hmax-hlow),BW:duo?bw:L(h,bw,p1*uy),MW:duo?bw:L(h,bw,up*u),pw,sy,oc,u,dv,e,m,top,r,rest,open,bk,mo,hz,cw,AW,above,sh,R,col,isl,rv,t,T,MS,sb,mv,p2:duo?1:p2,q:duo?1:q,up:duo?1:up,rw:dv?Math.max(0,pad[3]-Q):cw,fb,yb:L(sy,ty,dv*B)}}
 // `mid` is where the lens sits; Forward shortens the strip from the top without moving it.
 strip(n,v,len,mid=len/2){const I=[...n.querySelector('.trk').children],N=this.S.length,z=C(this.z.x,-.4,N-.6),i=C(Math.floor(z),0,N-1),j=Math.min(i+1,N-1),f=z-i,c=q=>v?q.offsetTop+q.offsetHeight/2:q.offsetLeft+q.offsetWidth/2,s=q=>v?q.offsetHeight-2:q.offsetWidth;
@@ -252,15 +254,15 @@ const pos=L(c(I[i]),c(I[j]),f)+(i==j?f*46:0),sz=Math.min(len-6,L(s(I[i]),s(I[j])
 place(){const g=this.geo(),{W,H,oc,u,dv,e,m,r,h,top,sb}=g,w=this.wide,duo=this.duo,fl=this.fl,el=this.el;this.g=g;el.classList.toggle('flat',w&&!duo&&u>.6&&e<.4);el.classList.toggle('rail',w&&!duo&&u>.6);el.classList.toggle('sh',w&&dv>.5);el.style.setProperty('--cv',duo?0:1-g.p2*C(u*2.5-1.5,0,1));
 // Content avoids the chrome while the page background keeps running underneath it.
 const wx=g.pw*u,wl=fl?0:wx,ww=W-wl,web=this.q('.web');web.style.left=wl+'px';web.style.setProperty('--pl',(fl?wx:0)+'px');web.style.setProperty('--pr',(duo?g.cw:0)+'px');
-const mt=this.m.to>.5,sbm=w&&!this.sheet&&this.o.to>.5?14:duo?(top?14:mt?42:70):mt?(top?14:42):70;
+const mt=this.m.to>.5,sbm=el.classList.contains('pwa')||w&&!this.sheet&&this.o.to>.5?14:duo?(top?14:mt?42:70):mt?(top?14:42):70;
 this.all('.pw').forEach((p,i)=>{const d=i-this.x.x;p.style.transform=`translateX(${d*(ww+16)}px)`;p.style.visibility=Math.abs(d)<1.02?'':'hidden';const s=p.querySelector('.site');if(s)s.style.bottom=sbm+'px'});
 const pn=this.q('.pn'),sx=(oc-1)*(g.pw+4);pn.style.transform=`translate(${sx*(1-dv)}px,${(1-Math.min(this.o.x,1))*(top?-1:1)*(g.R.h+20)*dv}px)`;pn.style.pointerEvents=oc>.5?'auto':'none';this.q('.pd').style.opacity=oc*dv*.2;
 const pgw=this.q('.pager').clientWidth+12;this.all('.pane').forEach((p,i)=>{p.style.transform=`translateX(${(i-this.z.x)*pgw}px)`;const on=Math.abs(i-this.z.x)<1.02;p.style.visibility=on?'':'hidden';if(on)this.fade(p.querySelector('.ls'),i==this.k&&Math.abs(this.k-this.z.x)<=.002)});const fx=C(Math.abs(this.z.x-Math.round(this.z.x))*160,0,20),pe=this.q('.pager');pe.classList.toggle('mv',fx>.1);pe.style.setProperty('--fx',fx+'px');
 const co=this.q('.col').style;const cr=L(this.G.r,this.G.R,dv)+'px';co.width=(duo?g.cw:g.rw)+'px';co.left=(duo?W-g.cw:g.R.x)+'px';co.top=(duo?0:g.R.y)+'px';co.height=(duo?H:g.R.h)+'px';co.opacity=g.q;co.transform=duo?'':pn.style.transform;co.borderRadius=duo?0:`${cr} 0 0 ${cr}`;
-const il=this.q('.isl');if(il){const{isl:q,rv,t}=g,iv=this.iv.x,mac=this.mac,fix=mac?C(u*8,0,1):0,tv=q.y+q.h+8,a=L(C(t*5,0,1),1-e*.4*u,fix),bs=mac?72:108,sw=L(q.w,L(bs,q.w,t),fix),sh=L(q.h,L(Math.min(42,q.h),q.h,t),fix),st=(n,x,y,o)=>{n.style.transform=`translate(${x}px,${y}px)`;if(o!=null)n.style.opacity=o};this.tv=tv;
-st(il,q.x,q.y-tv*(1-iv)*(1-fix),a);il.classList.toggle('rdy',t>.98||fix>.5);il.style.width=sw+'px';il.style.height=sh+'px';il.style.visibility=a<.01?'hidden':'';il.style.pointerEvents=a>.5?'auto':'none';const[sl,b0,b1,b2,gp,nm,k0,k1]=il.children;sl.style.width=sw+'px';sl.style.height=sh+'px';sl.style.opacity=L(1,t,fix);
-[b0,b1,b2].forEach((n,i)=>{if(mac)st(n,20-q.x+i*21,39-q.y-7);else{st(n,q.w-107+i*34,4);n.style.width=n.style.height='34px'}});
-gp.style.width=q.gw+'px';st(gp,L(((mac?64:-106)+sw)/2,sw/2,rv)-q.gw/2,L(sh/2-2,sh-13,rv),.42*L(1,t,fix));nm.style.width=q.nw+'px';nm.style.height=q.h+'px';st(nm,mac?86:80,0);st(k0,mac?q.w-72:5,q.h/2-16);st(k1,mac?q.w-38:39,q.h/2-16);if(CFG.pwa){const c=this.cur,k=title(c);if(nm.dataset.k!=k){nm.dataset.k=k;nm.innerHTML=fv(c[2])+k}}
+const il=this.q('.isl');if(il){const{isl:q,rv,t}=g,iv=this.iv.x,mac=this.mac,fix=mac?C(u*8,0,1):0,tv=q.y+q.h+8,a=L(C(t*5,0,1),1-e*.4*u,fix),sw=q.w,sh=q.h,st=(n,x,y,o)=>{n.style.transform=`translate(${x}px,${y}px)`;if(o!=null)n.style.opacity=o};this.tv=tv;
+st(il,q.x,q.y-tv*(1-iv)*(1-fix),a);il.classList.toggle('rdy',t>.98||fix>.5);il.style.width=sw+'px';il.style.height=sh+'px';il.style.visibility=a<.01?'hidden':'';il.style.pointerEvents=a>.5?'auto':'none';const[sl,b0,b1,b2,gp,nm,k0,k1]=il.children;sl.style.width=sw+'px';sl.style.height=sh+'px';sl.style.opacity=1-fix;
+[b0,b1,b2].forEach((n,i)=>{if(mac)st(n,q.lx-q.x+i*20,q.ly-q.y);else{st(n,q.w-107+i*34,4);n.style.width=n.style.height='34px'}});
+gp.style.width=q.gw+'px';st(gp,(mac?q.gx-q.x:(sw-106)/2)-q.gw/2,mac?q.gy-q.y-2:19,.42*L(1,t,fix));nm.style.width=q.nw+'px';nm.style.height=q.h+'px';st(nm,mac?84:80,0);st(k0,mac?q.w-72:5,q.h/2-16);st(k1,mac?q.w-38:39,q.h/2-16);if(CFG.pwa){const c=this.cur,k=title(c);if(nm.dataset.k!=k){nm.dataset.k=k;nm.innerHTML=fv(c[2])+k}}
 const sn=this.q('.sn').style,wd=mac&&u>.5?g.pw:Math.max(220,q.w+18);sn.width=wd+'px';sn.left=(mac?0:W-wd)+'px';sn.height=t>.5?q.y+4+'px':''}
 const op=duo?1:(1-m*(1-oc))*(1-e),put=(n,x,y,a,s=1)=>{n.style.transform=`translate(${x}px,${y}px) scale(${s})`;n.style.opacity=a;n.style.pointerEvents=a>.5?'auto':'none';n.style.visibility=a<.01?'hidden':''};
 const fw=C(this.fw.x,0,1),fb=fw*(duo?1:g.mv*u);put(this.q('.bk'),g.bk.x,g.bk.y,op*(this.canBack?1:.45),L(.7,1,op));this.q('.bk').style.pointerEvents=op>.5?'auto':'none';put(this.q('.fw'),g.bk.x,g.bk.y+50*fb,op*fb,L(.7,1,fb));put(this.q('.mo'),g.mo.x,g.mo.y,op,L(.7,1,op));
