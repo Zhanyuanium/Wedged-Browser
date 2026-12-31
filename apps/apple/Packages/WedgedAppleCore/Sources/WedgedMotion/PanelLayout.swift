@@ -79,20 +79,21 @@ public struct PanelLayout: Equatable, Sendable {
         let reserve = duo ? 0 : col * clamp(morph * 5) * sideOpen
         let x = safe.minX + margin
         let y = safe.minY + margin
-        let compact = !desktop && !top && bounds.height > bounds.width
-        // One outer margin from the physical edge. The Home Indicator
-        // already lies within that margin on a portrait phone.
+        // One physical inset for all floating controls. The safe area
+        // constrains horizontal placement, never the bottom anchor.
         let outer = margin + pad
-        let safeBottom = bounds.maxY - safe.maxY
-        let base = compact ? bounds.maxY - outer + pad : safe.maxY - margin
-        let end = mix(base, safe.maxY - margin, d)
+        let room = max(1, safe.width - 2 * outer)
+        let spanWidth = min(420, room)
+        let controls = CGRect(x: safe.midX - spanWidth / 2, y: bounds.maxY - outer - h,
+                              width: spanWidth, height: h)
+        let bottom = controls.minY
+        let end = controls.maxY + pad
         lights = CGRect(x: x, y: y + pad, width: col, height: h)
         let width = max(1, min(width, safe.width - 70))
-        let room = max(1, safe.width - 2 * (margin + pad))
-        let start = desktop && top ? lights.maxX + 6 : x + pad
-        let group = max(1, min(420, safe.maxX - margin - pad - start))
-        let gx = max(start, min(safe.midX - group / 2, safe.maxX - margin - pad - group))
-        let bottom = end - pad - h
+        // Window controls constrain only the top field and its drawer.
+        let start = desktop && top ? lights.maxX + 6 : safe.minX + outer
+        let gx = max(start, controls.minX)
+        let group = max(1, controls.maxX - gx)
         let flank = duo || top ? 0 : gap
         let rest = CGRect(x: gx + flank, y: top ? y + pad : bottom,
                           width: max(1, group - 2 * flank), height: h)
@@ -160,11 +161,10 @@ public struct PanelLayout: Equatable, Sendable {
         let t = focus ? 0 : clamp(shrink) * (1 - o)
         minimized = t
         let mini = t >= 0.5
-        let clearance: CGFloat = compact
-            ? max(0, outer + (mini ? 24 : h) + margin - safeBottom)
-            : (mini ? 32 : 70)
-        webTop = top ? clearance : 0
-        webBottom = top && (mini || duo) ? 0 : clearance
+        let miniHeight: CGFloat = 24
+        let bottomContentEdge = controls.maxY - (mini ? miniHeight : h)
+        webTop = top ? (mini ? 32 : outer + h + margin) : 0
+        webBottom = top && (mini || duo) ? 0 : max(0, safe.maxY - bottomContentEdge + margin)
         merged = integrated && o > 0.5 && !focus
         let rect = CGRect(
             x: mix(rest.minX, target.minX, o), y: mix(rest.minY, target.minY, o),
@@ -183,9 +183,9 @@ public struct PanelLayout: Equatable, Sendable {
         } else {
             let miniWidth = min(rect.width, max(44, compactWidth))
             let w = mix(rect.width, miniWidth, t)
-            let miniY = top ? safe.minY + 3 : (compact ? bounds.maxY - outer - 24 : safe.maxY - 27)
+            let miniY = top ? safe.minY + 3 : controls.maxY - miniHeight
             bar = CGRect(x: rect.midX - w / 2, y: mix(rect.minY, miniY, t),
-                         width: w, height: mix(rect.height, 24, t))
+                         width: w, height: mix(rect.height, miniHeight, t))
         }
         hit = CGRect(x: rect.minX, y: top ? bar.minY : bar.maxY - rect.height,
                      width: rect.width, height: rect.height).union(bar).union(rect)
@@ -196,8 +196,8 @@ public struct PanelLayout: Equatable, Sendable {
         let statusEnd = status.height < safe.height / 2 ? status.maxY : 0
         let cameraEnd = safe.minY + 2 * stripWidth
         let columnY = duo ? max(statusEnd, cameraEnd) + margin : y + pad + (desktop ? gap : 0)
-        let tx = mix(gx, x + pad, sideOpen)
-        let span = mix(group, width - 2 * pad, sideOpen)
+        let tx = mix(controls.minX, safe.minX + outer, sideOpen)
+        let span = mix(controls.width, width - 2 * pad, sideOpen)
         let center = duo ? side + stripWidth / 2 : tx + col / 2 - pad
         let bw = mix(h, item, fold)
         let sx = mix(tx + gap, center - item / 2, fold)

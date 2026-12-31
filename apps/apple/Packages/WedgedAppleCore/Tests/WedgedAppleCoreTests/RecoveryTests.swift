@@ -69,7 +69,7 @@ func liftedDetents(top: Bool, wide: Bool) {
                         pins: 4, expansion: expansion)
         }
         let low = layout(0)
-        let available = (!top && bounds.height > bounds.width ? bounds.maxY : safe.maxY) - safe.minY - 16
+        let available = bounds.maxY - safe.minY - 16
         #expect(low.list.height >= 48 + 3 * 48 + 40)
         #expect(abs(low.panel.height - min(available, max(392, height * 0.4))) < 0.001)
         guard low.extraTravel > 0 else { continue }

@@ -189,10 +189,8 @@
 
         func testFailedNavigationOffersRetry() async throws {
             continueAfterFailure = false
-            let server = try fixture()
+            let (server, port) = try await fixture()
             defer { server.cancel() }
-            for _ in 0..<100 where (server.port?.rawValue ?? 0) == 0 { try await Task.sleep(for: .milliseconds(20)) }
-            let port = try XCTUnwrap(server.port)
             app.launchEnvironment["WEDGED_DB_PATH"] = ":memory:"
             app.launch()
             if !app.buttons["Cancel"].exists { edit() }
@@ -207,15 +205,89 @@
             open("one", port: port)
         }
 
+        private func rotate(to orientation: UIDeviceOrientation) async throws {
+            XCUIDevice.shared.orientation = orientation
+            // The orientation notification arrives before UIKit finishes
+            // rotating. Wait for a stable, axis-aligned control in the new window.
+            let more = app.buttons["More"].firstMatch
+            for _ in 0..<30 {
+                try await Task.sleep(for: .milliseconds(100))
+                let bounds = app.frame
+                let button = more.frame
+                if (bounds.width > bounds.height) == orientation.isLandscape,
+                   abs(button.height - 44) < 0.5, abs(button.width - 44) < 0.5,
+                   bounds.contains(button), button.midY > bounds.midY { return }
+            }
+            XCTFail("Rotation did not settle")
+        }
+
+        func testFloatingToolbarMargins() async throws {
+            guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+            continueAfterFailure = false
+            defer { XCUIDevice.shared.orientation = .portrait }
+            XCUIDevice.shared.orientation = .portrait
+            app.launchEnvironment["WEDGED_DB_PATH"] = ":memory:"
+            app.launch()
+            let more = app.buttons["More"].firstMatch
+            XCTAssertTrue(more.waitForExistence(timeout: 10))
+            func check(_ name: String, portrait: Bool) {
+                let back = app.buttons["Back"].firstMatch.frame
+                let right = more.frame
+                capture(name)
+                XCTAssertEqual(app.frame.maxY - right.maxY, 18, accuracy: 1)
+                XCTAssertEqual(back.maxY, right.maxY, accuracy: 1)
+                if portrait {
+                    XCTAssertEqual(back.minX, 18, accuracy: 1)
+                    XCTAssertEqual(app.frame.maxX - right.maxX, 18, accuracy: 1)
+                }
+            }
+            XCTAssertTrue(app.staticTexts["Wedged"].firstMatch.waitForExistence(timeout: 8))
+            check("portrait-bottom", portrait: true)
+            try await rotate(to: .landscapeLeft)
+            if app.frame.width >= 740 {
+                more.tap()
+                app.buttons["Close Sidebar"].firstMatch.tap()
+            }
+            check("landscape-bottom", portrait: false)
+            try await rotate(to: .portrait)
+            more.tap()
+            app.buttons["Settings"].firstMatch.tap()
+            app.swipeUp(velocity: .slow)
+            app.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Address bar position'")).firstMatch.tap()
+            app.buttons["Top"].firstMatch.tap()
+            app.buttons["Done"].firstMatch.tap()
+            XCTAssertLessThan(app.buttons["Address"].firstMatch.frame.midY, app.frame.midY)
+            check("portrait-top", portrait: true)
+            try await rotate(to: .landscapeLeft)
+            check("landscape-top", portrait: false)
+        }
+
+        func testStatusBarBackdrop() async throws {
+            guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+            continueAfterFailure = false
+            XCUIDevice.shared.orientation = .portrait
+            defer { XCUIDevice.shared.orientation = .portrait }
+            let (server, port) = try await fixture()
+            defer { server.cancel() }
+            app.launchEnvironment["WEDGED_DB_PATH"] = ":memory:"
+            for name in ["color", "dark"] {
+                app.launch()
+                open(name, port: port)
+                let page = app.webViews.firstMatch
+                XCTAssertEqual(page.frame.minY, app.frame.minY, accuracy: 1)
+                capture("\(name)-rest")
+                page.swipeUp()
+                capture("\(name)-scroll")
+            }
+            try await rotate(to: .landscapeRight)
+            capture("landscape")
+        }
+
         func testViewport() async throws {
             continueAfterFailure = false
             XCUIDevice.shared.orientation = .portrait
-            let server = try fixture()
+            let (server, port) = try await fixture()
             defer { server.cancel() }
-            for _ in 0..<100 where (server.port?.rawValue ?? 0) == 0 {
-                try await Task.sleep(for: .milliseconds(20))
-            }
-            let port = try XCTUnwrap(server.port)
             XCTAssertGreaterThan(port.rawValue, 0)
             app.launchEnvironment["WEDGED_DB_PATH"] = ":memory:"
             app.launch()
@@ -265,12 +337,50 @@
             }
         }
 
+        func testSidebarHandleWinsOverBackNavigation() async throws {
+            guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+            continueAfterFailure = false
+            let (server, port) = try await fixture()
+            defer { server.cancel(); XCUIDevice.shared.orientation = .portrait }
+            app.launchEnvironment["WEDGED_DB_PATH"] = ":memory:"
+            let sidebar = app.buttons["Personal"].firstMatch
+            func collapse() {
+                app.buttons["More"].firstMatch.tap()
+                app.buttons["Close Sidebar"].firstMatch.tap()
+                XCTAssertTrue(sidebar.waitForNonExistence(timeout: 5))
+            }
+            func swipeFromLeft(y: CGFloat) {
+                let start = app.coordinate(withNormalizedOffset: .init(dx: 0, dy: y))
+                start.press(forDuration: 0.03, thenDragTo: start.withOffset(.init(dx: app.frame.width * 0.8, dy: 0)),
+                            withVelocity: 1300, thenHoldForDuration: 0)
+            }
+            for orientation in [UIDeviceOrientation.landscapeLeft, .landscapeRight] {
+                XCUIDevice.shared.orientation = orientation
+                app.launch()
+                guard app.frame.width >= 740 else { return }
+                open("one", port: port)
+                app.webViews.links["Next page"].firstMatch.tap()
+                XCTAssertTrue(app.webViews.staticTexts["Page two"].firstMatch.waitForExistence(timeout: 8))
+                XCTAssertTrue(app.buttons["Back"].firstMatch.isEnabled)
+                collapse()
+                swipeFromLeft(y: 0.5)
+                XCTAssertTrue(sidebar.waitForExistence(timeout: 5))
+                XCTAssertTrue(app.webViews.staticTexts["Page two"].firstMatch.exists)
+                XCTAssertTrue(app.buttons["Back"].firstMatch.isEnabled)
+                capture(orientation == .landscapeLeft ? "reveal-camera-left" : "reveal-camera-right")
+            }
+            collapse()
+            // WebKit owns this edge. Whether it commits or cancels its
+            // interactive history preview, the sidebar must stay closed.
+            swipeFromLeft(y: 0.2)
+            capture("outside-handle")
+            XCTAssertFalse(sidebar.exists)
+        }
+
         func testCollapsedSidebarPassesWebInputAndRevealsFromEdge() async throws {
             continueAfterFailure = false
-            let server = try fixture()
+            let (server, port) = try await fixture()
             defer { server.cancel(); XCUIDevice.shared.orientation = .portrait }
-            for _ in 0..<100 where (server.port?.rawValue ?? 0) == 0 { try await Task.sleep(for: .milliseconds(20)) }
-            let port = try XCTUnwrap(server.port)
             XCUIDevice.shared.orientation = .landscapeLeft
             app.launchEnvironment["WEDGED_DB_PATH"] = ":memory:"
             app.launch()
@@ -319,10 +429,8 @@
 
         func testLandscapeWebInputAndDownload() async throws {
             continueAfterFailure = false
-            let server = try fixture()
+            let (server, port) = try await fixture()
             defer { server.cancel(); XCUIDevice.shared.orientation = .portrait }
-            for _ in 0..<100 where (server.port?.rawValue ?? 0) == 0 { try await Task.sleep(for: .milliseconds(20)) }
-            let port = try XCTUnwrap(server.port)
             XCUIDevice.shared.orientation = .landscapeLeft
             app.launchEnvironment["WEDGED_DB_PATH"] = ":memory:"
             app.launch()
@@ -348,7 +456,7 @@
             XCTAssertFalse(app.alerts.firstMatch.exists)
         }
 
-        private func fixture() throws -> NWListener {
+        private func fixture() async throws -> (NWListener, NWEndpoint.Port) {
             let parameters = NWParameters.tcp
             parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)
             let listener = try NWListener(using: parameters)
@@ -362,6 +470,10 @@
                         connection.send(content: Data(header.utf8) + Data([0, 1, 254, 255]),
                                         completion: .contentProcessed { _ in connection.cancel() })
                         return
+                    } else if request.hasPrefix("GET /color ") {
+                        path = "color"
+                    } else if request.hasPrefix("GET /dark ") {
+                        path = "dark"
                     } else if request.hasPrefix("GET /edge ") {
                         path = "edge"
                     } else if request.hasPrefix("GET /one ") {
@@ -379,15 +491,28 @@
                         <span id="probe" style="position:fixed;top:20px;right:0"></span>
                         <script>let hits=0; onscroll=()=>{if(scrollY>70)probe.textContent='Scrolled'}</script>
                         """ : ""
-                    let html = """
-                        <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
-                        <title>Page \(path)</title><style>body{font:30px system-ui;text-align:center}div{height:150px}</style>
-                        <button style="position:fixed;bottom:0;left:25%;width:50%;height:38px">Page footer</button>
-                        <h2>Page \(path)</h2>\(edge)
-                        <button onclick="this.textContent='Tapped'">Tap probe</button>
-                        <a href="/probe.bin">Get binary</a>
-                        <input onkeydown="if(event.key==='Enter')this.blur()">\(rows)
-                        """
+                    let next = path == "one" ? #"<a href="/two">Next page</a>"# : ""
+                    let html: String
+                    if path == "color" || path == "dark" {
+                        let style = path == "dark" ? "background:#101526;color:white"
+                            : "background:repeating-linear-gradient(125deg,#fc4593,#415aff 200px,#00eec3 400px,#fc4593 600px)"
+                        let lines = (0..<120).map { "<div>QA Color Scroll \($0)</div>" }.joined()
+                        html = """
+                            <meta name="viewport" content="width=device-width"><title>Page \(path)</title>
+                            <style>body{margin:0;\(style)}div{height:80px;border-bottom:1px solid}</style>
+                            \(lines)<span style="position:fixed;bottom:120px;right:0">Page \(path)</span>
+                            """
+                    } else {
+                        html = """
+                            <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+                            <title>Page \(path)</title><style>body{font:30px system-ui;text-align:center}div{height:150px}</style>
+                            <button style="position:fixed;bottom:0;left:25%;width:50%;height:38px">Page footer</button>
+                            <h2>Page \(path)</h2>\(edge)\(next)
+                            <button onclick="this.textContent='Tapped'">Tap probe</button>
+                            <a href="/probe.bin">Get binary</a>
+                            <input onkeydown="if(event.key==='Enter')this.blur()">\(rows)
+                            """
+                    }
                     let header =
                         "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(html.utf8.count)\r\nConnection: close\r\n\r\n"
                     connection.send(
@@ -399,7 +524,12 @@
                 }
             }
             listener.start(queue: .global())
-            return listener
+            for _ in 0..<100 {
+                if let port = listener.port, port.rawValue != 0 { return (listener, port) }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            listener.cancel()
+            throw URLError(.cannotConnectToHost)
         }
     }
 #endif

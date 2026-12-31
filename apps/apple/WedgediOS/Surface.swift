@@ -39,6 +39,7 @@ final class Preview: UIView {
 final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDelegate {
     let key: SurfaceKey
     let web: WKWebView
+    let statusBackdrop = StatusBackdrop()
     lazy var recovery = NavigationRecovery(web)
     private var failure: UIView?
     private func showFailure(_ error: NSError?) {
@@ -109,6 +110,7 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
         configureNotifications()
         signals.changed = { [weak self] in self?.publish() }
         addSubview(web)
+        addSubview(statusBackdrop)
         cover.isHidden = true
         addSubview(cover)
         observers = [
@@ -206,6 +208,7 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
         web.navigationDelegate = nil
         web.uiDelegate = nil
         web.scrollView.delegate = nil
+        statusBackdrop.reset()
         web.stopLoading()
         let controller = web.configuration.userContentController
         pool?.blocker.detach(controller)
@@ -232,6 +235,7 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { sample(scrollView) }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        statusBackdrop.update(web)
         guard
             scrollView.panGestureRecognizer.state == .changed || scrollView.isDragging || scrollView.isDecelerating
         else { return }
@@ -334,6 +338,7 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
         follower = .init()
         signals.reset()
         recovery.commit()
+        statusBackdrop.reset()
         history.didCommit(web)
         publish()
     }
@@ -344,6 +349,7 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
         restoringNative = nil
         recovery.finish()
         history.didFinish(web)
+        statusBackdrop.update(web, afterPaint: true)
         if let restoring, web.url == lastURL { web.scrollView.setContentOffset(restoring, animated: false) }
         clearCover()
         publish()

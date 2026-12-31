@@ -193,10 +193,9 @@ final class BrowserController: UIViewController {
         let left = docked && !hidden ? safe.minX + min(chrome.width, safe.width - 70) + 16
             : (extend ? view.bounds.minX : safe.minX)
         let right = extend ? view.bounds.maxX : safe.maxX
-        // Extend the live page into the portrait status area using UIKit's
-        // native edge blur, without a material or an additional tint.
-        let y = !hidden && statusVisible && view.bounds.height > view.bounds.width ? safe.minY : 0
-        let frame = CGRect(x: left, y: y, width: max(1, right - left), height: view.bounds.height - y)
+        // Only the sidebar extends beyond the page. Keep the live viewport
+        // under the status bar so UIKit never reflects its top edge.
+        let frame = CGRect(x: left, y: 0, width: max(1, right - left), height: view.bounds.height)
         if pool.frame != frame { pool.frame = frame }
         clearance()
     }
@@ -208,9 +207,12 @@ final class BrowserController: UIViewController {
         let top: CGFloat = covered ? layout.webTop : 0
         let bottom: CGFloat = covered ? layout.webBottom : 0
         let insets = UIEdgeInsets(
-            top: safe.minY - pool.frame.minY + top, left: max(0, safe.minX - pool.frame.minX),
+            top: safe.minY + top, left: max(0, safe.minX - pool.frame.minX),
             bottom: view.bounds.maxY - safe.maxY + bottom, right: max(0, pool.frame.maxX - safe.maxX))
-        for surface in pool.live.values where surface.web.obscuredContentInsets != insets {
+        let showTop = workspace == nil && chrome.status.height > 0 && view.bounds.height > view.bounds.width
+        for surface in pool.live.values {
+            surface.statusBackdrop.place(over: surface.web, height: showTop ? safe.minY : 0)
+            guard surface.web.obscuredContentInsets != insets else { continue }
             // WebKit moves fixed/sticky content with obscuredContentInsets.
             // The scroll view uses .never, so also make both document edges
             // reachable without moving a reader who is already mid-page.

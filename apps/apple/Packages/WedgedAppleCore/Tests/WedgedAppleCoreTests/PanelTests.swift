@@ -110,13 +110,7 @@ func liftedTravelAndHitArea(top: Bool, wide: Bool) {
     #expect(rest.more.maxX - rest.back.minX <= 420)
     #expect(mini.bar.height < rest.bar.height && mini.hit.height >= 44)
     #expect(mini.hit.contains(mini.bar))
-    if !top && !wide {
-        // The portrait bar shrinks toward the same bottom margin.
-        #expect(mini.bar.maxY == rest.bar.maxY)
-        #expect(bounds.maxY - mini.bar.maxY == rest.back.minX)
-    } else {
-        #expect(top ? mini.bar.minY < rest.bar.minY : mini.bar.maxY > rest.bar.maxY)
-    }
+    #expect(top ? mini.bar.minY < rest.bar.minY : mini.bar.maxY == rest.bar.maxY)
     #expect(layout(1).list.width <= 420)
     #expect(!layout(1).panel.contains(safe))
     var lift = DrawerMotion()
@@ -240,6 +234,31 @@ func liftedRowsExcludeNewTab(top: Bool, merged: Bool) {
     try await store.send(.switchSpace(first))
     #expect(store.model?.activeTabId == projected?.id)
     #expect(await store.closeWithTimeoutMs())
+}
+
+@Test func floatingToolbarHasOneAnchor() {
+    for (width, height, left, bottom, desktop) in [(390, 844, 0, 34, false), (844, 390, 47, 21, false),
+                                                  (390, 740, 0, 0, true), (1100, 740, 0, 0, true)] {
+        let bounds = CGRect(x: 0, y: 0, width: width, height: height)
+        let safe = CGRect(x: left, y: 0, width: width - left, height: height - bottom)
+        func layout(top: Bool) -> PanelLayout {
+            PanelLayout(bounds: bounds, safe: safe, wide: width >= 740, desktop: desktop, width: 284, open: 0,
+                        morph: 0, top: top, integrated: false, activeRow: nil, focus: false, keyboard: nil,
+                        shrink: 0, canForward: false, island: false, suggestionCount: 0, pose: 0)
+        }
+        let lower = layout(top: false)
+        let upper = layout(top: true)
+        #expect(upper.back == lower.back && upper.more == lower.more)
+        #expect(upper.strip == lower.strip)
+        #expect(upper.webBottom == lower.webBottom)
+        #expect(upper.strip.maxY == lower.bar.maxY)
+        #expect(bounds.maxY - upper.more.maxY == 18)
+        #expect(safe.maxY - lower.webBottom == lower.back.minY - 8)
+        #expect(upper.back.union(upper.more).midX == safe.midX)
+        if width == 390 {
+            #expect(upper.back.minX == 18 && upper.more.maxX == bounds.maxX - 18)
+        }
+    }
 }
 
 @Test func phoneBarsRespectPhysicalEdges() {

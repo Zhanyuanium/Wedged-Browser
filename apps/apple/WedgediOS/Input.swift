@@ -67,11 +67,12 @@ extension BrowserController: UIGestureRecognizerDelegate {
             grab = .divider
             return true
         }
-        // Include the cutout-side margin as well as the first 48pt of the
-        // page. Keep the outer system edge and any live controls independent.
+        // The handle reaches the physical edge even when WebKit starts at
+        // x=0. Outside its vertical span leave the page's back edge alone.
+        let inHandle = point.y >= g.divider.minY && point.y < g.divider.maxY
         if wide, !exposed, store.sidebarCollapsible, !chrome.hits(point),
-           point.x >= 24, point.x <= max(96, safe.minX + 48),
-           point.y >= safe.minY, point.y < safe.maxY {
+           point.x >= (inHandle ? view.bounds.minX : safe.minX + 24),
+           point.x <= max(96, safe.minX + 48), point.y >= safe.minY, point.y < safe.maxY {
             grab = .reveal
             return true
         }
@@ -119,8 +120,11 @@ extension BrowserController: UIGestureRecognizerDelegate {
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
-        // The scroll view waits only for the initial direction decision here.
-        gestureRecognizer is StagePan && grab == .reveal && other === active?.web.scrollView.panGestureRecognizer
+        // WebKit installs history gestures separately from the scroll pan.
+        // Let both wait for the reveal's initial direction decision.
+        guard gestureRecognizer is StagePan, grab == .reveal, let web = active?.web,
+              let target = other.view, target.isDescendant(of: web) else { return false }
+        return other is UIPanGestureRecognizer || other is UISwipeGestureRecognizer
     }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
