@@ -112,13 +112,25 @@ Structure is shared; material, shape, type, icons and controls are native.
 | **Windows** | Fluent Design. Mica for the panel, Acrylic for floating chrome, standard list selection with the accent indicator, Fluent corner radii. The rail uses the same selection style as the tab list, with the indicator in the Space color. **The address bar is a rounded rectangle in every state, not a capsule.** Caption buttons follow [03](./03-responsive-ux-and-motion.md) §1 |
 | **macOS** | Liquid Glass. The sidebar floats and the page background continues beneath it. Its corners are concentric with the capsules inside: panel radius = capsule radius + margin. A hairline separates the rail from the list. Window controls are the **native traffic lights at the top left**: beside a top address bar, on their own row otherwise, and centered at the head of the rail. **They stay on the same pixel while the toolbar transforms.** With the sidebar hidden they are hidden too, and return as a floating glass island at that same spot, mirroring the Windows caption island ([03](./03-responsive-ux-and-motion.md) §1) |
 | **iOS / iPadOS** | Liquid Glass capsules with a top progressive blur. The wide iPad layout follows macOS, without the traffic lights |
-| **Android** | Material 3 Expressive tonal surfaces, shapes and motion. The rail follows the Material navigation rail and is set apart by tone, not by a line. Do not imitate glass |
+| **Android** | Material 3 Expressive with the official components. **Expressive must be visible**: several tonal roles, connected list shapes, and shape changes on selection and press. One gray, one corner radius and outlines everywhere do not meet this standard. The rail follows the Material navigation rail and is set apart by tone, not by a line. Do not imitate glass. Other looks are optional skins (§7.1) |
 
 - Use platform icon sets and controls. Text characters must not stand in for icons.
 - **Page background extends, page content avoids**: beneath the macOS sidebar and the iPhone Duo side strip, the page background fills to the window edge while content respects the inset. Where the web engine cannot extend it, extend the page edge outward by mirroring and blurring. This is an engine fallback that should look the same, not a design option. Never leave an empty band.
 - **Scrolling edges dissolve**: wherever chrome content scrolls or pages past a boundary (tab lists, the sidebar, both Space strips, long menus), it fades out progressively and is never cut by a hard line. The effect appears only on sides that still have content and grows with the distance scrolled, so a list at its end is fully legible. Each platform chooses its own treatment, such as a progressive blur or an alpha fade (reference depth: 24).
 - **The window control island never covers a top address bar**: the bar gives way on that side and stays centered whenever there is room.
 - The page's own bottom controls must stay clear of the chrome. Update that clearance once per settled state, never per frame.
+
+### 7.1 Android skins
+
+Material 3 Expressive (M3E) is the default. Users may choose another skin in Android settings; other platforms have none.
+
+- **A skin is data, not code**: color, shape, type, material, motion, press feedback and component styling. It adds no vendor UI library and cannot change layout, gestures, menus or wording.
+- **M3E is never reduced to a common minimum.** It keeps rendering with the official Material components; other skins restyle the same set of roles: button, switch, choice group, menu, dialog, list row, text field, slider, progress and card.
+- Chrome code reads colors, radii and motion only from the active skin. Raw values and per-skin branches in screens are prohibited.
+- **Start with M3E and one HyperOS-style skin.** Add others only after both work through the same abstraction without exceptions.
+- Loadable skins are configuration files only. An invalid or incompatible file falls back to M3E.
+- Skin names must not imply that a vendor made or endorsed them. Do not bundle vendor fonts, icons or other assets without a license.
+- Background blur is allowed only where a skin declares it, with an opaque or tonal fallback on devices that cannot render it.
 
 ## 8. Acceptance
 
@@ -138,3 +150,4 @@ Verify on real devices via the [Pilot Preflight Checklist](./verification/prefli
 12. On iPhone Duo, both displays show no empty side band, and page content never sits beneath the rail.
 13. When Forward appears or disappears, the selected Space in the rail stays on the same pixel.
 14. Narrowing a sidebar or top/bottom address bar keeps type size constant with clean width truncation (shrinking type size solely in the scroll-minimized capsule with identical short-address content), tabs show short addresses rather than raw full URLs, and Merged two-line rows align title and short address harmoniously along the same leading axis.
+15. Every Android skin passes the items above in light and dark. Switching skins takes effect immediately, without recreating the WebView or the panel.

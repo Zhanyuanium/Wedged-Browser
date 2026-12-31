@@ -38,7 +38,7 @@ flowchart LR
 
 ### 功能菜单信息架构统一与第一方原生视觉契约
 - **更多菜单主干统一**：四端「更多菜单」及核心功能菜单的主干信息架构由 Rust 核心统一语义定义，允许各端在受控尾槽追加少量平台专属项。菜单内容见 [07](./07-interaction-and-visual-design.md) §6。
-- **第一方原生视觉铁律**：各端必须在统一结构下严格遵循本平台第一方当代设计指南——**Windows Fluent Design**、**Android Material 3 Expressive**、**Apple Liquid Glass**——严禁自造粗糙非原生 UI。
+- **第一方原生视觉铁律**：各端必须在统一结构下严格遵循本平台第一方当代设计指南——**Windows Fluent Design**、**Android Material 3 Expressive**、**Apple Liquid Glass**——严禁自造粗糙非原生 UI。Android 可在 [07](./07-interaction-and-visual-design.md) §7.1 的限制内另行提供可选皮肤，默认仍为 Material 3 Expressive。
 
 ### 单一统一地址栏实体（四态连续变形规范）
 **严禁**将宽屏侧边地址栏、输入态悬浮地址栏与窄屏底部胶囊分裂为三套格格不入的独立控件。全平台必须在视觉与结构上统一为**同一个连续变形的地址栏实体**，具备四种核心形态：
@@ -73,7 +73,7 @@ flowchart LR
 ### 3.2 视觉合成与第一方当代材质铁律
 - **Windows (WinUI 3)**：必须采用无子窗口的 **`CoreWebView2CompositionController`** 彻底根除 HWND Airspace 遮挡顽疾，使悬浮胶囊与侧边栏直接叠加 **In-App `AcrylicBrush`**（实时采样模糊下方动态网页画面），并通过 `CompositionGeometricClip`（`CompositionRoundedRectangleGeometry`）实施 DWM 硬件级无锯齿圆角裁剪。
 - **macOS & iOS (SwiftUI + AppKit/UIKit)**：仅对浮动控制层（底部胶囊、悬浮侧边栏、弹出抽屉）施加原生 **Liquid Glass (`.glassEffect()`)**，严禁给 WebView 内容层套玻璃修饰符。**macOS 实锤防闪红线**：承载 SwiftUI 侧边栏或浮动壳的 `NSHostingView` **必须显式设置 `sizingOptions = []`**，彻底阻断拖拽分割线调整侧边栏宽度时 AppKit 与 SwiftUI 双向尺寸测量死循环引发的高频剧烈闪烁。
-- **Android (Jetpack Compose)**：全面采用 **Material 3 Expressive** 规范，统一使用 `MotionScheme.expressive()` 物理弹簧与 `graphicsLayer` 驱动位移与形变；浮动控件使用 M3 **色调表面**，严禁用背景模糊模仿玻璃。
+- **Android (Jetpack Compose)**：全面采用 **Material 3 Expressive** 规范，统一使用 `MotionScheme.expressive()` 物理弹簧与 `graphicsLayer` 驱动位移与形变；浮动控件使用 M3 **色调表面**，严禁用背景模糊模仿玻璃。可选皮肤遵循 [07](./07-interaction-and-visual-design.md) §7.1。
 
 ### 3.3 零延迟原生滚动联动 & 严禁逐帧改 WebView 高度
 - **致命 Reflow 性能红线**：无论是滚动网页驱动底部胶囊缩水，还是移动端软键盘（`WindowInsets.ime`）升降，**绝对禁止逐帧修改 WebView 的 Layout Height**！逐帧改动视口高度会迫使浏览器内核每帧重排 CSS `100vh`/`100dvh` 与吸底元素，造成灾难性卡顿与页面剧烈抖动。底部胶囊必须作为纯悬浮 Overlay 层，仅通过 GPU 合成矩阵（`Translation` / `Scale` / `Alpha`）变换。
