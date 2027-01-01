@@ -32,8 +32,23 @@ pub struct PwaManifestCandidate {
     pub scope: String,
     pub theme_color: Option<String>,
     pub icon_url: Option<String>,
-    #[serde(default, with = "png_bytes")]
+    #[serde(default, with = "png_bytes", alias = "iconBytes", alias = "icon_bytes")]
     pub icon_png_bytes: Option<Vec<u8>>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub icons: Vec<ManifestIcon>,
+    #[serde(
+        default,
+        alias = "icon_urls",
+        alias = "candidateUrls",
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub icon_urls: Vec<String>,
+    #[serde(
+        default,
+        alias = "favicon_cache_dir",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub favicon_cache_dir: Option<String>,
 }
 
 // System.Text.Json encodes byte[] as a base64 string.
@@ -118,27 +133,43 @@ pub fn parse_manifest(page_url: &str, manifest_json: &str) -> Result<WebAppManif
     })
 }
 
+impl ManifestIcon {
+    fn rank(&self) -> (u32, bool) {
+        let size = self
+            .sizes
+            .as_deref()
+            .unwrap_or_default()
+            .split_whitespace()
+            .filter_map(|s| s.split_once(['x', 'X']))
+            .filter_map(|(w, h)| Some(w.parse::<u32>().ok()?.min(h.parse().ok()?)))
+            .max()
+            .unwrap_or(0);
+        (
+            size,
+            self.mime_type.as_deref() == Some("image/png") || self.src.ends_with(".png"),
+        )
+    }
+}
+
+impl PwaManifestCandidate {
+    pub(super) fn sources(&self) -> impl Iterator<Item = &str> {
+        let mut icons: Vec<_> = self.icons.iter().collect();
+        icons.sort_by_key(|icon| std::cmp::Reverse(icon.rank()));
+        icons
+            .into_iter()
+            .map(|icon| icon.src.as_str())
+            .chain(self.icon_urls.iter().map(String::as_str))
+            .chain(self.icon_url.as_deref())
+    }
+}
+
 impl From<WebAppManifest> for PwaManifestCandidate {
     fn from(m: WebAppManifest) -> Self {
         let icon_url = m
             .icons
-            .into_iter()
-            .max_by_key(|icon| {
-                let size = icon
-                    .sizes
-                    .as_deref()
-                    .unwrap_or_default()
-                    .split_whitespace()
-                    .filter_map(|s| s.split_once(['x', 'X']))
-                    .filter_map(|(w, h)| Some(w.parse::<u32>().ok()?.min(h.parse().ok()?)))
-                    .max()
-                    .unwrap_or(0);
-                (
-                    icon.mime_type.as_deref() == Some("image/png") || icon.src.ends_with(".png"),
-                    size,
-                )
-            })
-            .map(|icon| icon.src);
+            .iter()
+            .max_by_key(|icon| icon.rank())
+            .map(|icon| icon.src.clone());
         Self {
             name: m.name,
             start_url: m.start_url,
@@ -146,6 +177,9 @@ impl From<WebAppManifest> for PwaManifestCandidate {
             theme_color: m.theme_color,
             icon_url,
             icon_png_bytes: None,
+            icons: m.icons,
+            icon_urls: vec![],
+            favicon_cache_dir: None,
         }
     }
 }

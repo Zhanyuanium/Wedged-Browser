@@ -58,7 +58,7 @@ fn glyph(name: &str) -> Path {
         .unwrap_or_else(|| outline(bundled, 0, 'W').expect("embedded W"))
 }
 
-fn monogram(name: &str, theme: Option<&str>) -> RgbaImage {
+pub(super) fn monogram(name: &str, theme: Option<&str>) -> RgbaImage {
     let [r, g, b, _] = theme
         .and_then(|s| s.parse::<csscolorparser::Color>().ok())
         .map(|c| c.to_rgba8())
@@ -138,11 +138,18 @@ pub fn synthesize_ico(
     app_name: &str,
     theme_color: Option<&str>,
 ) -> Result<Vec<u8>> {
-    let source = source_image(icon_bytes, app_name, theme_color)?;
+    let source = match icon_bytes.filter(|bytes| !bytes.is_empty()) {
+        Some(bytes) => decode(bytes)?,
+        None => monogram(app_name, theme_color),
+    };
+    ico(&source)
+}
+
+pub(super) fn ico(source: &RgbaImage) -> Result<Vec<u8>> {
     let mut frames = Vec::new();
     for size in [16, 32, 48, 256] {
         frames.push(IcoFrame::as_png(
-            &square(&source, size),
+            &square(source, size),
             size,
             size,
             ExtendedColorType::Rgba8,
@@ -163,21 +170,57 @@ pub fn synthesize_ico(
     Ok(bytes)
 }
 
-pub(super) fn source_image(
-    icon_bytes: Option<&[u8]>,
-    app_name: &str,
-    theme_color: Option<&str>,
-) -> Result<RgbaImage> {
-    Ok(if let Some(bytes) = icon_bytes.filter(|b| !b.is_empty()) {
-        let mut reader = ImageReader::new(Cursor::new(bytes)).with_guessed_format()?;
-        let mut limits = Limits::default();
-        limits.max_image_width = Some(4096);
-        limits.max_image_height = Some(4096);
-        limits.max_alloc = Some(128 << 20);
-        reader.limits(limits);
-        reader.decode()?.into_rgba8()
-    } else {
-        monogram(app_name, theme_color)
+pub(super) fn decode(bytes: &[u8]) -> Result<RgbaImage> {
+    use image::ImageFormat::*;
+    let invalid = || std::io::Error::new(std::io::ErrorKind::InvalidData, "invalid icon");
+    let format = image::guess_format(bytes)?;
+    if !matches!(format, Png | Ico | Jpeg | WebP | Gif | Bmp) {
+        return Err(invalid().into());
+    }
+    if format == Ico {
+        return decode_ico(bytes).ok_or_else(|| invalid().into());
+    }
+    decode_frame(bytes, format)
+}
+
+fn decode_frame(bytes: &[u8], format: image::ImageFormat) -> Result<RgbaImage> {
+    let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(2048);
+    limits.max_image_height = Some(2048);
+    limits.max_alloc = Some(32 << 20);
+    reader.limits(limits);
+    let image = reader.decode()?.into_rgba8();
+    if image.width() == 0 || image.height() == 0 {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "empty icon").into());
+    }
+    Ok(image)
+}
+
+// image's ICO decoder ranks bit depth before area. Give it one bounded
+// directory entry at a time so a high-depth thumbnail cannot win.
+fn decode_ico(bytes: &[u8]) -> Option<RgbaImage> {
+    let count = u16::from_le_bytes(bytes.get(4..6)?.try_into().ok()?) as usize;
+    let mut entries = bytes.get(6..6 + count * 16)?.as_chunks::<16>().0.to_vec();
+    let side = |n: u8| if n == 0 { 256 } else { u32::from(n) };
+    entries.sort_by_key(|e| {
+        std::cmp::Reverse((side(e[0]) * side(e[1]), u16::from_le_bytes([e[6], e[7]])))
+    });
+    entries.into_iter().take(32).find_map(|entry| {
+        let len = u32::from_le_bytes(entry[8..12].try_into().ok()?) as usize;
+        let offset = u32::from_le_bytes(entry[12..16].try_into().ok()?) as usize;
+        let payload = bytes.get(offset..offset.checked_add(len)?)?;
+        // The ICO decoder only accepts RGBA8 embedded PNGs. Decode the PNG
+        // directly to support RGB and indexed icons with the same limits.
+        if payload.starts_with(b"\x89PNG\r\n\x1a\n") {
+            let image = decode_frame(payload, image::ImageFormat::Png).ok()?;
+            return (image.dimensions() == (side(entry[0]), side(entry[1]))).then_some(image);
+        }
+        let mut frame = vec![0, 0, 1, 0, 1, 0];
+        frame.extend_from_slice(&entry[..12]);
+        frame.extend_from_slice(&22u32.to_le_bytes());
+        frame.extend_from_slice(payload);
+        decode_frame(&frame, image::ImageFormat::Ico).ok()
     })
 }
 
@@ -204,8 +247,9 @@ pub(super) fn png(source: &RgbaImage, size: u32) -> Result<Vec<u8>> {
 
 /// Modern ICNS chunks store PNG images. Lengths include the 8-byte
 /// chunk header, in big-endian order, including the container itself.
-pub(super) fn icns(source: &RgbaImage) -> Result<Vec<u8>> {
+pub(super) fn icns(source: &RgbaImage) -> Result<(Vec<u8>, Vec<u8>)> {
     let mut bytes = b"icns    ".to_vec();
+    let mut frame = Vec::new();
     for (tag, size) in [
         (b"icp4", 16),
         (b"icp5", 32),
@@ -215,12 +259,12 @@ pub(super) fn icns(source: &RgbaImage) -> Result<Vec<u8>> {
         (b"ic09", 512),
         (b"ic10", 1024),
     ] {
-        let frame = png(source, size)?;
+        frame = png(source, size)?;
         bytes.extend(tag);
         bytes.extend((frame.len() as u32 + 8).to_be_bytes());
-        bytes.extend(frame);
+        bytes.extend_from_slice(&frame);
     }
     let length = bytes.len() as u32;
     bytes[4..8].copy_from_slice(&length.to_be_bytes());
-    Ok(bytes)
+    Ok((bytes, frame))
 }

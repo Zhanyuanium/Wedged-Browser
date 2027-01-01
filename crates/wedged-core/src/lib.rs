@@ -3,7 +3,9 @@
 pub mod effects;
 pub mod frac_index;
 pub mod hlc;
+pub mod i18n;
 pub mod memory_policy;
+pub mod menus;
 pub mod model;
 pub mod omnibar;
 pub mod reducer;

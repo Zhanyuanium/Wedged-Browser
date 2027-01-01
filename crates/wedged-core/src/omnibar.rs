@@ -45,6 +45,7 @@ pub(crate) fn query(
     model: &Model,
     input: &str,
     limit: usize,
+    locale: crate::i18n::Locale,
 ) -> Result<Vec<OmniBarSuggestion>> {
     let q = input.trim();
     if q.is_empty() || limit == 0 {
@@ -68,7 +69,7 @@ pub(crate) fn query(
     push(
         "search".into(),
         Kind::WebSearch,
-        format!("Search \"{q}\""),
+        locale.text("address.searchFor").replace("{query}", q),
         search(model, q),
         50,
         None,
