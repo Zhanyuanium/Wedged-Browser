@@ -15,6 +15,62 @@ class MotionTest {
     private val ids = listOf("a", "b", "c", "d", "e")
     private fun controller() = BrowserMotionController().apply { bind(ids, "b", ids, "b") }
 
+    @Test fun bothStripAxesPublishTheFirstPixelBeyondSlopAndKeepSnapshotInSync() {
+        for (vertical in listOf(false, true)) {
+            val motion = controller()
+            assertNull(motion.activeFlight)
+            assertEquals(1f, motion.continuousSpaceIndex(ids.size, 1), 0f)
+            val site = DragSite(MotionTrack.Spaces, 40f, multiStep = true, verticalTrack = vertical)
+            val session = StageDragSession(motion, site, InputSource.Touch, 8f)
+            val step = if (vertical) Offset(0f, -3f) else Offset(-3f, 0f)
+            repeat(3) { session.onSample(step, (it + 1) * 8L, pressed = true, precision = false) }
+            assertEquals(1f / 40f, motion.progress, 1e-6f)
+            assertEquals(1.025f, motion.continuousSpaceIndex(ids.size, 1), 1e-6f)
+            assertEquals(motion.activeFlight, motion.flight.value)
+            session.onSample(step, 32L, pressed = true, precision = false)
+            assertEquals(4f / 40f, motion.progress, 1e-6f)
+            session.finish(Offset.Zero)
+            repeat(180) {
+                motion.advance(1f / 120)
+                assertEquals(motion.activeFlight, motion.flight.value)
+            }
+            assertNull(motion.activeFlight)
+        }
+    }
+
+    @Test fun liftedPanelFollowsEachPixelIncludingReversalThenTurnsWhileDocking() {
+        for (sign in listOf(-1f, 1f)) {
+            val motion = controller()
+            motion.syncAuxTargets(wide = true, collapsed = true, canGoForward = false)
+            val site = DragSite(MotionTrack.Tabs, 200f, pullDistance = 500f, pullSign = sign)
+            val session = StageDragSession(motion, site, InputSource.Touch, 8f)
+            session.onSample(Offset(0f, sign * 108f), 10L, pressed = true, precision = false)
+            assertEquals(100f, motion.drawerProgress * 500f, 0.001f)
+            assertFalse(motion.isMotionSettled)
+            session.onSample(Offset(0f, -sign * 20f), 20L, pressed = true, precision = false)
+            assertEquals(80f, motion.drawerProgress * 500f, 0.001f)
+            session.finish(Offset(0f, sign * 2200f))
+            repeat(180) { motion.advance(1f / 120) }
+            assertEquals(1f, motion.drawerProgress, 0f)
+            assertEquals(1f, motion.poseProgress, 0f)
+            assertTrue(motion.isMotionSettled)
+
+            motion.beginSidebarResize()
+            assertTrue(motion.dragSidebarTo(80f, collapsible = true))
+            assertEquals(1f, motion.drawerProgress, 0f)
+            assertFalse(motion.dragSidebarTo(380f, collapsible = true))
+            motion.endSidebarResize(collapsed = false)
+            repeat(12) { motion.advance(1f / 120) }
+            assertTrue(motion.poseProgress > 0f && motion.poseProgress < 1f)
+            assertEquals(1f - motion.poseProgress, motion.toolbarMorphProgress, 0.001f)
+            repeat(180) { motion.advance(1f / 120) }
+            assertEquals(0f, motion.poseProgress, 0f)
+            assertEquals(1f, motion.toolbarMorphProgress, 0f)
+            assertEquals(1f, motion.drawerProgress, 0f)
+            assertTrue(motion.isMotionSettled)
+        }
+    }
+
     @Test fun batchedSecondFlickStillAdvancesWhileHeldOrCancelledDragDoesNotAccelerate() {
         assertEquals(0f, releaseVelocity(0f, 760f, 400, true), 0f)
         assertEquals(0f, releaseVelocity(0f, 760f, 96, false), 0f)
@@ -381,8 +437,97 @@ class MotionTest {
         assertEquals(32f / 400f, motion.progress, 1e-6f)
     }
 
+    @Test fun reversingTheWheelReturnsToOriginEvenAtTheFirstSpace() {
+        for (origin in listOf("a", "b")) {
+            val motion = controller()
+            motion.bind(ids, "b", ids, origin)
+            motion.stepByWheel(MotionTrack.Spaces, 1)
+            repeat(6) { motion.advance(1f / 120) }
+            val before = motion.continuousSpaceIndex(ids.size, ids.indexOf(origin))
+            motion.stepByWheel(MotionTrack.Spaces, -1)
+            assertEquals(origin, motion.activeFlight?.targetId)
+            assertEquals(before, motion.continuousSpaceIndex(ids.size, ids.indexOf(origin)), 0.0001f)
+            repeat(180) { motion.advance(1f / 120) }
+            assertNull(motion.activeFlight)
+            assertTrue(motion.commits.tryReceive().isFailure)
+        }
+    }
+
+    @Test fun spacePagesFollowTheFingerAndKeepTheDestinationThroughAsyncCommit() {
+        val motion = controller()
+        motion.bind(ids, "b", ids, "b")
+        motion.begin(MotionTrack.Spaces, InputSource.Touch, 1, 400f)
+        fun offset(page: Int, active: Int = 1) = (page - motion.continuousSpaceIndex(ids.size, active)) * 400f
+        for ((delta, distance) in listOf(130f to 130f, -50f to 80f, 200f to 280f)) {
+            motion.drag(delta)
+            assertEquals(-400f - distance, offset(0), 0.001f)
+            assertEquals(-distance, offset(1), 0.001f)
+            assertEquals(400f - distance, offset(2), 0.001f)
+        }
+        motion.settle(0f)
+        repeat(150) { motion.advance(1f / 120) }
+        val event = motion.commits.tryReceive().getOrThrow()
+        assertEquals("c", event.id)
+        assertEquals(0f, offset(2), 0f)
+        motion.acknowledge(event, "c")
+        assertEquals(0f, offset(2), 0f)
+        motion.bind(ids, "b", ids, "c")
+        assertEquals(0f, offset(2, 2), 0f)
+    }
+
+    @Test fun fastSpaceDragStopsOnTheLastRealItem() {
+        val motion = controller()
+        motion.beginTrack(MotionTrack.Spaces, InputSource.Touch, 1, 40f, multiStep = true)
+        motion.drag(800f)
+        motion.settle(6000f)
+        repeat(180) { motion.advance(1f / 120) }
+        assertEquals(ids.last(), motion.commits.tryReceive().getOrThrow().id)
+    }
+
+    @Test fun interruptedCollapseLiftsWithoutSnappingThePanelOrRail() {
+        for (drag in listOf(false, true)) {
+            val motion = controller()
+            motion.syncAuxTargets(wide = true, collapsed = false, canGoForward = false)
+            motion.dragSidebarTo(380f, collapsible = true)
+            motion.endSidebarResize(collapsed = false)
+            repeat(180) { motion.advance(1f / 120) }
+            motion.syncAuxTargets(wide = true, collapsed = true, canGoForward = false)
+            repeat(6) { motion.advance(1f / 120) }
+            val before = motion.drawerProgress
+            assertTrue(before > 0.01f && before < 1f)
+            if (drag) motion.pull(before)
+            motion.settleDrawer(open = true)
+            assertEquals(0f, motion.poseProgress, 0f)
+            assertEquals(before, motion.drawerProgress, 0f)
+            repeat(6) { motion.advance(1f / 120) }
+            assertTrue(motion.poseProgress > 0f && motion.poseProgress < 1f)
+            val rail = motion.toolbarMorphProgress
+            motion.dock()
+            assertEquals(rail, motion.toolbarMorphProgress, 0f)
+            motion.syncAuxTargets(wide = true, collapsed = true, canGoForward = false)
+            motion.settleDrawer(open = true)
+            repeat(180) { motion.advance(1f / 120) }
+            assertEquals(1f, motion.poseProgress, 0f)
+            assertEquals(1f, motion.drawerProgress, 0f)
+            assertTrue(motion.isMotionSettled)
+        }
+    }
+
+    @Test fun restoreMinimizedKeepsItsFirstFrameAndReturnsBySpring() {
+        val motion = controller()
+        motion.onScroll(ScrollDelta(100f, 100, 500))
+        repeat(180) { motion.advance(1f / 120) }
+        assertEquals(1f, motion.shrink, 0f)
+        motion.restoreMinimized()
+        assertEquals(1f, motion.shrink, 0f)
+        repeat(6) { motion.advance(1f / 120) }
+        assertTrue(motion.shrink > 0f && motion.shrink < 1f)
+        repeat(180) { motion.advance(1f / 120) }
+        assertEquals(0f, motion.shrink, 0f)
+    }
+
     @Test fun multiSpaceStripDragAndNotchedWheelCrossTenPlusSpaces() {
-        val twelveSpaces = (1..12).map { "s$it" } + listOf(NEW_SPACE_SENTINEL_ID)
+        val twelveSpaces = (1..12).map { "s$it" }
         val motion = BrowserMotionController().apply { bind(ids, "b", twelveSpaces, "s2") }
 
         // Multi-space continuous drag across 5 spaces in one gesture on the Space strip (Doc 07 §4 & §8.6)
@@ -400,7 +545,10 @@ class MotionTest {
         assertEquals(1, notchedWheelStep(Offset(0f, 1f), verticalTrack = true))
         assertEquals(-1, notchedWheelStep(Offset(-1f, 0f), verticalTrack = false))
         motion.stepByWheel(MotionTrack.Spaces, 1)
-        repeat(6) { motion.advance(1f / 120) }
+        repeat(6) {
+            motion.advance(1f / 120)
+            motion.bind(ids, "b", twelveSpaces, "s7")
+        }
         motion.stepByWheel(MotionTrack.Spaces, 1) // rapid second notch mid-flight!
         repeat(140) { motion.advance(1f / 120) }
         assertEquals("s9", motion.commits.tryReceive().getOrThrow().id)

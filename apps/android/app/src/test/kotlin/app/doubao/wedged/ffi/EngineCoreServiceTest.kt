@@ -1,5 +1,6 @@
 package app.doubao.wedged.ffi
 
+import app.doubao.wedged.core.InstalledExtensionInfo
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CoroutineStart
@@ -9,6 +10,25 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class EngineCoreServiceTest {
+    @Test fun archiveUnpackingPublishesTheRefreshedExtensionList() = runBlocking {
+        val extension = InstalledExtensionInfo(
+            "sample", "Sample", "1", "", true, "root/sample",
+            hasBackground = false, targetProfile = "AndroidIsolated",
+        )
+        val initial = StubEngineClient.emptyView
+        val client = object : WedgedEngineClient by StubEngineClient(initial.copy(extensions = listOf(extension))) {
+            override fun unpackExtensionArchive(sourcePath: String, extensionsRootDir: String): ByteArray {
+                assertEquals("sample.zip", sourcePath)
+                assertEquals("root", extensionsRootDir)
+                return Wire.encode(extension)
+            }
+        }
+        val core = EngineCoreService(client, initial)
+        assertEquals(extension, core.unpackExtensionArchive("sample.zip", "root"))
+        assertEquals(listOf(extension), core.viewModel.value.extensions)
+        core.close()
+    }
+
     @Test fun parsedManifestUsesLargestPngAndPreservesNullTheme() {
         val manifest = """{"name":"Web","shortName":null,"startUrl":"https://example.org/",
             "scope":"https://example.org/","themeColor":null,"icons":[

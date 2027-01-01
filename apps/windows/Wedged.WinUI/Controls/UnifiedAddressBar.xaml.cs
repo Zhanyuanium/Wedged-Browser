@@ -21,6 +21,7 @@ public sealed partial class UnifiedAddressBar : UserControl
     private readonly List<OmniBarDisplayItem> _items = [];
     private readonly List<TabNodeSnapshot?> _sequence = [];
     private readonly TextBlock _measure = new() { FontSize = 14 };
+    private float _addressTextWidth;
     private readonly Microsoft.UI.Composition.Visual _resultsVisual;
     private readonly Microsoft.UI.Composition.Visual _gestureVisual;
     private Func<string, IReadOnlyList<OmniBarSuggestion>>? _queryProvider;
@@ -132,8 +133,14 @@ public sealed partial class UnifiedAddressBar : UserControl
         _sequence.Add(null);
         ActiveIndex = FindSwipeIndex(activeId);
         if (ActiveIndex < 0) ActiveIndex = _sequence.Count - 1;
-        _measure.Text = CapsuleFace.DisplayAddress(_sequence[ActiveIndex]);
-        AutomationProperties.SetName(GestureRegion, _measure.Text);
+        var text = CapsuleFace.DisplayAddress(_sequence[ActiveIndex]);
+        if (_measure.Text != text)
+        {
+            _measure.Text = text;
+            _measure.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+            _addressTextWidth = (float)Math.Ceiling(_measure.DesiredSize.Width);
+            AutomationProperties.SetName(GestureRegion, text);
+        }
     }
 
     internal TabNodeSnapshot? SwipeTabAt(int index) =>
@@ -141,11 +148,7 @@ public sealed partial class UnifiedAddressBar : UserControl
 
     internal int FindSwipeIndex(string? id) => _sequence.FindIndex(t => t?.Id == id);
 
-    public float MeasureCurrentAddressTextWidth()
-    {
-        _measure.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        return (float)Math.Ceiling(_measure.DesiredSize.Width);
-    }
+    public float CurrentAddressTextWidth => _addressTextWidth;
 
     internal void MoveMergedRow(Rect row, MergedRowScroll? scroll)
     {
@@ -170,16 +173,7 @@ public sealed partial class UnifiedAddressBar : UserControl
         }
         if (_scrollBinding == (row, x)) return;
 
-        using var follow = _gestureVisual.Compositor.CreateExpressionAnimation(
-            "Vector3(barX, Clamp(viewportTop + gravity + rowTop + scroller.Translation.Y, " +
-            "viewportTop, viewportTop + maxLocalY), 0)");
-        follow.SetReferenceParameter("scroller", row.Scroller);
-        follow.SetScalarParameter("barX", x);
-        follow.SetScalarParameter("viewportTop", (float)row.ViewportTopInStage);
-        follow.SetScalarParameter("gravity", (float)row.Gravity);
-        follow.SetScalarParameter("rowTop", (float)row.RowContentY);
-        follow.SetScalarParameter("maxLocalY", (float)Math.Max(0, row.ViewportHeight - row.RowHeight));
-        _gestureVisual.StartAnimation("Translation", follow);
+        row.Follow(_gestureVisual, x);
         _scrollBinding = (row, x);
     }
 

@@ -7,7 +7,6 @@ import androidx.compose.ui.text.input.TextFieldValue
 import app.doubao.wedged.core.*
 import app.doubao.wedged.localfiles.*
 import app.doubao.wedged.motion.BrowserMotionController
-import app.doubao.wedged.motion.NEW_SPACE_SENTINEL_ID
 import app.doubao.wedged.motion.NEW_TAB_SENTINEL_ID
 import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
@@ -89,7 +88,7 @@ internal fun buildTabSwipeSequence(space: Space?, activeTabId: String?): List<St
 }
 
 internal fun buildSpaceSwipeSequence(spaces: List<Space>): List<String> =
-    if (spaces.isEmpty()) emptyList() else spaces.map { it.id } + NEW_SPACE_SENTINEL_ID
+    spaces.map { it.id }
 
 /**
  * Ensures `address_bar.style` and `address_bar.position` appear in the Settings descriptor list
@@ -150,7 +149,9 @@ internal fun Space.hero(selected: String?): TabNode? = tabs.let { all ->
     all.firstOrNull { it.id == selected || it.isActive } ?: all.maxByOrNull { it.lastActiveUnixMs }
 }
 internal val BrowserViewModel.space get() = spaces.find { it.id == activeSpaceId }
-internal val BrowserViewModel.tab get() = space?.tabs?.find { it.id == activeTabId }
+internal val BrowserViewModel.tab get() = space?.let { current ->
+    current.pinnedTabs.find { it.id == activeTabId } ?: current.treeTabs.find { it.id == activeTabId }
+}
 
 internal sealed interface FloatingMenu {
     val anchor: BoxRect
@@ -161,10 +162,9 @@ internal sealed interface FloatingMenu {
 }
 
 internal enum class Panel(val label: String) {
-    Menu("Wedged"),
     Settings("设置"),
     Extensions("扩展"),
-    Projects("本地文件与项目"),
+    Downloads("下载内容"),
     Apps("Web 应用"),
     Shield("内容拦截"),
     History("历史记录"),
@@ -207,7 +207,7 @@ internal class BrowserSession(
     private var prefsMirror: SharedPreferences? = null
 
     // Integrated-mode docked active row bounds in root coordinates
-    var activeMergedRowBounds by mutableStateOf<BoxRect?>(null)
+    var mergedRowBounds by mutableStateOf<(() -> BoxRect?)?>(null)
 
     // Find in Page bar state
     var findVisible by mutableStateOf(false)
@@ -333,23 +333,25 @@ internal class BrowserSession(
         }
     }
 
+    private fun AutoCloseable.closeQuietly() {
+        try { close() } catch (_: Exception) {}
+    }
+
     fun replaceParentGrant(target: WebViewLease, registration: AutoCloseable, projectId: String? = null) {
         releaseExternalGrant(target)
-        parentGrants.put(target, ScopedGrant(target, registration, projectId))?.let {
-            runCatching { it.registration.close() }
-        }
+        parentGrants.put(target, ScopedGrant(target, registration, projectId))?.registration?.closeQuietly()
     }
 
     fun releaseParentGrant(target: WebViewLease) {
-        parentGrants.remove(target)?.let { runCatching { it.registration.close() } }
+        parentGrants.remove(target)?.registration?.closeQuietly()
     }
 
     fun replaceExternalGrant(target: WebViewLease, registration: AutoCloseable) {
-        externalGrants.put(target, registration)?.let { runCatching { it.close() } }
+        externalGrants.put(target, registration)?.closeQuietly()
     }
 
     fun releaseExternalGrant(target: WebViewLease) {
-        externalGrants.remove(target)?.let { runCatching { it.close() } }
+        externalGrants.remove(target)?.closeQuietly()
     }
 
     fun clearRevokedGrants(revokedIds: Set<String>): Set<WebViewLease> {
@@ -360,7 +362,7 @@ internal class BrowserSession(
             val (_, grant) = iterator.next()
             if (grant.projectId != null && grant.projectId in revokedIds) {
                 iterator.remove()
-                runCatching { grant.registration.close() }
+                grant.registration.closeQuietly()
                 if (parentDismissed?.first == grant.lease) parentDismissed = null
                 affected += grant.lease
             }
@@ -472,11 +474,14 @@ internal class BrowserSession(
 
     fun back() {
         when {
-            floatingMenu != null -> floatingMenu = null
+            floatingMenu != null -> {
+                val page = floatingMenu as? FloatingMenu.Page
+                floatingMenu = if (page?.fromMore == true) FloatingMenu.More(page.anchor) else null
+            }
             focused -> focused = false
             findVisible -> closeFindInPage()
             panel != null -> closePanel()
-            motion.drawerProgress > 0f -> {
+            motion.lifted && motion.drawerProgress > 0f -> {
                 motion.pull(motion.drawerProgress * (1f - motion.backProgress))
                 motion.settleDrawer(open = false)
             }
@@ -489,9 +494,9 @@ internal class BrowserSession(
         services.webViewHost?.navigate(target, action)
     }
 
-    fun choose(id: String, closeNarrowPanel: Boolean = true) {
+    fun choose(id: String) {
         floatingMenu = null
-        if (closeNarrowPanel) motion.settleDrawer(open = false)
+        motion.settleDrawer(open = false)
         if (id != model.activeTabId) perform { core.activateTab(id) }
     }
 

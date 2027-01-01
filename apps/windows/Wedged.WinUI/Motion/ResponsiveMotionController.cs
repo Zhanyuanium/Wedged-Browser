@@ -74,6 +74,8 @@ public sealed class ResponsiveMotionController : IDisposable
     private ChromeInputMode _inputMode = ChromeInputMode.Pointer;
 
     private float _panelOpenVal = 1f;
+    private float _liftedExpansion;
+    private bool _highStop;
     private Spring _panelOpenSpring;
 
     private float _sidebarWidthVal = DefaultSidebarWidthDip;
@@ -316,7 +318,7 @@ public sealed class ResponsiveMotionController : IDisposable
                 else SettleListSpaceSwipe(velocity);
             },
             () => _spaceSpring.Active && _gesture != ActiveGestureKind.StripSpaceScrub,
-            trackOnRoot: false);
+            trackOnRoot: true);
 
         _listPad = new TouchpadInput(
             _workspaceView.TabListSwipeRegion,
@@ -525,7 +527,7 @@ public sealed class ResponsiveMotionController : IDisposable
         UpdateVerticalToolbarTarget();
     }
 
-    public void TogglePanel() => SetPanelOpen(!IsPanelOpen);
+    public void TogglePanel() => SetPanelOpen(_isWide ? !IsSidebarDockedOpen : !_liftedPanelOpen);
 
     public void ToggleOrDockSidebar() => SetPanelOpen(!IsSidebarDockedOpen);
 
@@ -818,7 +820,8 @@ public sealed class ResponsiveMotionController : IDisposable
         Lift();
         _panelOpenSpring = default;
         _gesture = ActiveGestureKind.PanelVerticalPull;
-        _gestureStartValue = _panelOpenVal;
+        var (low, high) = LiftedStops();
+        _gestureStartValue = _panelOpenVal * low + _liftedExpansion * (high - low);
         ResetScrollShrinkWithSpring();
         EvaluateAndApplyFrame();
     }
@@ -826,24 +829,37 @@ public sealed class ResponsiveMotionController : IDisposable
     private void MovePanelVerticalPull(float upwardDistancePx)
     {
         if (_gesture != ActiveGestureKind.PanelVerticalPull) return;
-        var travel = Math.Max(1, (float)LastFrame.PanelBounds.Height);
-        // DragInput passes -dy (positive = dragging up). For Bottom position, dragging up opens (positive);
-        // for Top position, dragging down opens (negative upwardDistancePx -> invert sign!).
         var signed = _position == AddressBarPosition.Top ? -upwardDistancePx : upwardDistancePx;
-        _panelOpenVal = Math.Clamp(_gestureStartValue + signed / travel, 0, 1);
+        var (low, high) = LiftedStops();
+        ApplyTravel((_gestureStartValue + signed) / low, high / low);
         EvaluateAndApplyFrame();
+    }
+
+    private (float Low, float High) LiftedStops() => OnePanelGeometry.LiftedStops(
+        (float)_stageRoot!.ActualHeight, _position);
+
+    // One continuous distance in units of the low height. Above the first
+    // stop only the free edge moves. The toolbar and scrim are fully open.
+    private void ApplyTravel(float travel, float high)
+    {
+        _panelOpenVal = Math.Clamp(travel, 0, 1);
+        _liftedExpansion = high > 1 ? Math.Clamp((travel - 1) / (high - 1), 0, 1) : 0;
     }
 
     private void SettlePanelVerticalPull(float upwardVelocityPxPerSec)
     {
         if (_gesture != ActiveGestureKind.PanelVerticalPull) return;
         _gesture = ActiveGestureKind.None;
-        var travel = Math.Max(1, (float)LastFrame.PanelBounds.Height);
-        var signedVel = (_position == AddressBarPosition.Top ? -upwardVelocityPxPerSec : upwardVelocityPxPerSec) / travel;
-        var projected = _panelOpenVal + signedVel * 0.15f;
-        var open = projected > (_liftedPanelOpen ? 0.45f : 0.52f);
-        _liftedPanelOpen = open;
-        _panelOpenSpring = new Spring(_panelOpenVal, open ? 1f : 0f, signedVel);
+        var (low, high) = LiftedStops();
+        var velocity = (_position == AddressBarPosition.Top ? -upwardVelocityPxPerSec : upwardVelocityPxPerSec) / low;
+        var travel = _panelOpenVal + _liftedExpansion * (high / low - 1);
+        var projected = travel + velocity * 0.15f;
+        // A short opening flick stops low. A second pull or dragging past
+        // the low stop can reach the far edge in the same contact.
+        _highStop = high > low && (_liftedPanelOpen || travel > 1) && projected > (1 + high / low) / 2;
+        _liftedPanelOpen = projected > (_liftedPanelOpen ? 0.45f : 0.52f);
+        var target = _highStop ? high / low : _liftedPanelOpen ? 1 : 0;
+        _panelOpenSpring = new Spring(travel, target, velocity);
         EnsureLoop();
     }
 
@@ -858,6 +874,7 @@ public sealed class ResponsiveMotionController : IDisposable
 
     private void BeginListSpaceSwipe()
     {
+        CancelActiveTabScrub();
         var count = Math.Max(1, _workspaceView?.SpaceCount ?? 1);
         _spaceFlightTargetIndex = -1;
         _spaceSpring = default;
@@ -897,6 +914,7 @@ public sealed class ResponsiveMotionController : IDisposable
 
     private void OnStripScrubMoved(float continuousZ)
     {
+        CancelActiveTabScrub();
         _spaceSpring = default;
         _gesture = ActiveGestureKind.StripSpaceScrub;
         _spaceScrubActive = true;
@@ -943,6 +961,7 @@ public sealed class ResponsiveMotionController : IDisposable
     // Commit from the input event. Rendering only advances the resulting flight.
     private void StartSpaceFlight(int target, float velocity)
     {
+        CancelActiveTabScrub();
         _spaceFlightTargetIndex = target;
         _spaceSpring = new Spring(_spaceProgressVal, target, velocity);
         EnsureLoop();
@@ -957,7 +976,8 @@ public sealed class ResponsiveMotionController : IDisposable
         _workspaceView?.SetContinuousSpaceProgress(z);
         _horizontalStrip?.SetContinuousProgress(z);
         _verticalStrip?.SetContinuousProgress(z);
-        if (_spaceScrubActive) EvaluateAndApplyFrame();
+        if (_spaceScrubActive && PagingMergedRows != _pagingFaces)
+            EvaluateAndApplyFrame();
     }
 
     // =========================================================================
@@ -1023,7 +1043,14 @@ public sealed class ResponsiveMotionController : IDisposable
     private void AnimatePanelOpen(float target)
     {
         var speed = _panelOpenSpring.Speed;
-        _panelOpenSpring = new Spring(_panelOpenVal, target, speed);
+        var travel = _panelOpenVal;
+        if (_liftedExpansion > 0 && _panelPoseVal == 1 && !_panelPoseSpring.Active)
+        {
+            var (low, high) = LiftedStops();
+            travel += _liftedExpansion * (high / low - 1);
+        }
+        _highStop = false;
+        _panelOpenSpring = new Spring(travel, target, speed);
         EnsureLoop();
     }
 
@@ -1100,11 +1127,22 @@ public sealed class ResponsiveMotionController : IDisposable
 
     private void OnCompositionRendering(object? sender, object e)
     {
+        var pagingOnly = _spaceSpring.Active &&
+            !_panelOpenSpring.Active && !_panelPoseSpring.Active && !_sidebarWidthSpring.Active &&
+            !_verticalToolbarSpring.Active && !_forwardSpring.Active && !_editingSpring.Active &&
+            !_minimizedSpring.Active && !_rowHandoverDySpring.Active && !_tabSpring.Active;
         var active = false;
 
         if (_panelOpenSpring.Active)
         {
-            _panelOpenVal = _panelOpenSpring.Step(0.0008f);
+            var travel = _panelOpenSpring.Step(0.0008f);
+            if (_panelPoseVal == 1 && !_panelPoseSpring.Active)
+            {
+                var (low, high) = LiftedStops();
+                ApplyTravel(travel, high / low);
+                if (!_panelOpenSpring.Active && _highStop) _liftedExpansion = 1;
+            }
+            else _panelOpenVal = Math.Clamp(travel, 0, 1);
             active |= _panelOpenSpring.Active;
         }
 
@@ -1117,6 +1155,7 @@ public sealed class ResponsiveMotionController : IDisposable
         {
             _panelPoseVal = 1;
             _panelPoseSpring = default;
+            _liftedExpansion = 0;
         }
 
         if (_sidebarWidthSpring.Active)
@@ -1189,7 +1228,7 @@ public sealed class ResponsiveMotionController : IDisposable
             }
         }
 
-        EvaluateAndApplyFrame();
+        if (!pagingOnly || _pagingFaces != PagingMergedRows) EvaluateAndApplyFrame();
 
         if (!active && _gesture == ActiveGestureKind.None)
         {
@@ -1214,9 +1253,10 @@ public sealed class ResponsiveMotionController : IDisposable
         EvaluateAndApplyFrame();
     }
 
+    private bool _pagingFaces;
     private bool PagingMergedRows =>
         _style == AddressBarStyle.Integrated && _panelOpenVal > 0.95f && _editingVal < 0.05f &&
-        _workspaceView is not null && MathF.Abs(_spaceProgressVal - _workspaceView.ActiveSpaceIndex) > 0.005f;
+        (_spaceScrubActive || _spaceSpring.Active);
 
     private Rect? TryResolveActiveMergedRowInStage(bool includeDy = true)
     {
@@ -1289,9 +1329,10 @@ public sealed class ResponsiveMotionController : IDisposable
             ScrollMinimized: _minimizedVal,
             KeyboardHeight: _keyboardHeightDip,
             SuggestionsHeight: _addressBar.DesiredSuggestionsHeight,
-            MinimizedTextWidth: _addressBar.MeasureCurrentAddressTextWidth(),
+            MinimizedTextWidth: _addressBar.CurrentAddressTextWidth,
             PanelPose: _panelPoseVal,
-            IslandReveal: _islandReveal);
+            IslandReveal: _islandReveal,
+            LiftedExpansion: _liftedExpansion);
 
         var frame = OnePanelGeometry.Solve(in input);
         LastFrame = frame;
@@ -1300,9 +1341,7 @@ public sealed class ResponsiveMotionController : IDisposable
         Canvas.SetLeft(_panelBorder, frame.PanelBounds.X);
         Canvas.SetTop(_panelBorder, frame.PanelBounds.Y);
         SetSize(_panelBorder, frame.PanelBounds.Width, frame.PanelBounds.Height);
-        if (_workspaceView is not null && _workspaceView.Margin != frame.PanelPadding)
-            _workspaceView.Margin = frame.PanelPadding;
-        _workspaceView?.AnchorList(frame.ListMotion);
+        _workspaceView?.PlaceList(frame);
         if (TryResolveActiveMergedRowInStage() is { } mergedRow)
         {
             input = input with { ActiveMergedRowInStage = mergedRow };
@@ -1316,7 +1355,7 @@ public sealed class ResponsiveMotionController : IDisposable
 
         if (_verticalColumnTint is not null && _verticalColumnVisual is not null)
         {
-            _verticalColumnTint.Width = OnePanelGeometry.Column * frame.VerticalColumnOpacity;
+            _verticalColumnVisual.Scale = new Vector3(frame.VerticalColumnOpacity, 1, 1);
             _verticalColumnVisual.Opacity = frame.VerticalColumnOpacity;
             _verticalColumnTint.Visibility = frame.VerticalColumnOpacity > 0.005f ? Visibility.Visible : Visibility.Collapsed;
         }
@@ -1370,7 +1409,7 @@ public sealed class ResponsiveMotionController : IDisposable
         }
 
         // 4. Single Rounded-Rectangle Address Bar
-        var swap = PagingMergedRows;
+        var swap = _pagingFaces = PagingMergedRows;
         _workspaceView?.ShowMergedRows(swap, frame.IsEmbeddedFlat);
         var addressFrame = new AddressBarLayoutFrame(
             SlotBounds: frame.AddressBounds,

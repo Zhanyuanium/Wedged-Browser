@@ -190,7 +190,7 @@ public sealed partial class SpaceSwitcherStrip : UserControl
                     : new FontIcon { Glyph = space.IconGlyph, FontSize = 16 };
             }
 
-            var length = Vertical ? 38f : _compact ? OnePanelGeometry.RailItemWidth
+            var length = Vertical ? 42f : _compact ? OnePanelGeometry.RailItemWidth
                 : Math.Max(42f, (float)Math.Ceiling(names[i].DesiredSize.Width) + 26f);
             var button = new Button
             {
@@ -212,7 +212,7 @@ public sealed partial class SpaceSwitcherStrip : UserControl
             AddSlot(i, length, WedgedUiHelpers.ParseHexColor(space.AccentHex, Microsoft.UI.Colors.SteelBlue));
         }
 
-        var addLength = _compact ? 38f : 42f;
+        const float addLength = 42f;
         NewSpaceButton.Width = Vertical ? OnePanelGeometry.RailItemWidth : addLength;
         NewSpaceButton.Height = Vertical ? addLength : 42;
         AddSlot(count, addLength, count > 0 ? _colors[count - 1] : Microsoft.UI.Colors.SteelBlue);
@@ -241,16 +241,16 @@ public sealed partial class SpaceSwitcherStrip : UserControl
         var z = Math.Clamp(_progress, 0, _spaces.Count);
         var i = (int)z;
         var j = Math.Min(i + 1, _spaces.Count);
-        var size = Math.Clamp(float.Lerp(_lengths[i], _lengths[j], z - i) - (_compact ? 2 : 0),
-            0f, Math.Max(0f, length - 6f));
+        var size = Math.Clamp(float.Lerp(_lengths[i], _lengths[j], z - i),
+            0f, Math.Max(0f, length - (_compact ? 0 : 6f)));
         var mid = Vertical && _stripHeight > 0 ? _lensMid : length / 2;
         var translation = mid - CenterAt(_progress);
         _track.Properties.InsertVector3("Translation", Vertical
             ? new Vector3(0, translation, 0)
             : new Vector3(translation, 0, 0));
         CentralLens.VerticalAlignment = Vertical ? VerticalAlignment.Top : VerticalAlignment.Center;
-        CentralLens.Width = Vertical ? OnePanelGeometry.RailItemWidth - 6 : size;
-        CentralLens.Height = Vertical ? size : 36;
+        CentralLens.Width = Vertical ? OnePanelGeometry.RailItemWidth : size;
+        CentralLens.Height = Vertical ? size : 36 + 6 * _fold;
         _lens.Properties.InsertVector3("Translation", new Vector3(0, Vertical ? mid - size / 2 : 0, 0));
         var accent = _colors[(int)(z + 0.5f)];
         _accentBrush.Color = accent;

@@ -5,12 +5,12 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.OpenableColumns
 import androidx.webkit.WebViewFeature
+import app.doubao.wedged.BuildConfig
 import app.doubao.wedged.core.CoreService
 import app.doubao.wedged.core.DocumentScript
 import app.doubao.wedged.core.ExtensionHost
 import app.doubao.wedged.core.GetHandler
 import app.doubao.wedged.core.InstalledExtensionInfo
-import app.doubao.wedged.core.Navigation
 import app.doubao.wedged.core.SurfaceOwner
 import app.doubao.wedged.core.SurfaceRole
 import app.doubao.wedged.core.WebViewHost
@@ -74,6 +74,7 @@ class AndroidExtensionHost(
     )
     private val popupView = MutableStateFlow<WebViewLease?>(null)
     override val popup = popupView.asStateFlow()
+    override val supportsPackageImport: Boolean get() = BuildConfig.DIRECT_DIST
     override val supportsRemotePackageInstall: Boolean
         get() = ExtensionAcquisition.supportsRemoteInstall
 
@@ -128,7 +129,7 @@ class AndroidExtensionHost(
                 }
             }
             val before = core.viewModel.value.extensions
-            val record = core.installExtensionPackage(file.path, File(app.filesDir, "extensions").path)
+            val record = core.unpackExtensionArchive(file.path, File(app.filesDir, "extensions").path)
             check(record.targetProfile == "AndroidIsolated")
             serialized {
                 router.installed(record, before.find { it.extensionId == record.extensionId }?.version)
@@ -387,16 +388,13 @@ class AndroidExtensionHost(
         attached.values.forEach { it.close() }
         attached.clear()
         initialized = false
+        // Changing the isolated listeners of a live document can crash Chromium
+        // when it posts pagehide messages. Checkpoint the affected views and let
+        // BindSurface restore them with the new scripts installed before load.
+        tabs.filter(host::isCurrent).forEach { host.release(it) }
         dismissPopup()
         releaseBackground()
         loadPackages()
-        if (tabs.any(host::isCurrent)) ensureBackground()
-        tabs.filter(host::isCurrent).forEach(::bindTab)
-        val model = core.viewModel.value
-        val active = model.extensionTabs().firstOrNull { it.id == model.activeTabId } ?: return
-        if (!active.url.startsWith("https://") && !active.url.startsWith("http://")) return
-        val tab = attached.keys.firstOrNull { it.owner.id == active.id && host.isCurrent(it) } ?: return
-        host.navigate(tab, Navigation.Reload)
     }
 
     override suspend fun setEnabled(extensionId: String, enabled: Boolean) = serialized {

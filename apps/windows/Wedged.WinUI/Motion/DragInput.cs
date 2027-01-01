@@ -2,6 +2,7 @@ using System.Diagnostics;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
+using Wedged.WinUI.Controls;
 using Windows.Foundation;
 
 namespace Wedged.WinUI.Motion;
@@ -119,7 +120,8 @@ internal sealed class DragInput : IDisposable
             if (axis == DragAxis.None)
             {
                 // Yield vertical intent permanently to the native ScrollViewer.
-                if (Math.Abs(dy) > 8 && Math.Abs(dx) <= Math.Abs(dy) * 1.4f) Finish();
+                if (Math.Abs(dy) > 8 && Math.Abs(dx) <= Math.Abs(dy) * 1.4f)
+                    Finish();
                 return;
             }
 
@@ -138,11 +140,14 @@ internal sealed class DragInput : IDisposable
             // Buttons can synchronously raise CaptureLost during transfer.
             for (var node = _source; node != null && node != _region; node = VisualTreeHelper.GetParent(node))
             {
+                if (node is TabActionButton button) button.CancelTap();
                 if (node is UIElement child && child.PointerCaptures?.Any(p => p.PointerId == e.Pointer.PointerId) == true)
                     child.ReleasePointerCapture(e.Pointer);
             }
-            _region!.CancelDirectManipulations();
-            if (!_region.CapturePointer(e.Pointer))
+            // Cancel the ScrollViewer above the original row. The stationary
+            // capture surface is outside both the list and pin scrollers.
+            (_source as UIElement ?? _region!).CancelDirectManipulations();
+            if (!_region!.CapturePointer(e.Pointer))
             {
                 Finish();
                 return false;

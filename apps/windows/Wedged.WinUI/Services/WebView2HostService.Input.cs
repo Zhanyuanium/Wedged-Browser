@@ -111,11 +111,11 @@ internal sealed partial class WebView2HostService
 
     private void Forward(PointerRoutedEventArgs e, Contact kind, bool wheel)
     {
-        if (_active is not { } tab) return;
+        // The WinUI WebView2 bridge already forwarded its own routed input.
+        if (_active?.Controller is not { } controller) return;
         var point = e.GetCurrentPoint(_viewport);
         var p = point.Properties;
         var touch = point.PointerDeviceType == PointerDeviceType.Touch;
-        if (tab.Controller is not { } controller) return;
         if (kind == Contact.Down)
         {
             _viewport.Focus(FocusState.Pointer);

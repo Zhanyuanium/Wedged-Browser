@@ -485,7 +485,7 @@ fn platform_manifest_icons_and_uuid_reinstall() {
             "https://EXAMPLE.org:443/".into(),
         )
         .unwrap();
-    let manifest: Value = decode(parsed.clone());
+    let manifest: Value = decode(parsed);
     assert_eq!(manifest["icons"][0]["src"], "https://example.org/icon.png");
     assert_eq!(manifest["startUrl"], "https://example.org/app/");
     assert!(
@@ -496,7 +496,15 @@ fn platform_manifest_icons_and_uuid_reinstall() {
     let install = |data, platform: &str| {
         engine.prepare_pwa_install_for_platform(data, path(dir.path()), platform.into())
     };
-    let original: PwaAppInfo = decode(install(parsed, "windows").unwrap());
+    let mut offline = manifest;
+    offline["icons"][0]["src"] = json!(format!(
+        "data:image/png;base64,{}",
+        decode::<Value>(candidate())["iconPngBytes"]
+            .as_str()
+            .unwrap()
+    ));
+    let original: PwaAppInfo =
+        decode(install(offline.to_string().into_bytes(), "windows").unwrap());
     assert_eq!(
         uuid::Uuid::parse_str(&original.id)
             .unwrap()
@@ -903,5 +911,148 @@ fn address_bar_settings_roundtrip_over_ffi_wire() {
             .unwrap()
             .string_value,
         "top"
+    );
+}
+
+#[test]
+fn session_locale_settings_and_chrome_menus() {
+    let engine = WedgedEngine::open(":memory:".into(), None).unwrap();
+    let en: Value = decode(engine.get_ui_strings().unwrap());
+    assert_eq!(en["locale"], "en");
+    let before: Vec<SettingDescriptor> = decode(engine.get_settings().unwrap());
+    let other: BrowserViewModel = decode(
+        engine
+            .create_space("Personal".into(), "W".into(), "#123456".into())
+            .unwrap(),
+    );
+    assert_eq!(engine.set_locale("zh_Hans".into()).unwrap(), "zh-CN");
+    let zh: Value = decode(engine.get_ui_strings().unwrap());
+    assert_eq!(zh["strings"]["tab.new"], "新建标签页");
+    let vm: BrowserViewModel = decode(engine.get_view_model().unwrap());
+    assert_eq!(vm.spaces[0].name, "个人");
+    assert_eq!(vm.spaces[1].name, "Personal");
+    assert_eq!(vm.sync_pending_op_count, other.sync_pending_op_count);
+    let tab: TabNodeSnapshot = decode(
+        engine
+            .open_tab("about:blank".into(), None, None, true, true)
+            .unwrap(),
+    );
+    assert_eq!(tab.title, "新建标签页");
+    let menu: Vec<ContextMenuItem> = decode(engine.get_tab_context_menu(tab.id).unwrap());
+    assert_eq!(menu[0].action_id, "tab.pin");
+    assert_eq!(menu[0].label, "取消固定标签页");
+    assert_eq!(menu[3].children[0].label, "个人");
+    let settings: Vec<SettingDescriptor> = decode(engine.get_settings().unwrap());
+    assert_eq!(before.len(), settings.len());
+    for (a, b) in before.iter().zip(&settings) {
+        assert_eq!(a.key, b.key);
+        assert_eq!(a.string_value, b.string_value);
+        assert_eq!(a.choices, b.choices);
+        assert_eq!(b.choices.len(), b.choice_labels.len());
+        assert_ne!(a.section, b.section);
+        assert_ne!(a.title, b.title);
+        assert_ne!(a.description, b.description);
+    }
+    let skin = settings.iter().find(|s| s.key == ANDROID_SKIN).unwrap();
+    assert_eq!(skin.platforms, ["android"]);
+    assert_eq!(skin.choices, ["m3_expressive", "hyper_style"]);
+    assert_eq!(skin.string_value, "m3_expressive");
+    assert_eq!(skin.choice_labels[1], "Hyper 风格");
+    let context = json!({"platform":"windows","wide":true,"liftedOpen":true,"directDist":true});
+    let menus: Value = decode(
+        engine
+            .get_chrome_menus(context.to_string().into_bytes())
+            .unwrap(),
+    );
+    assert_eq!(menus["moreMenu"][0]["children"], menus["pageMenu"]);
+    assert_eq!(menus["moreMenu"][6]["label"], "打开侧边栏");
+    assert_eq!(
+        menus["pageMenu"][6]["visible"],
+        cfg!(feature = "direct-dist")
+    );
+    assert_eq!(engine.set_locale("fr".into()).unwrap(), "en");
+    assert_eq!(decode::<Value>(engine.get_ui_strings().unwrap()), en);
+}
+
+#[test]
+fn android_skin_accepts_only_profile_ids() {
+    let core = CoreRuntime::in_memory().unwrap();
+    for id in [
+        "hyper_style",
+        "m3_expressive",
+        "forest-1",
+        "custom:night_v2",
+        "custom:my.skin",
+    ] {
+        core.update_setting(ANDROID_SKIN, id).unwrap();
+        assert_eq!(core.get_setting(ANDROID_SKIN).unwrap().as_deref(), Some(id));
+    }
+    for id in [
+        "",
+        " ",
+        "custom:",
+        "custom:..",
+        "../x",
+        "custom:a/b",
+        r"custom:a\b",
+        "a b",
+        "https://site",
+        "a:b",
+        ".env",
+        "custom:foo..bar",
+    ] {
+        assert!(core.update_setting(ANDROID_SKIN, id).is_err(), "{id}");
+    }
+    assert_eq!(
+        core.get_setting(ANDROID_SKIN).unwrap().unwrap(),
+        "custom:my.skin"
+    );
+}
+
+#[test]
+fn favicon_wire_roundtrip() {
+    let engine = WedgedEngine::open(":memory:".into(), None).unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    let root = path(tmp.path());
+    let page = "https://example.org/app".to_string();
+    let cached = || {
+        decode::<Value>(
+            engine
+                .get_cached_favicon(page.clone(), root.clone())
+                .unwrap(),
+        )
+    };
+    assert_eq!(cached()["ok"], false);
+    let icon = format!(
+        "data:image/png;base64,{}",
+        decode::<Value>(candidate())["iconPngBytes"]
+            .as_str()
+            .unwrap()
+    );
+    let result: Value = decode(
+        engine
+            .resolve_site_favicon(
+                page.clone(),
+                json!([icon]).to_string().into_bytes(),
+                root.clone(),
+            )
+            .unwrap(),
+    );
+    assert_eq!(result["ok"], true);
+    assert_eq!(result["sourceUrl"], icon);
+    assert_eq!(result["width"], 1);
+    assert_eq!(result["height"], 1);
+    assert_eq!(cached()["path"], result["path"]);
+    let bytes = fs::read(result["path"].as_str().unwrap()).unwrap();
+    let result: Value = decode(
+        engine
+            .cache_favicon_bytes(page, bytes, Some("/private.png".into()), root)
+            .unwrap(),
+    );
+    assert_eq!(result["sourceUrl"], "/private.png");
+    assert!(
+        engine
+            .get_cached_favicon("file:///test".into(), path(tmp.path()))
+            .is_err()
     );
 }

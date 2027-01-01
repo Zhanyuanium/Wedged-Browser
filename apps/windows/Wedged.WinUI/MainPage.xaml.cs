@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
+using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Navigation;
@@ -46,6 +47,8 @@ public sealed partial class MainPage : Page
     private bool _platformInitialized;
     private bool? _lastEmbeddedFlatToolbar;
     private readonly ThemeShadow _sheetShadow = new();
+    private readonly Microsoft.UI.Composition.Visual _stageVisual;
+    private double _viewportLeft = -1;
     private readonly InputSystemCursor _resizeCursor = InputSystemCursor.Create(InputSystemCursorShape.SizeWestEast);
     private bool _gripHovered;
     private int _handoffVersion;
@@ -69,6 +72,8 @@ public sealed partial class MainPage : Page
     public MainPage()
     {
         InitializeComponent();
+        ElementCompositionPreview.SetIsTranslationEnabled(MainStageGrid, true);
+        _stageVisual = ElementCompositionPreview.GetElementVisual(MainStageGrid);
         _shellPointer = OnShellPointerObserved;
 
         _currentViewModel = CoreService.GetViewModel();
@@ -205,7 +210,7 @@ public sealed partial class MainPage : Page
         WorkspaceView.SetNewTabAutomationId("NewTabButton");
         WorkspaceView.LayoutGeometryChanged += () =>
         {
-            _motion.EvaluateAndApplyFrame();
+            if (_addressStyle == AddressBarStyle.Integrated) _motion.EvaluateAndApplyFrame();
             ScheduleNonClientRegionUpdate();
         };
         WorkspaceView.ScrollPositionChanged += () =>
@@ -323,11 +328,7 @@ public sealed partial class MainPage : Page
             var vm = CoreService.ActivateTab(targetTab.Id);
             if (vm.ActiveTabId != targetTab.Id) return false;
 
-            if (delta != 0)
-            {
-                IncomingPreview.Source = ParallaxStage.IncomingImage(delta);
-            }
-            _ = PresentIncomingTabAsync(vm, ++_handoffVersion);
+            _ = PresentIncomingTabAsync(vm, delta != 0 ? ParallaxStage.IncomingImage(delta) : null);
             return true;
         };
 
@@ -340,8 +341,7 @@ public sealed partial class MainPage : Page
             var targetSpace = spaces[spaceIdx];
             if (targetSpace.Id == _currentViewModel.ActiveSpaceId) return;
 
-            var vm = CoreService.SwitchSpace(targetSpace.Id);
-            await SyncActiveTabToWebViewAsync(vm);
+            await PresentSpaceAsync(CoreService.SwitchSpace(targetSpace.Id));
         };
 
         _motion.MotionSettled += () =>
@@ -357,11 +357,16 @@ public sealed partial class MainPage : Page
     // =========================================================================
     private void OnGeometryFrameApplied(OnePanelGeometryFrame frame)
     {
-        // Keep WebView2 backing visual 100% persistent; update left inset only when wide sidebar moves.
-        var targetLeft = Math.Max(0, Math.Round(frame.WebViewportBounds.X, 1));
-        if (Math.Abs(MainStageGrid.Margin.Left - targetLeft) > 0.2)
+        // Reflow the page once per sidebar transition. Slide a full-width
+        // viewport under the window clip until the sidebar reaches its dock.
+        var targetLeft = Math.Max(0, frame.WebViewportBounds.X);
+        var inset = frame.PanelPose == 0 && _motion.PanelOpenProgress == 1 ? targetLeft : 0;
+        if (targetLeft != _viewportLeft || MainStageGrid.Margin.Left != inset)
         {
-            MainStageGrid.Margin = new Thickness(targetLeft, 0, 0, 0);
+            _viewportLeft = targetLeft;
+            if (MainStageGrid.Margin.Left != inset)
+                MainStageGrid.Margin = new Thickness(inset, 0, 0, 0);
+            _stageVisual.Properties.InsertVector3("Translation", new System.Numerics.Vector3((float)(targetLeft - inset), 0, 0));
             WindowCaptionOverlayControl.UpdateSidebarClearance(targetLeft);
         }
 
@@ -445,7 +450,8 @@ public sealed partial class MainPage : Page
             var persistentHost = webViewHost.PersistentViewportHost;
             if (!ViewportHostSlot.Children.Contains(persistentHost))
             {
-                ViewportHostSlot.Children.Add(persistentHost);
+                // Keep the handoff image above both live surfaces until the target commits.
+                ViewportHostSlot.Children.Insert(0, persistentHost);
             }
             PreviewCanvasScroll.Visibility = Visibility.Collapsed;
             webViewHost.SetViewportCornerRadius(0f);
@@ -756,18 +762,19 @@ public sealed partial class MainPage : Page
 
     private static TabNodeSnapshot? FindActiveTab(BrowserViewModel vm)
     {
-        if (vm.ActiveTabId is not null)
-        {
-            foreach (var space in vm.Spaces)
-            {
-                var found = space.PinnedTabs.FirstOrDefault(t => t.Id == vm.ActiveTabId)
-                            ?? space.TreeTabs.FirstOrDefault(t => t.Id == vm.ActiveTabId);
-                if (found is not null) return found;
-            }
-        }
+        if (GetActiveSpace(vm) is not { } space) return null;
+        var tabs = space.TreeTabs.Concat(space.PinnedTabs);
+        return tabs.FirstOrDefault(t => t.Id == vm.ActiveTabId) ?? tabs.MaxBy(t => t.LastActiveUnixMs);
+    }
 
-        var activeSpace = GetActiveSpace(vm);
-        return activeSpace?.TreeTabs.FirstOrDefault() ?? activeSpace?.PinnedTabs.FirstOrDefault();
+    private async Task PresentSpaceAsync(BrowserViewModel vm)
+    {
+        if (FindActiveTab(vm) is not { } tab)
+        {
+            await OpenBlankTabAsync(focus: false);
+            return;
+        }
+        await PresentIncomingTabAsync(vm, ParallaxStage.CachedImage(tab.Id, PlatformServices?.WebViewHost));
     }
 
     private void OnPreviewUpdated(string id, byte[] bytes)
@@ -784,6 +791,7 @@ public sealed partial class MainPage : Page
         if (activeTab is not null && PlatformServices is not null)
         {
             await PlatformServices.WebViewHost.ActivateTabAsync(activeTab.Id, activeTab.Url);
+            if (_currentViewModel.ActiveTabId != activeTab.Id) return;
             if (_isDevToolsOpen)
             {
                 await PlatformServices.DevTools.OpenForTabAsync(activeTab.Id);
@@ -800,16 +808,14 @@ public sealed partial class MainPage : Page
     {
         var vm = CoreService.ActivateTab(tabId);
         if (closeLiftedPanel && _motion.IsLiftedPanelOpen) _motion.SetPanelOpen(false);
-        await SyncActiveTabToWebViewAsync(vm);
+        await PresentIncomingTabAsync(vm, ParallaxStage.CachedImage(tabId, PlatformServices?.WebViewHost));
     }
 
     private async Task OpenBlankTabAsync(bool focus = true)
     {
         if (focus && _motion.IsLiftedPanelOpen) _motion.SetPanelOpen(false);
         var created = CoreService.OpenTab("about:blank", _currentViewModel.ActiveSpaceId);
-        // Hide the outgoing live surface before the parallax transform resets.
-        IncomingPreview.Source = null;
-        await PresentIncomingTabAsync(_currentViewModel, ++_handoffVersion);
+        await PresentIncomingTabAsync(_currentViewModel, null);
         if (focus && _currentViewModel.ActiveTabId == created.Id && IsLoaded) FocusAddressBar();
     }
 
@@ -893,11 +899,10 @@ public sealed partial class MainPage : Page
         return template.Replace("{query}", Uri.EscapeDataString(trimmed), StringComparison.Ordinal);
     }
 
-    private async Task PresentIncomingTabAsync(BrowserViewModel vm, int version)
+    private async Task PresentIncomingTabAsync(BrowserViewModel vm, ImageSource? preview)
     {
-        if (PlatformServices == null) return;
-        var live = PlatformServices.WebViewHost.PersistentViewportHost;
-        live.Opacity = 0;
+        var version = ++_handoffVersion;
+        if (preview != null) IncomingPreview.Source = preview;
         try
         {
             await SyncActiveTabToWebViewAsync(vm);
@@ -908,11 +913,6 @@ public sealed partial class MainPage : Page
         }
         finally
         {
-            if (version == _handoffVersion) live.Opacity = 1;
-        }
-        if (IncomingPreview.Source is not null)
-        {
-            await Task.Delay(120);
             if (version == _handoffVersion) IncomingPreview.Source = null;
         }
     }
@@ -1037,7 +1037,8 @@ public sealed partial class MainPage : Page
     {
         var active = FindActiveTab(_currentViewModel);
         var pageState = new PageMenuState(active, _currentViewModel.Adblock);
-        var moreState = new MoreMenuState(pageState, _motion.IsPanelOpen, _motion.CanTogglePanel);
+        var moreState = new MoreMenuState(pageState, _motion.IsWideMode,
+            _motion.IsWideMode ? _motion.IsSidebarDockedOpen : _motion.IsLiftedPanelOpen, _motion.CanTogglePanel);
         var flyout = BrowserMenus.CreateMoreMenuFlyout(moreState, BuildMenuActions());
         TrackFlyout(flyout);
         flyout.Placement = _motion.IsVerticalToolbar
@@ -1206,7 +1207,7 @@ public sealed partial class MainPage : Page
                 name = $"{WedgedStrings.NewSpace} {_currentViewModel.Spaces.Count + 1}";
             }
             flyout.Hide();
-            CoreService.CreateSpace(name, "", selectedAccent);
+            _ = PresentSpaceAsync(CoreService.CreateSpace(name, "", selectedAccent));
         }
 
         createBtn.Click += (_, _) => Commit();

@@ -111,6 +111,10 @@ public sealed partial class ParallaxViewportStage : UserControl
     internal ImageSource? IncomingImage(int delta) =>
         (delta > 0 ? NextPreviewImage : PrevPreviewImage).Source;
 
+    internal ImageSource? CachedImage(string id, IWebViewHostService? host) =>
+        _decoded.TryGetValue(id, out var entry) && entry.Bytes == host?.GetCachedTabPreview(id)
+            ? entry.Image : null;
+
     public void BeginScrub(
         TabNodeSnapshot? prevTab,
         TabNodeSnapshot? nextTab,
@@ -232,7 +236,7 @@ public sealed partial class ParallaxViewportStage : UserControl
 
     private void ShowPreview(TabNodeSnapshot? tab, Image image, IWebViewHostService? host)
     {
-        if (tab == null || host?.GetCachedTabPreviewPng(tab.Id) is not { Length: > 0 } bytes) return;
+        if (tab == null || host?.GetCachedTabPreview(tab.Id) is not { Length: > 0 } bytes) return;
         if (_decoded.TryGetValue(tab.Id, out var cached) && cached.Bytes == bytes)
             SetPreview(image, cached.Image);
         else
@@ -246,20 +250,20 @@ public sealed partial class ParallaxViewportStage : UserControl
     }
 
     // Compare the actual capture, since two scroll positions share a URL.
-    internal async Task WarmAsync(string id, byte[] pngBytes, IWebViewHostService host)
+    internal async Task WarmAsync(string id, byte[] bytes, IWebViewHostService host)
     {
         var generation = _generation;
         try
         {
             using var stream = new InMemoryRandomAccessStream();
-            await stream.WriteAsync(pngBytes.AsBuffer());
+            await stream.WriteAsync(bytes.AsBuffer());
             stream.Seek(0);
             var bitmap = new BitmapImage();
             await bitmap.SetSourceAsync(stream);
-            if (generation != _generation || host.GetCachedTabPreviewPng(id) != pngBytes) return;
+            if (generation != _generation || host.GetCachedTabPreview(id) != bytes) return;
             _decoded.Remove(id);
             if (_decoded.Count >= 5) _decoded.Remove(_decoded.Keys.First());
-            _decoded.Add(id, (pngBytes, bitmap));
+            _decoded.Add(id, (bytes, bitmap));
             if (_prevId == id) SetPreview(PrevPreviewImage, bitmap);
             if (_nextId == id) SetPreview(NextPreviewImage, bitmap);
         }

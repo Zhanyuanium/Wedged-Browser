@@ -6,14 +6,24 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.os.Bundle
+import android.view.WindowManager
+import android.widget.Toast
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -21,15 +31,19 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
 import app.doubao.wedged.MainActivity
 import app.doubao.wedged.R
 import app.doubao.wedged.WedgedApplication
 import app.doubao.wedged.core.*
 import java.util.UUID
+import kotlin.math.ceil
 import kotlinx.coroutines.*
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
@@ -105,8 +119,14 @@ internal class PwaLeaseGuard(
                 false
             }
         }
-        if (closeImmediately) {
-            runCatching { registration.close() }
+        if (closeImmediately) closeRegistration(registration)
+    }
+
+    private fun closeRegistration(registration: AutoCloseable) {
+        try {
+            registration.close()
+        } catch (_: Exception) {
+            // A failed unregistration must not prevent release of the remaining handles or lease.
         }
     }
 
@@ -120,9 +140,7 @@ internal class PwaLeaseGuard(
             toRelease = current
             current = null
         }
-        for (registration in toClose) {
-            runCatching { registration.close() }
-        }
+        toClose.forEach(::closeRegistration)
         if (toRelease != null) {
             releaseLease(toRelease)
         }
@@ -151,13 +169,27 @@ class PwaStandaloneActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.auto(Color.TRANSPARENT, Color.TRANSPARENT),
+        )
+        window.isNavigationBarContrastEnforced = false
+        window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+        }
         lifecycleScope.launch {
             try {
                 val incoming = intent
                 val id = requireNotNull(incoming?.getStringExtra(EXTRA_ID))
                 require(incoming.data == launchIntent(this@PwaStandaloneActivity, id).data)
                 services = (application as WedgedApplication).services()
+                launch {
+                    repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                        services.downloads?.notifications?.collect { message ->
+                            Toast.makeText(this@PwaStandaloneActivity, message, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
                 val service = checkNotNull(services.pwa as? AndroidPwaService)
                 val host = checkNotNull(services.webViewHost)
                 val app = service.resolve(id)
@@ -179,7 +211,15 @@ class PwaStandaloneActivity : ComponentActivity() {
                             }
                             MaterialTheme(colorScheme = colors) {
                                 Surface(Modifier.fillMaxSize()) {
-                                    host.Viewport(view, Modifier.fillMaxSize().safeDrawingPadding()) {}
+                                    val bars = WindowInsets.systemBars.union(WindowInsets.displayCutout)
+                                    val density = LocalDensity.current
+                                    val topDp = ceil(bars.getTop(density) / density.density).toInt()
+                                    val bottomDp = ceil(bars.getBottom(density) / density.density).toInt()
+                                    LaunchedEffect(view, topDp, bottomDp) {
+                                        host.updateViewportClearance(view, topDp, bottomDp)
+                                    }
+                                    val horizontalCutout = WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
+                                    host.Viewport(view, Modifier.fillMaxSize().windowInsetsPadding(horizontalCutout)) {}
                                     if (ask.value) AlertDialog(
                                         onDismissRequest = { completePermission(false) },
                                         text = { Text("允许 $origin 在前台发送通知？") },
@@ -238,7 +278,7 @@ class PwaStandaloneActivity : ComponentActivity() {
               if(outside(location)) { window.stop(); WedgedRoute.postMessage(location.href); return; }
               document.addEventListener('click', e => {
                 const a=e.target.closest?.('a[href]');
-                if(a && outside(new URL(a.href,location.href))) {
+                if(a && !a.hasAttribute('download') && outside(new URL(a.href,location.href))) {
                   e.preventDefault(); WedgedRoute.postMessage(a.href);
                 }
               }, true);

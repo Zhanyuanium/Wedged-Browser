@@ -6,7 +6,11 @@
     <!-- A stationary input surface survives pane switches and width changes. -->
     <Grid x:Name="SpacePagingClipHost" Background="Transparent">
         <Grid>
-            <Grid x:Name="SpacePagingTrack" />
+            <!-- The fade samples a stationary viewport. All moving content,
+                 including pinned rows and merged faces, shares one transform. -->
+            <Grid x:Name="PagingViewport">
+                <Grid x:Name="SpacePagingTrack" />
+            </Grid>
         </Grid>
         <Grid x:Name="PagingEdges" IsHitTestVisible="False" />
     </Grid>
