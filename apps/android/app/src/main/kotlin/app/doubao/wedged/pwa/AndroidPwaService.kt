@@ -69,7 +69,10 @@ class AndroidPwaService(context: Context, private val core: CoreService, interna
 
     override suspend fun install(candidate: PwaManifestCandidate): PwaAppInfo {
         require(withinScope(candidate.startUrl, candidate.scope, candidate.startUrl))
-        return core.preparePwaInstall(candidate, icons.absolutePath)
+        return core.preparePwaInstall(
+            candidate.copy(faviconCacheDir = app.cacheDir.resolve("favicons/$profile").absolutePath),
+            icons.absolutePath,
+        )
     }
 
     internal suspend fun resolve(id: String): PwaAppInfo {
@@ -89,6 +92,10 @@ class AndroidPwaService(context: Context, private val core: CoreService, interna
             .setIcon(icon)
             .setIntent(launchIntent(app, pwaId))
             .build()
+        if (pinState(pwaId) == PinState.Confirmed) {
+            ShortcutManagerCompat.updateShortcuts(app, listOf(shortcut))
+            return@withContext PinState.Confirmed
+        }
         if (ShortcutManagerCompat.requestPinShortcut(app, shortcut, null)) {
             requests.edit().putBoolean(key, true).apply()
         }

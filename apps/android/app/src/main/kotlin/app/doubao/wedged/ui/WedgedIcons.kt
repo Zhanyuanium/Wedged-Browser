@@ -1,30 +1,27 @@
 package app.doubao.wedged.ui
 
-import androidx.compose.foundation.background
-import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
+import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.PathBuilder
 import androidx.compose.ui.graphics.vector.path
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import app.doubao.wedged.WedgedApplication
 import app.doubao.wedged.core.TabNode
+import app.doubao.wedged.core.Ui
+import app.doubao.wedged.ffi.siteOrigin
 import java.net.URI
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
@@ -647,8 +644,8 @@ internal fun formatDisplayAddress(url: String?, localLabel: String?): String {
     if (raw.isBlank() || raw == "about:blank") return ""
     raw.toHttpUrlOrNull()?.let { parsed ->
         if (isInternalLocalVirtualHost(parsed.host)) {
-            if (parsed.host.startsWith("single-", ignoreCase = true)) return "本地文件"
-            return parsed.pathSegments.lastOrNull { it.isNotBlank() } ?: "本地文件"
+            if (parsed.host.startsWith("single-", ignoreCase = true)) return Ui["file.openLocal"]
+            return parsed.pathSegments.lastOrNull { it.isNotBlank() } ?: Ui["file.openLocal"]
         }
         val host = parsed.host.removePrefix("www.")
         val name = if (':' in host) "[$host]" else host
@@ -665,17 +662,7 @@ internal fun TabNode.displayTitle(shortAddress: String): String =
             it == url.removePrefix("https://").removePrefix("http://") ||
             it.contains(".local.androidplatform.net", ignoreCase = true) ||
             it.equals("local.androidplatform.net", ignoreCase = true)
-    } ?: shortAddress.ifBlank { "新标签页" }
-
-private val BADGE_PALETTE = listOf(
-    Color(0xFF3F67C6),
-    Color(0xFF2B8A57),
-    Color(0xFFC06C2B),
-    Color(0xFF8355C4),
-    Color(0xFFC44577),
-    Color(0xFF1F879B),
-    Color(0xFF7B6B2B),
-)
+    } ?: shortAddress.ifBlank { Ui["tab.new"] }
 
 /**
  * Renders the site badge inside tab rows, pinned tiles, and the address bar.
@@ -693,7 +680,7 @@ internal fun SiteBadge(
     if (insecure) {
         Icon(
             imageVector = WedgedIcons.Warning,
-            contentDescription = "Not secure",
+            contentDescription = Ui["address.notSecure"],
             tint = MaterialTheme.colorScheme.error,
             modifier = modifier.size(size),
         )
@@ -708,33 +695,19 @@ internal fun SiteBadge(
         )
         return
     }
-    val host = url.toHttpUrlOrNull()?.host?.takeUnless(::isInternalLocalVirtualHost)?.removePrefix("www.").orEmpty()
-    val seedSource = host.ifBlank { title }
-    val initial = seedSource.firstOrNull { it.isLetterOrDigit() }?.uppercaseChar()?.toString()
-    if (initial == null) {
-        Icon(
-            imageVector = WedgedIcons.Language,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-            modifier = modifier.size(size - 2.dp),
-        )
-        return
+    val origin = remember(url) { siteOrigin(url) }
+    val store = (LocalContext.current.applicationContext as WedgedApplication).siteIcons
+    val description = title.ifBlank { Ui["a11y.siteIcon"] }
+    val bitmap = key(origin) {
+        remember(origin) { origin?.let(store::observe) }?.collectAsState(null)?.value
     }
-    val color = BADGE_PALETTE[(seedSource.hashCode() and 0x7FFFFFFF) % BADGE_PALETTE.size]
-    val fg = if (color.luminance() > 0.48f) Color(0xFF14161A) else Color.White
-    Box(
-        modifier = modifier
-            .size(size)
-            .clip(RoundedCornerShape(6.dp))
-            .background(color),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(
-            text = initial,
-            color = fg,
-            fontSize = 11.sp,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-        )
+    val effects = MaterialTheme.motionScheme.fastEffectsSpec<Float>()
+    androidx.compose.animation.Crossfade(bitmap, modifier.size(size), effects) { image ->
+        if (image == null) {
+            Icon(WedgedIcons.Language, description, Modifier.size(size),
+                tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        } else {
+            Image(image.asImageBitmap(), description, Modifier.size(size))
+        }
     }
 }

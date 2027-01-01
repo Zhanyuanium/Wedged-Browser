@@ -1,3 +1,4 @@
+import { text as ui } from "./ui.js";
 import { byId, el, group, icon, report } from "./ui.js";
 import { loadProperties } from "./console.js";
 
@@ -23,9 +24,9 @@ export function sources(call, on, showPanel) {
 
   function controls() {
     execution.disabled = !enabled;
-    execution.replaceChildren(icon(paused ? "resume" : "pause"), paused ? "Resume" : "Pause");
+    execution.replaceChildren(icon(paused ? "resume" : "pause"), paused ? ui("downloads.resume") : ui("downloads.pause"));
     for (const button of steps) button.disabled = !paused || !enabled;
-    byId("debugState").textContent = paused ? "Paused · " + paused.reason : enabled ? "Running" : "";
+    byId("debugState").textContent = paused ? ui("downloads.paused") + " · " + paused.reason : enabled ? ui("common.enabled") : "";
   }
 
   execution.onclick = () => call(paused ? "Debugger.resume" : "Debugger.pause").catch(report);
@@ -36,7 +37,7 @@ export function sources(call, on, showPanel) {
   function addScript(info) {
     if (scripts.has(info.scriptId)) return;
     const { scriptId, url, startLine = 0, startColumn = 0 } = info;
-    const name = url ? fileName(url) + " · " + url : "Anonymous script " + scriptId;
+    const name = url ? fileName(url) + " · " + url : "script:" + scriptId;
     const option = el("option", name + (startLine || startColumn ? " · " + (startLine + 1) : ""));
     option.value = scriptId;
     picker.append(option);
@@ -93,7 +94,7 @@ export function sources(call, on, showPanel) {
       const number = el("button", String(line + 1));
       number.disabled = pending.has(key);
       number.setAttribute("aria-pressed", String(breakpoints.has(key)));
-      number.setAttribute("aria-label", "Breakpoint at line " + (line + 1));
+      number.setAttribute("aria-label", "Debugger.setBreakpoint · " + (line + 1));
       number.onclick = () => toggleBreakpoint(line);
       row.append(number, lines[i]);
       rows.append(row);
@@ -118,7 +119,7 @@ export function sources(call, on, showPanel) {
     picker.value = target.scriptId;
     if (script !== target) {
       script = target;
-      clearSource("Loading source…");
+      clearSource(ui("common.loading"));
       try {
         const { scriptSource } = await call("Debugger.getScriptSource", { scriptId: target.scriptId });
         if (script !== target) return;
@@ -174,7 +175,7 @@ export function sources(call, on, showPanel) {
     stack.replaceChildren();
     for (const item of event.callFrames) {
       const { scriptId, lineNumber, columnNumber } = item.location;
-      const url = scripts.get(scriptId)?.url || item.url || "Script " + scriptId;
+      const url = scripts.get(scriptId)?.url || item.url || "script:" + scriptId;
       const button = el("button", (item.functionName || "(anonymous)") + " · " +
         fileName(url) + ":" + (lineNumber + 1) + ":" + (columnNumber + 1));
       button.title = url;
@@ -201,11 +202,11 @@ export function sources(call, on, showPanel) {
     for (const key of breakpoints.keys()) {
       if (key.startsWith("script:")) breakpoints.delete(key);
     }
-    const placeholder = el("option", "Select a script");
+    const placeholder = el("option", ui("devtools.sources"));
     placeholder.value = "";
     placeholder.disabled = placeholder.selected = true;
     picker.replaceChildren(placeholder);
-    clearSource("Choose a loaded script to inspect its source.");
+    clearSource(ui("devtools.sources"));
     resume();
   }
   // URL breakpoints survive navigation in the same debugger session.

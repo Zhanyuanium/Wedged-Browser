@@ -8,7 +8,6 @@ import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.core.SpringSpec
 import androidx.compose.foundation.*
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -22,7 +21,9 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.preferredFrameRate
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
+import app.doubao.wedged.WedgedApplication
 import app.doubao.wedged.core.*
+import app.doubao.wedged.core.Ui
 import app.doubao.wedged.localfiles.AndroidLocalDocuments
 import app.doubao.wedged.localfiles.OpenRequest
 import app.doubao.wedged.motion.*
@@ -45,8 +46,7 @@ internal fun BrowserScreen(
     pending: ReceiveChannel<OpenRequest>,
 ) {
     val context = LocalContext.current
-    val colors = if (isSystemInDarkTheme()) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
-    val expressive = remember { MotionScheme.expressive() }
+    val skins = (context.applicationContext as WedgedApplication).skins
     key(services, profile) {
         val scope = rememberCoroutineScope()
         val motion = remember {
@@ -56,13 +56,13 @@ internal fun BrowserScreen(
         }
         val projection = services.core.viewModel.collectAsState()
         val session = remember {
-            BrowserSession(services, profile, motion, scope, projection, documents).also { s ->
+            BrowserSession(services, profile, motion, scope, projection, documents, skins).also { s ->
                 val prefs = context.getSharedPreferences("wedged_chrome_prefs_$profile", Context.MODE_PRIVATE)
                 s.attachPreferencesMirror(prefs)
             }
         }
-        LaunchedEffect(session) {
-            try { session.refreshSettingsFromCore() } catch (_: Exception) {}
+        LaunchedEffect(session, Ui.locale) {
+            try { session.refreshSettingsFromCore() } catch (e: Exception) { session.report(e) }
         }
         LaunchedEffect(session, pending) {
             for (request in pending) {
@@ -77,7 +77,7 @@ internal fun BrowserScreen(
                 }
             }
         }
-        MaterialTheme(colorScheme = colors, motionScheme = expressive) {
+        BrowserTheme(skins.active) {
             Surface(
                 modifier = modifier.fillMaxSize().preferredFrameRate(120f),
                 color = MaterialTheme.colorScheme.background,
@@ -192,12 +192,10 @@ private fun BrowserSession.Window(candidate: PwaManifestCandidate?) {
 
         val activeTab = model.tab
         val label = localLabel(activeTab)
-        val displayAddr = remember(activeTab?.url, label) {
-            formatDisplayAddress(activeTab?.url, label).ifBlank { "输入网址或搜索" }
+        val displayAddr = remember(activeTab?.url, label, Ui.locale) {
+            formatDisplayAddress(activeTab?.url, label).ifBlank { Ui["address.placeholder"] }
         }
-        val textStyle = remember(activeTab?.url, label) {
-            addressTextStyle(isInsecureWebUrl(activeTab?.url, label != null))
-        }
+        val textStyle = addressTextStyle(isInsecureWebUrl(activeTab?.url, label != null))
         val addressTextWidthPx = remember(displayAddr, textStyle, textMeasurer) {
             textMeasurer.measure(displayAddr, style = textStyle, maxLines = 1).size.width.toFloat()
         }
@@ -311,7 +309,7 @@ private fun BrowserSession.Window(candidate: PwaManifestCandidate?) {
             Pages(stage, swipeTabs, center, inspecting = panel == Panel.Inspector)
             ChromeLayer(stage, frame, selectedSpace, swipeTabs, center) { measuredSuggestionsHeightPx = it }
             if (activeTab != null && activeTab.url != "about:blank") {
-                StatusBarProtection(services.webViewHost, current(), stage)
+                StatusBarProtection(stage)
             }
             Panels(stage, candidate)
 
@@ -320,10 +318,10 @@ private fun BrowserSession.Window(candidate: PwaManifestCandidate?) {
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .statusBarsPadding()
-                        .padding(top = 12.dp),
-                    shape = RoundedCornerShape(20.dp),
+                        .padding(top = 16.dp),
+                    shape = MaterialTheme.shapes.large,
                     color = MaterialTheme.colorScheme.inverseSurface,
-                    shadowElevation = 6.dp,
+                    shadowElevation = skin.elevation.dp,
                 ) {
                     Text(
                         text = text,
@@ -339,8 +337,8 @@ private fun BrowserSession.Window(candidate: PwaManifestCandidate?) {
                     modifier = Modifier
                         .align(Alignment.TopCenter)
                         .statusBarsPadding()
-                        .padding(12.dp),
-                    action = { TextButton({ error = null }) { Text("关闭") } },
+                        .padding(16.dp),
+                    action = { TextButton({ error = null }) { Text(Ui["common.close"]) } },
                 ) { Text(message) }
             }
         }

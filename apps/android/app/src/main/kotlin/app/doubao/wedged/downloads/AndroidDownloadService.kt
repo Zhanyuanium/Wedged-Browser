@@ -20,6 +20,7 @@ import app.doubao.wedged.PROFILE
 import app.doubao.wedged.core.DownloadRecord
 import app.doubao.wedged.core.DownloadService
 import app.doubao.wedged.core.DownloadState
+import app.doubao.wedged.core.Ui
 import java.io.File
 import java.util.Base64
 import java.util.UUID
@@ -139,26 +140,11 @@ private fun systemState(status: Int): DownloadState = when (status) {
 
 internal fun downloadFailureReason(state: DownloadState, reason: Int): String? {
     if (state != DownloadState.Failed) return null
-    return when (reason) {
-        DownloadManager.ERROR_INSUFFICIENT_SPACE -> "存储空间不足"
-        DownloadManager.ERROR_DEVICE_NOT_FOUND -> "存储设备不可用"
-        DownloadManager.ERROR_FILE_ALREADY_EXISTS -> "文件已存在"
-        DownloadManager.ERROR_FILE_ERROR -> "无法写入文件"
-        DownloadManager.ERROR_CANNOT_RESUME -> "无法续传，请重新下载"
-        DownloadManager.ERROR_HTTP_DATA_ERROR -> "网络数据错误"
-        DownloadManager.ERROR_TOO_MANY_REDIRECTS -> "重定向次数过多"
-        DownloadManager.ERROR_UNHANDLED_HTTP_CODE -> "服务器返回了无法处理的 HTTP 响应"
-        in 400..599 -> "HTTP 错误 $reason"
-        else -> "下载失败，请稍后重试"
-    }
+    return reason.toString()
 }
 
-internal fun downloadPauseReason(reason: Int) = when (reason) {
-    DownloadManager.PAUSED_WAITING_FOR_NETWORK -> "等待网络连接"
-    DownloadManager.PAUSED_QUEUED_FOR_WIFI -> "等待 Wi-Fi 连接"
-    DownloadManager.PAUSED_WAITING_TO_RETRY -> "等待重试"
-    else -> "下载已暂停"
-}
+// Keep system reason codes as data so persisted records survive a language change.
+internal fun downloadPauseReason(reason: Int) = Ui["downloads.paused"] + " · " + reason
 
 // Persist the public record only. Request headers and inline data never enter preferences.
 internal fun encodeDownloads(records: List<DownloadRecord>): String = buildJsonArray {
@@ -272,15 +258,15 @@ internal class AndroidDownloadService(private val context: Context) : DownloadSe
                 id = result.getOrNull()?.toString() ?: UUID.randomUUID().toString(),
                 fileName = name, url = url, mimeType = mimeType, bytesDownloaded = 0, totalBytes = -1,
                 state = if (result.isSuccess) DownloadState.Queued else DownloadState.Failed,
-                failureReason = if (result.isFailure) "无法启动系统下载" else null,
+                failureReason = null,
                 createdAtMillis = System.currentTimeMillis(),
             )
             publish(listOf(item) + records.value)
             if (result.isFailure) {
-                events.tryEmit("下载失败: $name")
+                events.tryEmit(Ui["downloads.failed"] + " · $name")
                 return@launch
             }
-            events.tryEmit("已开始下载: $name")
+            events.tryEmit(Ui["downloads.active"] + " · $name")
             startPolling()
         }
     }
@@ -327,8 +313,8 @@ internal class AndroidDownloadService(private val context: Context) : DownloadSe
         publish(updated, persist = stateChanged)
         for (item in results.values) {
             when (item.state) {
-                DownloadState.Succeeded -> events.tryEmit("下载完成: ${item.fileName}")
-                DownloadState.Failed -> events.tryEmit("下载失败: ${item.fileName}")
+                DownloadState.Succeeded -> events.tryEmit(Ui["downloads.completed"] + " · ${item.fileName}")
+                DownloadState.Failed -> events.tryEmit(Ui["downloads.failed"] + " · ${item.fileName}")
                 else -> Unit
             }
         }
@@ -353,15 +339,11 @@ internal class AndroidDownloadService(private val context: Context) : DownloadSe
                 bytesDownloaded = if (result.isSuccess) size else 0L, totalBytes = size,
                 state = if (result.isSuccess) DownloadState.Succeeded else DownloadState.Failed,
                 localUri = result.getOrNull()?.toString(),
-                failureReason = when {
-                    payload.isFailure -> "无法解析下载数据"
-                    result.isFailure -> "无法保存文件"
-                    else -> null
-                },
+                failureReason = null,
                 createdAtMillis = System.currentTimeMillis(),
             )
             publish(listOf(saved) + records.value)
-            events.tryEmit(if (result.isSuccess) "下载完成: $name" else "下载失败: $name")
+            events.tryEmit(if (result.isSuccess) Ui["downloads.completed"] + " · $name" else Ui["downloads.failed"] + " · $name")
             saved
         }
     }.await()
@@ -435,7 +417,7 @@ internal class AndroidDownloadService(private val context: Context) : DownloadSe
                     }
                     if (stillActive) manager.remove(systemId)
                 } catch (_: RuntimeException) {
-                    events.tryEmit("无法取消下载: ${item.fileName}")
+                    events.tryEmit(Ui["downloads.failed"] + " · ${item.fileName}")
                     return@launch
                 }
             }

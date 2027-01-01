@@ -10,8 +10,8 @@ import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -28,9 +28,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -38,13 +38,15 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
-import kotlin.math.roundToInt
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import app.doubao.wedged.BuildConfig
 import app.doubao.wedged.core.*
+import app.doubao.wedged.core.Ui
 import app.doubao.wedged.devtools.AndroidDevToolsService
 import app.doubao.wedged.localfiles.DocumentSource
+import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
@@ -57,20 +59,10 @@ internal fun BrowserSession.Panels(
         if (uri != null) perform { openIncoming(DocumentSource.Location(uri.toString())) }
     }
 
-    // Background PWA manifest discovery for the current page
-    val pwa = services.pwa
     val activePage = current()
-    val activeUrl = model.tab?.url
-    var discoveredPwa by remember(activePage, activeUrl) { mutableStateOf<PwaManifestCandidate?>(null) }
-    LaunchedEffect(activePage, activeUrl, candidate, model.tab?.isLoading) {
-        if (candidate == null && activePage != null && activeUrl != null && pwa != null && model.tab?.isLoading == false) {
-            try {
-                val link = services.webViewHost?.manifestLink(activePage, activeUrl) ?: return@LaunchedEffect
-                discoveredPwa = pwa.discover(activeUrl, link)
-            } catch (_: Exception) {}
-        }
+    val effectivePwaCandidate = candidate ?: activePage?.let {
+        services.webViewHost?.manifest(it)?.collectAsState()?.value
     }
-    val effectivePwaCandidate = candidate ?: discoveredPwa
 
     Box(Modifier.fillMaxSize()) {
         // Recover inaccessible documents through the single-file picker.
@@ -91,10 +83,10 @@ internal fun BrowserSession.Panels(
                     ),
                     contentAlignment = Alignment.BottomCenter,
                 ) {
-                    FilledTonalButton(onClick = { filePicker.launch(arrayOf("*/*")) }) {
+                    SkinButton(onClick = { filePicker.launch(arrayOf("*/*")) }) {
                         Icon(WedgedIcons.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
                         Spacer(Modifier.width(8.dp))
-                        Text("选择文件打开")
+                        Text(Ui["file.choose"])
                     }
                 }
             }
@@ -109,7 +101,7 @@ internal fun BrowserSession.Panels(
             enter = slideInVertically(spatial) { -it } + fadeIn(effects),
             exit = slideOutVertically(spatial) { -it } + fadeOut(effects),
         ) {
-            FindInPageBar(stage, Modifier.statusBarsPadding().padding(horizontal = 14.dp, vertical = 8.dp))
+            FindInPageBar(stage, Modifier.statusBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp))
         }
 
         FloatingMenuOverlay(stage, effectivePwaCandidate) {
@@ -148,7 +140,7 @@ internal fun BrowserSession.Panels(
         AnimatedVisibility(
             visible = selected != null,
             modifier = Modifier.align(if (stage.wide) Alignment.CenterEnd else Alignment.BottomCenter)
-                .safeDrawingPadding().imePadding().padding(12.dp),
+                .safeDrawingPadding().imePadding().padding(16.dp),
             enter = enter + scaleIn(scaleSpec, initialScale = scale) + fadeIn(effects),
             exit = exit + scaleOut(scaleSpec, targetScale = scale) + fadeOut(effects),
         ) {
@@ -161,9 +153,9 @@ internal fun BrowserSession.Panels(
                         if (stage.wide) translationX = size.width * distance
                         else translationY = size.height * distance
                     },
-                shape = RoundedCornerShape(28.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shadowElevation = 10.dp,
+                shape = MaterialTheme.shapes.extraLarge,
+                color = skin.components.dialog.color(),
+                shadowElevation = skin.elevation.dp,
             ) {
                 AnimatedContent(
                     targetState = checkNotNull(displayed),
@@ -194,19 +186,19 @@ private fun panelTransition(
 
 @Composable
 private fun BrowserSession.PanelContent(selected: Panel, candidate: PwaManifestCandidate?) {
-    Column(Modifier.fillMaxSize().padding(horizontal = 20.dp, vertical = 16.dp)) {
+    Column(Modifier.fillMaxSize().padding(16.dp)) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(bottom = 10.dp),
+            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
-                text = selected.label,
+                text = Ui[selected.key],
                 modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
             )
             FilledTonalIconButton(onClick = ::closePanel, modifier = Modifier.size(36.dp)) {
-                Icon(WedgedIcons.Close, contentDescription = "关闭", modifier = Modifier.size(18.dp))
+                Icon(WedgedIcons.Close, contentDescription = Ui["common.close"], modifier = Modifier.size(18.dp))
             }
         }
 
@@ -220,7 +212,7 @@ private fun BrowserSession.PanelContent(selected: Panel, candidate: PwaManifestC
             val scroll = rememberScrollState()
             Column(
                 modifier = Modifier.weight(1f).fillMaxWidth().verticalEdgeDissolve(scroll).verticalScroll(scroll),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 when (selected) {
                     Panel.Settings -> Settings()
@@ -246,7 +238,7 @@ private fun BrowserSession.FloatingMenuOverlay(
     val menu = retainDuringExit(floatingMenu)
     val context = LocalContext.current
     val anchor = menu?.anchor ?: BoxRect(0f, 0f, 0f, 0f)
-    val margin = 10f * stage.density
+    val margin = 16f * stage.density
     val width = 244f * stage.density
     val x = (anchor.centerX - width / 2f).coerceIn(margin, (stage.width - width - margin).coerceAtLeast(margin))
     val below = anchor.centerY < stage.height * 0.48f
@@ -279,9 +271,9 @@ private fun BrowserSession.FloatingMenuOverlay(
     ) {
         Surface(
             modifier = Modifier.requiredWidth(244.dp).heightIn(max = maxHeight),
-            shape = RoundedCornerShape(22.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shadowElevation = 10.dp,
+            shape = MaterialTheme.shapes.large,
+            color = skin.components.menu.color(),
+            shadowElevation = skin.elevation.dp,
         ) {
             AnimatedContent(
                 targetState = checkNotNull(menu),
@@ -290,11 +282,11 @@ private fun BrowserSession.FloatingMenuOverlay(
             ) { page ->
                 val scroll = rememberScrollState()
                 Column(
-                    Modifier.fillMaxWidth().verticalEdgeDissolve(scroll).verticalScroll(scroll).padding(6.dp),
+                    Modifier.fillMaxWidth().verticalEdgeDissolve(scroll).verticalScroll(scroll).padding(8.dp),
                 ) {
                     when (page) {
-                        is FloatingMenu.Page -> PageMenuContent(page.anchor, page.fromMore, pwaCandidate, context)
-                        is FloatingMenu.More -> MoreMenuContent(stage, page.anchor, onOpenFilePicker)
+                        is FloatingMenu.Page, is FloatingMenu.More ->
+                            ChromeMenu(stage, page, pwaCandidate, context, onOpenFilePicker)
                         is FloatingMenu.BackHistory -> BackHistoryMenuContent()
                         is FloatingMenu.TabContext -> TabContextMenuContent(page.tabId)
                     }
@@ -304,202 +296,105 @@ private fun BrowserSession.FloatingMenuOverlay(
     }
 }
 
-/**
- * Doc 07 §6 Page Menu:
- * Share · Copy Link · Pin Tab ▏ Find in Page · Content Blocking · Extensions · Install as Web App ▏ Developer Tools
- */
 @Composable
-private fun BrowserSession.PageMenuContent(
-    anchor: BoxRect,
-    fromMore: Boolean,
-    pwaCandidate: PwaManifestCandidate?,
+private fun BrowserSession.ChromeMenu(
+    stage: Stage,
+    page: FloatingMenu,
+    candidate: PwaManifestCandidate?,
     context: Context,
+    openFile: () -> Unit,
 ) {
     val tab = model.tab
-    val lease = current()
-    val rawUrl = localLabel(tab) ?: tab?.url.orEmpty()
-    val shareableUrl = tab?.url?.takeUnless { it.isBlank() || it == "about:blank" }
-    val copyableText = rawUrl.takeUnless { it.isBlank() || it == "about:blank" }
-
-    if (fromMore) {
-        MenuRow(
-            title = "返回更多菜单",
-            leadingIcon = WedgedIcons.ArrowBack,
-            onClick = { floatingMenu = FloatingMenu.More(anchor) },
-        )
-        MenuDivider()
+    val url = tab?.url?.takeUnless { it.isBlank() || it == "about:blank" }
+    val local = localLabel(tab)
+    val request = ChromeContext(
+        wide = stage.wide, sidebarOpen = stage.wide && !collapsed,
+        liftedOpen = stage.lifted && motion.drawerProgress > .5f,
+        sidebarCollapsible = sidebarCollapsible, hasTab = tab != null,
+        isPinned = tab?.isPinned == true, hasUrl = url != null,
+        canShare = url != null && local == null && !tab.isLocalProject,
+        canInstallPwa = services.pwa != null && candidate != null,
+        canDevtools = services.devTools != null && current() != null,
+        directDist = BuildConfig.DIRECT_DIST,
+        hasExtensions = model.extensions.isNotEmpty(), hasPwaApps = model.pwaApps.isNotEmpty(),
+    )
+    var tree by remember { mutableStateOf<ChromeMenus?>(null) }
+    LaunchedEffect(request, Ui.locale) {
+        try { tree = core.chromeMenus(request) } catch (e: Exception) { report(e) }
     }
-
-    MenuRow(
-        title = "分享",
-        leadingIcon = WedgedIcons.Share,
-        enabled = shareableUrl != null,
-        onClick = {
-            floatingMenu = null
-            if (shareableUrl != null) {
-                val subject = tab.title
-                val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                    type = "text/plain"
-                    putExtra(Intent.EXTRA_SUBJECT, subject)
-                    putExtra(Intent.EXTRA_TEXT, shareableUrl)
+    val menus = tree ?: return
+    val entries = when {
+        page is FloatingMenu.More -> menus.moreMenu
+        page is FloatingMenu.Page && page.fromMore -> {
+            MenuRow(Ui["menu.more"], WedgedIcons.ArrowBack, onClick = ::back)
+            MenuDivider()
+            menus.moreMenu.first { it.id == "more.thisPage" }.children
+        }
+        else -> menus.pageMenu
+    }
+    for (entry in entries) {
+        if (!entry.visible) continue
+        if (entry.isSeparator) {
+            MenuDivider()
+            continue
+        }
+        val icon = when (entry.id) {
+            "page.share" -> WedgedIcons.Share
+            "page.copyLink" -> WedgedIcons.ContentCopy
+            "tab.pin" -> WedgedIcons.PushPin
+            "page.find" -> WedgedIcons.Search
+            "page.contentBlocking" -> WedgedIcons.Shield
+            "page.extensions" -> WedgedIcons.Extension
+            "page.installPwa", "more.webApps" -> WedgedIcons.InstallMobile
+            "page.devtools" -> WedgedIcons.Code
+            "more.privateWindow" -> WedgedIcons.VisibilityOff
+            "more.history" -> WedgedIcons.History
+            "more.downloads" -> WedgedIcons.Download
+            "more.settings" -> WedgedIcons.Settings
+            "more.openFile" -> WedgedIcons.Folder
+            "more.thisPage" -> WedgedIcons.Language
+            else -> WedgedIcons.ViewSidebar
+        }
+        MenuRow(
+            title = entry.label, leadingIcon = icon,
+            enabled = entry.enabled && entry.id != "more.privateWindow" &&
+                (entry.id != "page.find" || current() != null),
+            trailingIcon = when {
+                entry.children.isNotEmpty() -> WedgedIcons.ChevronRight
+                entry.id == "tab.pin" && request.isPinned -> WedgedIcons.Check
+                else -> null
+            },
+            onClick = {
+                floatingMenu = null
+                when (entry.id) {
+                    "more.thisPage" -> floatingMenu = FloatingMenu.Page(page.anchor, fromMore = true)
+                    "page.share" -> perform {
+                        val send = Intent(Intent.ACTION_SEND).setType("text/plain")
+                            .putExtra(Intent.EXTRA_SUBJECT, tab?.title)
+                            .putExtra(Intent.EXTRA_TEXT, url)
+                        context.startActivity(Intent.createChooser(send, entry.label))
+                    }
+                    "page.copyLink" -> {
+                        context.getSystemService(ClipboardManager::class.java)
+                            ?.setPrimaryClip(ClipData.newPlainText(entry.label, local ?: url))
+                        infoBanner = Ui["page.linkCopied"]
+                    }
+                    "tab.pin" -> if (tab != null) perform { core.togglePinTab(tab.id) }
+                    "page.find" -> openFindInPage()
+                    "page.contentBlocking" -> panel = Panel.Shield
+                    "page.extensions" -> panel = Panel.Extensions
+                    "page.installPwa", "more.webApps" -> panel = Panel.Apps
+                    "page.devtools" -> panel = Panel.Inspector
+                    "more.history" -> panel = Panel.History
+                    "more.downloads" -> panel = Panel.Downloads
+                    "more.openFile" -> openFile()
+                    "more.openSidebar", "more.closeSidebar", "more.openTabList", "more.closeTabList" ->
+                        toggleTabPanel(stage.wide)
+                    "more.settings" -> panel = Panel.Settings
                 }
-                try {
-                    context.startActivity(
-                        Intent.createChooser(shareIntent, subject.ifBlank { "分享链接" })
-                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
-                    )
-                } catch (e: Exception) {
-                    report(e)
-                }
-            }
-        },
-    )
-    MenuRow(
-        title = "复制链接",
-        leadingIcon = WedgedIcons.ContentCopy,
-        enabled = copyableText != null,
-        onClick = {
-            floatingMenu = null
-            if (copyableText != null) {
-                val clipboard = context.getSystemService(ClipboardManager::class.java)
-                clipboard?.setPrimaryClip(ClipData.newPlainText("URL", copyableText))
-                infoBanner = "已复制链接"
-            }
-        },
-    )
-    MenuRow(
-        title = if (tab?.isPinned == true) "取消固定标签页" else "固定标签页",
-        leadingIcon = WedgedIcons.PushPin,
-        trailingIcon = if (tab?.isPinned == true) WedgedIcons.Check else null,
-        enabled = tab != null,
-        onClick = {
-            floatingMenu = null
-            if (tab != null) perform { core.togglePinTab(tab.id) }
-        },
-    )
-
-    MenuDivider()
-
-    MenuRow(
-        title = "在页面中查找",
-        leadingIcon = WedgedIcons.Search,
-        enabled = lease != null,
-        onClick = { openFindInPage() },
-    )
-    MenuRow(
-        title = "内容拦截",
-        leadingIcon = WedgedIcons.Shield,
-        trailingText = if (model.adblock.enabled && !model.adblock.currentSiteAllowlisted) "已开启" else "已关闭",
-        onClick = {
-            floatingMenu = null
-            panel = Panel.Shield
-        },
-    )
-    val enabledExtCount = model.extensions.count { it.enabled }
-    MenuRow(
-        title = "扩展",
-        leadingIcon = WedgedIcons.Extension,
-        trailingText = if (enabledExtCount > 0) enabledExtCount.toString() else null,
-        trailingIcon = WedgedIcons.ChevronRight,
-        onClick = {
-            floatingMenu = null
-            panel = Panel.Extensions
-        },
-    )
-    MenuRow(
-        title = "安装为 Web App",
-        leadingIcon = WedgedIcons.InstallMobile,
-        trailingText = if (pwaCandidate != null) "可安装" else null,
-        enabled = services.pwa != null && (pwaCandidate != null || model.pwaApps.isNotEmpty()),
-        onClick = {
-            floatingMenu = null
-            panel = Panel.Apps
-        },
-    )
-
-    MenuDivider()
-
-    MenuRow(
-        title = "开发者工具",
-        leadingIcon = WedgedIcons.Code,
-        enabled = services.devTools != null && lease != null,
-        onClick = {
-            floatingMenu = null
-            panel = Panel.Inspector
-        },
-    )
-}
-
-/**
- * Doc 07 §6 More Menu:
- * This Page -> | Private Window · History · Downloads (+ Android Local Files tail) | Open / Close Tab List · Settings
- */
-@Composable
-private fun BrowserSession.MoreMenuContent(
-    stage: Stage,
-    anchor: BoxRect,
-    onOpenFilePicker: () -> Unit,
-) {
-    MenuRow(
-        title = "此页面",
-        leadingIcon = WedgedIcons.Language,
-        trailingIcon = WedgedIcons.ChevronRight,
-        onClick = { floatingMenu = FloatingMenu.Page(anchor, fromMore = true) },
-    )
-
-    MenuDivider()
-
-    // Unavailable actions are explicitly disabled per Doc 07 §6 ("Never ship an entry that does nothing")
-    MenuRow(
-        title = "无痕窗口",
-        leadingIcon = WedgedIcons.VisibilityOff,
-        enabled = false,
-        onClick = {},
-    )
-    MenuRow(
-        title = "历史记录",
-        leadingIcon = WedgedIcons.History,
-        onClick = {
-            floatingMenu = null
-            panel = Panel.History
-        },
-    )
-    MenuRow(
-        title = "下载内容",
-        leadingIcon = WedgedIcons.Download,
-        onClick = {
-            floatingMenu = null
-            panel = Panel.Downloads
-        },
-    )
-    MenuRow(
-        title = "打开本地文件",
-        leadingIcon = WedgedIcons.Folder,
-        onClick = onOpenFilePicker,
-    )
-    MenuDivider()
-
-    val isPanelOpen = if (stage.wide) !collapsed else motion.drawerProgress > 0.5f
-    val canTogglePanel = !stage.wide || collapsed || sidebarCollapsible
-    MenuRow(
-        title = when {
-            stage.wide && collapsed -> "展开侧边栏"
-            stage.wide -> "收起侧边栏"
-            isPanelOpen -> "收起标签页"
-            else -> "展开标签页"
-        },
-        leadingIcon = WedgedIcons.ViewSidebar,
-        enabled = canTogglePanel,
-        onClick = { toggleTabPanel(stage.wide) },
-    )
-    MenuRow(
-        title = "设置",
-        leadingIcon = WedgedIcons.Settings,
-        onClick = {
-            floatingMenu = null
-            panel = Panel.Settings
-        },
-    )
+            },
+        )
+    }
 }
 
 @Composable
@@ -511,7 +406,7 @@ private fun BrowserSession.BackHistoryMenuContent() {
     }
     if (lease != null && tab?.canGoForward == true) {
         MenuRow(
-            title = "前进",
+            title = Ui["nav.forward"],
             leadingIcon = WedgedIcons.ArrowForward,
             onClick = {
                 floatingMenu = null
@@ -523,7 +418,7 @@ private fun BrowserSession.BackHistoryMenuContent() {
     val navigableHistory = history.filter { !it.isCurrent }
     if (navigableHistory.isEmpty() && tab?.canGoForward != true) {
         MenuRow(
-            title = "没有更多历史",
+            title = Ui["history.noMore"],
             leadingIcon = WedgedIcons.History,
             enabled = false,
             onClick = {},
@@ -544,9 +439,9 @@ private fun BrowserSession.BackHistoryMenuContent() {
 
 @Composable
 private fun BrowserSession.TabContextMenuContent(tabId: String) {
-    var items by remember(tabId) { mutableStateOf<List<ContextMenuItem>?>(null) }
-    var moveSubmenu by remember(tabId) { mutableStateOf<List<ContextMenuItem>?>(null) }
-    LaunchedEffect(tabId) {
+    var items by remember(tabId, Ui.locale) { mutableStateOf<List<ContextMenuItem>?>(null) }
+    var moveSubmenu by remember(tabId, Ui.locale) { mutableStateOf<List<ContextMenuItem>?>(null) }
+    LaunchedEffect(tabId, Ui.locale) {
         runCatching { core.getTabContextMenu(tabId) }
             .onSuccess { items = it }
             .onFailure { items = emptyList() }
@@ -556,7 +451,7 @@ private fun BrowserSession.TabContextMenuContent(tabId: String) {
     val submenu = moveSubmenu
     if (submenu != null) {
         MenuRow(
-            title = "返回",
+            title = Ui["nav.back"],
             leadingIcon = WedgedIcons.ArrowBack,
             onClick = { moveSubmenu = null },
         )
@@ -582,15 +477,7 @@ private fun BrowserSession.TabContextMenuContent(tabId: String) {
             MenuDivider()
             continue
         }
-        val label = when (item.actionId) {
-            "tab.pin" -> if (targetTab?.isPinned == true) "取消固定标签页" else "固定标签页"
-            "tab.duplicate" -> "复制标签页"
-            "tab.suspend" -> "立即休眠标签页"
-            "tab.move" -> "移动到其他空间"
-            "tab.devtools" -> "开发者工具"
-            "tab.close" -> "关闭标签页"
-            else -> item.label
-        }
+        val label = item.label
         val icon = when (item.actionId) {
             "tab.pin" -> WedgedIcons.PushPin
             "tab.duplicate" -> WedgedIcons.ContentCopy
@@ -634,7 +521,7 @@ private fun BrowserSession.TabContextMenuContent(tabId: String) {
 @Composable
 private fun MenuDivider() {
     HorizontalDivider(
-        modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
         color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
     )
 }
@@ -652,11 +539,11 @@ private fun MenuRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
+            .clip(MaterialTheme.shapes.small)
             .then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 12.dp, vertical = 10.dp),
+            .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Icon(
             imageVector = leadingIcon,
@@ -704,12 +591,12 @@ private fun BrowserSession.FindInPageBar(
             .padding(start = if (stage.wide && !collapsed) with(LocalDensity.current) { stage.panelWidthPx.toDp() } else 0.dp)
             .widthIn(max = 460.dp)
             .fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
+        shape = MaterialTheme.shapes.medium,
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shadowElevation = 6.dp,
+        shadowElevation = skin.elevation.dp,
     ) {
         Row(
-            modifier = Modifier.padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -722,7 +609,7 @@ private fun BrowserSession.FindInPageBar(
             Box(Modifier.weight(1f), contentAlignment = Alignment.CenterStart) {
                 if (findQuery.isEmpty()) {
                     Text(
-                        text = "在页面中查找",
+                        text = Ui["find.placeholder"],
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -743,7 +630,9 @@ private fun BrowserSession.FindInPageBar(
                 )
             }
             if (findQuery.isNotEmpty()) {
-                val countText = if (findTotalCount > 0) "${findActiveOrdinal + 1}/$findTotalCount" else "0/0"
+                val countText = if (findTotalCount > 0)
+                    Ui.format("find.count", "current" to findActiveOrdinal + 1, "total" to findTotalCount)
+                else Ui["find.noMatches"]
                 Text(
                     text = countText,
                     style = MaterialTheme.typography.labelMedium,
@@ -755,20 +644,20 @@ private fun BrowserSession.FindInPageBar(
                 enabled = findTotalCount > 0,
                 modifier = Modifier.size(34.dp),
             ) {
-                Icon(WedgedIcons.ChevronUp, contentDescription = "上一个匹配项", modifier = Modifier.size(18.dp))
+                Icon(WedgedIcons.ChevronUp, contentDescription = Ui["find.previous"], modifier = Modifier.size(18.dp))
             }
             IconButton(
                 onClick = { current()?.let { services.webViewHost?.findNextInPage(it, true) } },
                 enabled = findTotalCount > 0,
                 modifier = Modifier.size(34.dp),
             ) {
-                Icon(WedgedIcons.ChevronDown, contentDescription = "下一个匹配项", modifier = Modifier.size(18.dp))
+                Icon(WedgedIcons.ChevronDown, contentDescription = Ui["find.next"], modifier = Modifier.size(18.dp))
             }
             IconButton(
                 onClick = ::closeFindInPage,
                 modifier = Modifier.size(34.dp),
             ) {
-                Icon(WedgedIcons.Close, contentDescription = "关闭查找", modifier = Modifier.size(18.dp))
+                Icon(WedgedIcons.Close, contentDescription = Ui["find.close"], modifier = Modifier.size(18.dp))
             }
         }
     }
@@ -781,7 +670,7 @@ private fun BrowserSession.HistoryPanel() {
         if (lease != null) services.webViewHost?.backForwardHistory(lease).orEmpty() else emptyList()
     }
     var indexedHistory by remember { mutableStateOf<List<OmniBarSuggestion>>(emptyList()) }
-    LaunchedEffect(Unit) {
+    LaunchedEffect(Ui.locale) {
         runCatching { core.queryOmniBar("", 30) }
             .onSuccess { list ->
                 indexedHistory = list.filter {
@@ -792,40 +681,15 @@ private fun BrowserSession.HistoryPanel() {
 
     if (backForward.isNotEmpty()) {
         Text(
-            text = "当前标签页导航历史",
+            text = Ui["a11y.activeTab"],
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.primary,
         )
-        backForward.forEach { entry ->
-            Surface(
-                onClick = {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            backForward.forEachIndexed { index, entry ->
+                HistoryRow(index, backForward.size, entry.title, entry.url, entry.url, entry.isCurrent) {
                     closePanel()
-                    if (!entry.isCurrent && lease != null) {
-                        services.webViewHost?.goBackOrForward(lease, entry.offset)
-                    }
-                },
-                shape = RoundedCornerShape(16.dp),
-                color = if (entry.isCurrent) {
-                    MaterialTheme.colorScheme.secondaryContainer
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainer
-                },
-            ) {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
-                    Text(
-                        text = entry.title,
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = if (entry.isCurrent) FontWeight.SemiBold else FontWeight.Normal,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Text(
-                        text = entry.url,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                    if (!entry.isCurrent && lease != null) services.webViewHost?.goBackOrForward(lease, entry.offset)
                 }
             }
         }
@@ -833,30 +697,15 @@ private fun BrowserSession.HistoryPanel() {
 
     if (indexedHistory.isNotEmpty()) {
         Text(
-            text = "最近访问与标签页",
+            text = Ui["more.history"],
             style = MaterialTheme.typography.labelLarge,
             color = MaterialTheme.colorScheme.primary,
         )
-        indexedHistory.forEach { item ->
-            Surface(
-                onClick = {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            indexedHistory.forEachIndexed { index, item ->
+                HistoryRow(index, indexedHistory.size, item.title, item.subtitle, item.urlOrAction, false) {
                     closePanel()
                     submit(item)
-                },
-                shape = RoundedCornerShape(16.dp),
-                color = MaterialTheme.colorScheme.surfaceContainer,
-            ) {
-                Column(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp)) {
-                    Text(item.title, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    if (item.subtitle.isNotBlank()) {
-                        Text(
-                            text = item.subtitle,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                        )
-                    }
                 }
             }
         }
@@ -864,11 +713,29 @@ private fun BrowserSession.HistoryPanel() {
 
     if (backForward.isEmpty() && indexedHistory.isEmpty()) {
         Text(
-            text = "暂无浏览历史记录",
+            text = Ui["history.empty"],
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+}
+
+@Composable
+private fun HistoryRow(
+    index: Int, count: Int, title: String, subtitle: String, url: String,
+    selected: Boolean, onClick: () -> Unit,
+) {
+    SegmentedListItem(
+        selected = selected, onClick = onClick,
+        shapes = ListItemDefaults.segmentedShapes(index, count, ListItemDefaults.shapes(
+            shape = MaterialTheme.shapes.extraSmall,
+            selectedShape = MaterialTheme.shapes.large,
+            pressedShape = RoundedCornerShape(skin.corners.pressed.dp),
+        )),
+        colors = ListItemDefaults.segmentedColors(containerColor = skin.components.row.color()),
+        leadingContent = { SiteBadge(title, url, false) },
+        supportingContent = { Text(subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis) },
+    ) { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
 }
 
 @Composable
@@ -880,7 +747,7 @@ private fun BrowserSession.DownloadsPanel() {
 
     if (items.isEmpty()) {
         Text(
-            if (service == null) "可在系统下载目录查看文件" else "暂无下载内容。下载的文件会显示在这里。",
+            if (service == null) Ui["downloads.folder"] else Ui["downloads.empty"],
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             style = MaterialTheme.typography.bodyMedium,
         )
@@ -889,24 +756,24 @@ private fun BrowserSession.DownloadsPanel() {
             key(item.id) {
                 DownloadCard(
                     item = item,
-                    onOpen = { if (!service.openDownload(item.id)) infoBanner = "无法打开此文件" },
+                    onOpen = { if (!service.openDownload(item.id)) infoBanner = Ui["file.failed"] },
                     onRemove = { service.removeDownload(item.id) },
                 )
             }
         }
     }
-    FilledTonalButton(
+    SkinButton(
         onClick = {
             try {
                 context.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
             } catch (_: android.content.ActivityNotFoundException) {
-                infoBanner = "未找到系统下载管理器"
+                infoBanner = Ui["file.failed"]
             }
         },
     ) {
         Icon(WedgedIcons.Folder, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
-        Text("系统下载目录")
+        Text(Ui["downloads.folder"])
     }
 }
 
@@ -917,19 +784,19 @@ private fun DownloadCard(item: DownloadRecord, onOpen: () -> Unit, onRemove: () 
     val active = item.state == DownloadState.Running || item.state == DownloadState.Queued ||
         item.state == DownloadState.Paused
     val status = when (item.state) {
-        DownloadState.Queued -> "等待中"
-        DownloadState.Running -> "下载中"
-        DownloadState.Paused -> "已暂停"
-        DownloadState.Succeeded -> "已完成"
-        DownloadState.Failed -> "失败"
-        DownloadState.Cancelled -> "已取消"
+        DownloadState.Queued -> Ui["downloads.pending"]
+        DownloadState.Running -> Ui["downloads.active"]
+        DownloadState.Paused -> Ui["downloads.paused"]
+        DownloadState.Succeeded -> Ui["downloads.completed"]
+        DownloadState.Failed -> Ui["downloads.failed"]
+        DownloadState.Cancelled -> Ui["downloads.cancelled"]
     }
     val source = remember(item.url) { formatDisplayAddress(item.url, null) }
     Card(
         modifier = Modifier.fillMaxWidth().then(if (complete) Modifier.clickable(onClick = onOpen) else Modifier),
-        shape = RoundedCornerShape(20.dp),
+        shape = MaterialTheme.shapes.medium,
     ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(item.fileName, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
@@ -938,35 +805,35 @@ private fun DownloadCard(item: DownloadRecord, onOpen: () -> Unit, onRemove: () 
                     }
                 }
                 IconButton(onClick = onRemove) {
-                    Icon(WedgedIcons.Close, contentDescription = if (active) "取消下载" else "移除下载")
+                    Icon(WedgedIcons.Close, contentDescription = if (active) Ui["common.cancel"] else Ui["common.remove"])
                 }
             }
             if (active) {
                 if (item.totalBytes > 0) {
-                    LinearProgressIndicator(
+                    LinearProgressIndicator(color = skin.components.progress.color(),
                         progress = { (item.bytesDownloaded.toFloat() / item.totalBytes).coerceIn(0f, 1f) },
                         modifier = Modifier.fillMaxWidth(),
                     )
                 } else {
-                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    LinearProgressIndicator(color = skin.components.progress.color(), modifier = Modifier.fillMaxWidth())
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = MaterialTheme.shapes.small,
                     color = if (item.state == DownloadState.Failed) MaterialTheme.colorScheme.errorContainer
                         else MaterialTheme.colorScheme.secondaryContainer,
                 ) {
-                    Text(status, Modifier.padding(horizontal = 10.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium)
+                    Text(status, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium)
                 }
                 val downloaded = android.text.format.Formatter.formatShortFileSize(context, item.bytesDownloaded)
                 val size = if (item.totalBytes > 0) {
                     val total = android.text.format.Formatter.formatShortFileSize(context, item.totalBytes)
-                    "$downloaded / $total"
+                    Ui.format("downloads.progress", "received" to downloaded, "total" to total)
                 } else downloaded
                 Text(size, style = MaterialTheme.typography.bodySmall)
             }
-            item.failureReason?.takeIf { it.isNotBlank() }?.let {
+            item.failureReason?.takeIf { it.toIntOrNull() != null }?.let {
                 Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
             }
         }
@@ -978,160 +845,48 @@ private fun BrowserSession.Shield() {
     val summary = model.adblock
     val host = model.tab?.url?.let { runCatching { Uri.parse(it).host }.getOrNull() }
     Surface(
-        shape = RoundedCornerShape(20.dp),
-        color = MaterialTheme.colorScheme.surfaceContainer,
+        shape = MaterialTheme.shapes.medium,
+        color = skin.components.card.color(),
     ) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(
-                text = "当前页面已拦截 ${model.tab?.blockedCount ?: 0} 项 · 累计 ${summary.totalBlockedCount} 项",
+                text = Ui.format("blocking.blocked", "count" to (model.tab?.blockedCount ?: 0)) +
+                    " · " + Ui.format("blocking.blocked", "count" to summary.totalBlockedCount),
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.SemiBold,
             )
             Text(
-                text = "${summary.ruleCount} 条过滤规则生效中",
+                text = Ui.format("blocking.rules", "count" to summary.ruleCount),
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
-    Toggle("拦截广告与追踪器", summary.enabled) { perform { core.setAdblockEnabled(it) } }
+    Toggle(Ui["adblock.enabled.title"], summary.enabled) { perform { core.setAdblockEnabled(it) } }
     if (!host.isNullOrBlank()) {
-        Toggle("在此站点暂停拦截 ($host)", summary.currentSiteAllowlisted) {
+        Toggle(Ui["blocking.allowlist"] + " · " + host, summary.currentSiteAllowlisted) {
             perform { core.toggleSiteAllowlist(host) }
         }
     }
 }
 
 @Composable
-private fun Toggle(title: String, value: Boolean, change: (Boolean) -> Unit) {
+internal fun Toggle(title: String, value: Boolean, change: (Boolean) -> Unit) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-        Switch(value, change)
+        Switch(value, change, colors = SwitchDefaults.colors(checkedTrackColor = skin.components.switch.color()))
     }
-}
-
-private fun localizeChoiceLabel(key: String, choice: String): String = when (key to choice) {
-    ADDRESS_BAR_STYLE_KEY to "independent" -> "独立（默认）"
-    ADDRESS_BAR_STYLE_KEY to "integrated" -> "融入标签页"
-    ADDRESS_BAR_POSITION_KEY to "bottom" -> "底部（默认）"
-    ADDRESS_BAR_POSITION_KEY to "top" -> "顶部"
-    else -> choice
-}
-
-private fun localizeSettingTitle(item: SettingDescriptor): String = when (item.key) {
-    ADDRESS_BAR_STYLE_KEY -> "地址栏样式"
-    ADDRESS_BAR_POSITION_KEY -> "地址栏位置"
-    "adblock.enabled" -> "拦截广告与追踪器"
-    "ux.sidebarCollapsible" -> "允许收起侧边栏"
-    "ux.searchEngine" -> "搜索引擎网址模板"
-    "memory.suspendAfterSeconds" -> "后台休眠等待（秒）"
-    "memory.disposeAfterSeconds" -> "休眠释放等待（秒）"
-    "sync.enabled" -> "启用同步"
-    else -> item.title
 }
 
 @Composable
 private fun BrowserSession.Settings() {
-    var rawSettings by remember { mutableStateOf(emptyList<SettingDescriptor>()) }
-    LaunchedEffect(Unit) {
-        try {
-            val loaded = core.getSettings()
-            applySettingsSnapshot(loaded)
-            rawSettings = loaded
-        } catch (e: Exception) {
-            report(e)
-        }
-    }
-
-    val mergedSettings = remember(rawSettings, addressBarStyle, addressBarPosition) {
-        mergeAddressBarSettingDescriptors(rawSettings, addressBarStyle, addressBarPosition)
-    }
-
-    for ((index, item) in mergedSettings.withIndex()) key(item.key) {
-        fun save(value: String) {
-            updateCoreSetting(item.key, value) { refreshed ->
-                rawSettings = refreshed
-            }
-        }
-        if (mergedSettings.getOrNull(index - 1)?.section != item.section) {
-            Text(
-                text = when (item.section) {
-                    "Address Bar" -> "地址栏"
-                    "Privacy & Shield" -> "隐私与拦截"
-                    "Memory Squeeze" -> "内存管理"
-                    "Interface" -> "界面"
-                    "Search" -> "搜索"
-                    "Sync" -> "同步"
-                    else -> item.section
-                },
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.padding(top = 6.dp),
-            )
-        }
-        Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                when (item.kind) {
-                    SettingItemKind.Section -> Text(localizeSettingTitle(item), style = MaterialTheme.typography.titleMedium)
-                    SettingItemKind.Toggle -> Toggle(localizeSettingTitle(item), item.boolValue) { save(it.toString()) }
-                    SettingItemKind.Choice -> {
-                        val effectiveValue = when (item.key) {
-                            ADDRESS_BAR_STYLE_KEY -> addressBarStyle.wire
-                            ADDRESS_BAR_POSITION_KEY -> addressBarPosition.wire
-                            else -> item.stringValue
-                        }
-                        Text(localizeSettingTitle(item), style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium)
-                        Row(
-                            modifier = Modifier.horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            item.choices.forEach { choice ->
-                                FilterChip(
-                                    selected = effectiveValue == choice,
-                                    onClick = { save(choice) },
-                                    label = { Text(localizeChoiceLabel(item.key, choice)) },
-                                )
-                            }
-                        }
-                    }
-                    SettingItemKind.Text -> {
-                        var draft by remember(item.stringValue) { mutableStateOf(item.stringValue) }
-                        OutlinedTextField(
-                            value = draft,
-                            onValueChange = { draft = it },
-                            label = { Text(localizeSettingTitle(item)) },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        if (draft != item.stringValue) {
-                            FilledTonalButton(onClick = { save(draft) }) { Text("保存") }
-                        }
-                    }
-                    SettingItemKind.Action -> Button({ save(item.stringValue) }) { Text(localizeSettingTitle(item)) }
-                }
-                if (item.description.isNotBlank()) {
-                    Text(
-                        text = item.description,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-        }
-    }
-
+    SettingsList()
     services.webViewHost?.missingFeatures?.collectAsState()?.value?.takeIf { it.isNotEmpty() }?.let {
         Text(
-            text = "请更新 Android System WebView 以支持: " + it.joinToString(),
+            text = Ui["error.webView"] + " · " + it.joinToString(),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.error,
         )
@@ -1141,7 +896,8 @@ private fun BrowserSession.Settings() {
 @Composable
 private fun BrowserSession.Extensions() {
     val runtime = services.extensions
-    if (runtime == null) Text("扩展服务不可用")
+    if (runtime == null) Text(Ui["extensions.unavailable"])
+    else if (model.extensions.isEmpty()) Text(Ui["extensions.empty"])
     if (runtime?.supportsPackageImport == true) {
         val picker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             val uri = result.data?.data
@@ -1149,13 +905,13 @@ private fun BrowserSession.Extensions() {
                 perform { runtime.importPackage(uri) }
             }
         }
-        FilledTonalButton(
+        SkinButton(
             onClick = { picker.launch(runtime.packagePickerIntent()) },
             modifier = Modifier.fillMaxWidth(),
         ) {
             Icon(WedgedIcons.Extension, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
-            Text("导入本地 .crx 或 .zip 扩展包")
+            Text(Ui["extensions.installPackage"])
         }
     }
     if (runtime?.supportsRemotePackageInstall == true) {
@@ -1164,17 +920,19 @@ private fun BrowserSession.Extensions() {
             value = packageId,
             onValueChange = { packageId = it.trim() },
             singleLine = true,
-            label = { Text("扩展 ID (32 位 a-p)") },
+            label = { Text(Ui["extensions.id"]) },
+            shape = MaterialTheme.shapes.small,
+            colors = OutlinedTextFieldDefaults.colors(unfocusedContainerColor = skin.components.field.color()),
             modifier = Modifier.fillMaxWidth(),
         )
-        Button(
+        SkinButton(
             enabled = isValidExtensionPackageId(packageId),
             onClick = {
                 val requested = packageId
                 perform { runtime.installRemotePackage(requested) }
             },
             modifier = Modifier.fillMaxWidth(),
-        ) { Text("通过扩展 ID 安装") }
+        ) { Text(Ui["extensions.installById"]) }
     }
     val page = current()
     if (runtime != null && page != null && isEligibleForRuffle(model.tab, model.extensions)) {
@@ -1183,25 +941,25 @@ private fun BrowserSession.Extensions() {
                 runtime.setRuffleEnabled(page, true)
                 if (current() == page) navigate(Navigation.Reload)
             }
-        }) { Text("为 Ruffle 放宽 CSP 并重新加载此页面") }
+        }) { Text(Ui["extensions.ruffleCsp"]) }
     }
     for (ext in model.extensions) key(ext.extensionId) {
         val id = ext.extensionId
         Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
+            shape = MaterialTheme.shapes.medium,
+            color = skin.components.card.color(),
         ) {
-            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text("${ext.name}  ${ext.version}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 if (ext.description.isNotBlank()) {
                     Text(ext.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
                 if (runtime != null) {
-                    Toggle("启用", ext.enabled) { perform { runtime.setEnabled(id, it) } }
+                    Toggle(Ui["common.enabled"], ext.enabled) { perform { runtime.setEnabled(id, it) } }
                     val target = current()
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         if (target != null && ext.enabled && ext.defaultPopupPath != null) {
-                            FilledTonalButton({
+                            SkinButton({
                                 perform {
                                     runtime.openPopup(id, target)
                                     if (current() == target && panel == Panel.Extensions) {
@@ -1209,9 +967,9 @@ private fun BrowserSession.Extensions() {
                                         panel = Panel.Popup
                                     } else runtime.closePopup()
                                 }
-                            }) { Text("打开弹窗") }
+                            }) { Text(Ui["extensions.popup"]) }
                         }
-                        TextButton({ perform { runtime.remove(id) } }) { Text("移除") }
+                        TextButton({ perform { runtime.remove(id) } }) { Text(Ui["common.remove"]) }
                     }
                 }
             }
@@ -1222,43 +980,47 @@ private fun BrowserSession.Extensions() {
 @Composable
 private fun BrowserSession.Apps(candidate: PwaManifestCandidate?) {
     val pwa = services.pwa
-    if (pwa == null) Text("Web 应用服务不可用")
+    if (pwa == null) Text(Ui["pwa.unavailable"])
     if (candidate == null) {
-        Text("当前页面未检测到可安装的 Web App Manifest", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(Ui["pwa.noManifest"], color = MaterialTheme.colorScheme.onSurfaceVariant)
     } else {
-        Button(
-            onClick = { if (pwa != null) perform { pwa.install(candidate) } },
+        SkinButton(
+            onClick = { if (pwa != null) perform { pwa.requestPin(pwa.install(candidate).id) } },
             enabled = pwa != null,
             modifier = Modifier.fillMaxWidth(),
         ) {
             Icon(WedgedIcons.InstallMobile, contentDescription = null, modifier = Modifier.size(18.dp))
             Spacer(Modifier.width(8.dp))
-            Text("安装 ${candidate.name}")
+            Text(Ui["common.install"] + " · " + candidate.name)
         }
     }
     for (app in model.pwaApps) key(app.id) {
         Surface(
-            shape = RoundedCornerShape(18.dp),
-            color = MaterialTheme.colorScheme.surfaceContainer,
+            shape = MaterialTheme.shapes.medium,
+            color = skin.components.card.color(),
         ) {
-            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(app.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
                 if (pwa != null) {
                     var state by remember { mutableStateOf<PinState?>(null) }
-                    LaunchedEffect(app.id) {
-                        try { state = pwa.pinState(app.id) } catch (e: Exception) { report(e) }
+                    val lifecycle = (LocalActivity.current as? androidx.lifecycle.LifecycleOwner)?.lifecycle
+                    DisposableEffect(app.id, lifecycle) {
+                        val observer = LifecycleEventObserver { _, event ->
+                            if (event == Lifecycle.Event.ON_RESUME) perform { state = pwa.pinState(app.id) }
+                        }
+                        lifecycle?.addObserver(observer)
+                        onDispose { lifecycle?.removeObserver(observer) }
                     }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        FilledTonalButton({ perform { pwa.launch(app.id) } }) { Text("启动") }
+                        SkinButton({ perform { pwa.launch(app.id) } }) { Text(Ui["pwa.launch"]) }
                         TextButton(
                             onClick = { perform { state = pwa.requestPin(app.id) } },
-                            enabled = state == PinState.Unpinned,
+                            enabled = state != null && state != PinState.Confirmed,
                         ) {
                             Text(
                                 when (state) {
-                                    PinState.Requested -> "已请求桌面快捷方式"
-                                    PinState.Confirmed -> "已固定到主屏幕"
-                                    else -> "固定到主屏幕"
+                                    PinState.Confirmed -> Ui["pwa.installed"]
+                                    else -> Ui["pwa.shortcut"]
                                 },
                             )
                         }
@@ -1276,7 +1038,7 @@ private fun BrowserSession.Auxiliary(surface: WebViewLease?, role: SurfaceRole) 
         host.Viewport(surface, Modifier.fillMaxSize()) {}
     } else {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator()
+            CircularProgressIndicator(color = skin.components.progress.color())
         }
     }
 }
@@ -1329,7 +1091,7 @@ private fun BrowserSession.Inspector(stage: Stage) {
                         throw e
                     } catch (e: Exception) {
                         tools.close()
-                        if (retry == 2) openError = e.message ?: "无法连接到当前页面"
+                        if (retry == 2) openError = Ui["devtools.failed"]
                     }
                 }
             } finally {
@@ -1381,22 +1143,22 @@ private fun BrowserSession.Inspector(stage: Stage) {
                             else fraction = if (projected > 0.75f) 1f else 0.5f
                         },
                     )
-                    .padding(horizontal = 12.dp, vertical = 4.dp),
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 Text(
-                    text = "开发者工具",
+                    text = Ui["page.devtools"],
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
                     modifier = Modifier.weight(1f),
                 )
                 if (!wide) {
                     TextButton({ fraction = if (fraction > 0.75f) 0.5f else 1f }) {
-                        Text(if (fraction > 0.75f) "半屏" else "全屏")
+                        Text(if (fraction > 0.75f) Ui["window.restore"] else Ui["window.fullScreen"])
                     }
                 }
                 IconButton({ closePanel() }) {
-                    Icon(WedgedIcons.Close, contentDescription = "关闭开发者工具", modifier = Modifier.size(18.dp))
+                    Icon(WedgedIcons.Close, contentDescription = Ui["devtools.close"], modifier = Modifier.size(18.dp))
                 }
             }
             val failure = errorMessage ?: openError
@@ -1404,11 +1166,10 @@ private fun BrowserSession.Inspector(stage: Stage) {
                 Column(
                     modifier = Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("无法连接开发者工具", style = MaterialTheme.typography.titleMedium)
-                    Text(failure, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodyMedium)
-                    FilledTonalButton(onClick = { attempt++ }) { Text("重试") }
+                    Text(Ui["devtools.failed"], style = MaterialTheme.typography.titleMedium)
+                    SkinButton(onClick = { attempt++ }) { Text(Ui["common.retry"]) }
                 }
             } else {
                 Auxiliary(frontend, SurfaceRole.DevTools)

@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="en">
+<html>
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>Wedged DevTools</title>
+  <title data-text="page.devtools"></title>
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="inspector.css">
   <script type="module" src="inspector.js"></script>
@@ -27,46 +27,46 @@
     <symbol id="run" viewBox="0 0 24 24"><path d="M4 12h16m-7-7 7 7-7 7"/></symbol>
   </svg>
   <header>
-    <nav aria-label="Panels">
-      <button data-panel="elements" aria-pressed="true"><svg><use href="#nodes"/></svg>Elements</button>
-      <button data-panel="console" aria-pressed="false"><svg><use href="#terminal"/></svg>Console</button>
-      <button data-panel="network" aria-pressed="false"><svg><use href="#bars"/></svg>Network</button>
-      <button data-panel="sources" aria-pressed="false"><svg><use href="#file"/></svg>Sources</button>
+    <nav data-label="page.devtools">
+      <button data-panel="elements" aria-pressed="true"><svg><use href="#nodes"/></svg><span data-text="devtools.elements"></span></button>
+      <button data-panel="console" aria-pressed="false"><svg><use href="#terminal"/></svg><span data-text="devtools.console"></span></button>
+      <button data-panel="network" aria-pressed="false"><svg><use href="#bars"/></svg><span data-text="devtools.network"></span></button>
+      <button data-panel="sources" aria-pressed="false"><svg><use href="#file"/></svg><span data-text="devtools.sources"></span></button>
     </nav>
-    <button id="connection" aria-live="polite" disabled>Connecting</button>
+    <button id="connection" aria-live="polite" disabled data-text="common.loading"></button>
   </header>
   <div id="notice" role="alert" hidden></div>
-  <section id="elements" aria-label="Elements">
+  <section id="elements" data-label="devtools.elements">
     <div class="tools">
-      <input type="search" id="query" placeholder="CSS selector or text" aria-label="Find DOM nodes">
+      <input type="search" id="query" data-placeholder="address.search" data-label="page.find">
       <output id="matches"></output>
-      <button id="sync" aria-label="Refresh DOM"><svg><use href="#refresh"/></svg></button>
+      <button id="sync" data-label="nav.reload"><svg><use href="#refresh"/></svg></button>
     </div>
     <div class="split">
       <div id="tree" class="scroll code"></div>
       <aside id="styles" class="scroll" hidden></aside>
     </div>
   </section>
-  <section id="console" aria-label="Console" hidden>
+  <section id="console" data-label="devtools.console" hidden>
     <div class="tools">
-      <select id="level" aria-label="Log level">
-        <option>All</option><option>Error</option><option>Warn</option><option>Info</option>
+      <select id="level" data-label="devtools.console">
+        <option value="All">*</option><option>Error</option><option>Warn</option><option>Info</option>
       </select>
-      <button id="clearLogs"><svg><use href="#clear"/></svg>Clear</button>
+      <button id="clearLogs"><svg><use href="#clear"/></svg><span data-text="common.clear"></span></button>
     </div>
     <div class="scroll code" id="logs" role="log"></div>
     <form id="repl">
       <svg><use href="#arrow"/></svg>
       <input id="expression" class="code" autocapitalize="off" autocomplete="off" spellcheck="false"
-        placeholder="Evaluate JavaScript" aria-label="JavaScript expression" enterkeyhint="send">
-      <button class="primary" aria-label="Evaluate"><svg><use href="#run"/></svg></button>
+        placeholder="JavaScript" aria-label="JavaScript" enterkeyhint="send">
+      <button class="primary" data-label="address.go"><svg><use href="#run"/></svg></button>
     </form>
   </section>
-  <section id="network" aria-label="Network" hidden>
+  <section id="network" data-label="devtools.network" hidden>
     <div class="tools">
-      <button id="reload" class="primary"><svg><use href="#refresh"/></svg>Reload</button>
-      <button id="clearRequests"><svg><use href="#clear"/></svg>Clear</button>
-      <select id="type" aria-label="Resource type"><option>All</option></select>
+      <button id="reload" class="primary"><svg><use href="#refresh"/></svg><span data-text="nav.reload"></span></button>
+      <button id="clearRequests"><svg><use href="#clear"/></svg><span data-text="common.clear"></span></button>
+      <select id="type" data-label="devtools.network"><option value="All">*</option></select>
       <output id="count"></output>
     </div>
     <div class="split">
@@ -78,26 +78,26 @@
           </tr></thead>
           <tbody id="requests"></tbody>
         </table>
-        <p class="empty" id="waiting">Recording requests. Reload to capture page load.</p>
+        <p class="empty" id="waiting" data-text="devtools.empty"></p>
       </div>
       <aside id="request" class="scroll" hidden></aside>
     </div>
   </section>
-  <section id="sources" aria-label="Sources" hidden>
+  <section id="sources" data-label="devtools.sources" hidden>
     <div id="debugControls" class="tools">
-      <button id="execution" class="primary" disabled><svg><use href="#pause"/></svg>Pause</button>
+      <button id="execution" class="primary" disabled><svg><use href="#pause"/></svg><span data-text="downloads.pause"></span></button>
       <button data-step="stepOver" title="Step Over" aria-label="Step Over" disabled><svg><use href="#over"/></svg><span>Step Over</span></button>
       <button data-step="stepInto" title="Step Into" aria-label="Step Into" disabled><svg><use href="#into"/></svg><span>Step Into</span></button>
       <button data-step="stepOut" title="Step Out" aria-label="Step Out" disabled><svg><use href="#out"/></svg><span>Step Out</span></button>
       <output id="debugState" aria-live="polite"></output>
     </div>
-    <select id="scripts" aria-label="Loaded scripts"></select>
+    <select id="scripts" data-label="devtools.sources"></select>
     <div class="split">
-      <div id="editor" class="scroll code" aria-label="Script source">
+      <div id="editor" class="scroll code" data-label="devtools.sources">
         <div id="sourceLines"></div>
       </div>
       <aside id="debugger" class="scroll" hidden>
-        <div class="heading"><strong>Call stack</strong></div>
+        <div class="heading"><strong data-text="devtools.frames"></strong></div>
         <div id="frames"></div>
         <div class="heading"><strong>Scope</strong></div>
         <div id="scopes" class="code"></div>

@@ -221,10 +221,10 @@ internal data class Stage(
     val barHeightPx: Float = 46f * density
     val mergedRowHeightPx: Float = maxOf(56f * density, 2f * addressLineHeightPx + 8f * density).roundToInt().toFloat()
     val miniHeightPx: Float = 24f * density
-    private val floatingMarginPx = 14f * density
-    val outerPadPx: Float = if (wide) 10f * density else floatingMarginPx
+    private val floatingMarginPx = 16f * density
+    val outerPadPx: Float = 8f * density
     val gapPx: Float = 8f * density
-    val safeTopPx: Float = maxOf(top, 10f * density)
+    val safeTopPx: Float = maxOf(top, floatingMarginPx)
     // Insets already measure from the physical edge. Use one margin on all
     // three sides of the floating bottom group, without a second gap.
     val safeBottomPx = maxOf(bottom, floatingMarginPx)
@@ -239,11 +239,11 @@ internal data class Stage(
     private val groupLeft = safeLeftInsetPx + (usableWidth - groupWidth) / 2f
     // One pin row, three tree rows, the grabber and the address row. A selected
     // pin in integrated mode also needs its pointer and the gap to the tree.
-    private val pinAndTree = (44f + 8f + 3 * 44f + 2 * 3f) * density
+    private val pinAndTree = (44f + 8f + 3 * 44f + 2 * 8f) * density
     private val addressReserve = if (style == AddressBarStyle.Integrated) {
         mergedRowHeightPx + (7f + 8f) * density
     } else barHeightPx + gapPx
-    private val toolbarReserve = safeBottomPx + barHeightPx + 10f * density
+    private val toolbarReserve = safeBottomPx + barHeightPx + gapPx
     val minimumPanelHeight = pinAndTree + addressReserve + 26f * density +
         if (topAddress) safeTopPx else toolbarReserve
     val highPanelHeight = (height - if (topAddress) toolbarReserve else safeTopPx).coerceAtLeast(1f)
@@ -344,7 +344,7 @@ internal data class Stage(
         val panelSlideY = (oc - 1f) * pullSign * pullDistance * pose
         val startPadding = outerPadPx + safeLeftInsetPx * docking + colW * q
         val topPadding = safeTopPx * (if (topAddress) 1f else docking)
-        val reserve = (h + 10f * density) * (1f - (p2 * 1.6f - 0.6f).coerceIn(0f, 1f))
+        val reserve = (h + gapPx) * (1f - (p2 * 1.6f - 0.6f).coerceIn(0f, 1f))
         val bottomPadding = (safeBottomPx + reserve) * (if (topAddress) docking else 1f)
         val contentLeft = panelRect.left + startPadding
         val contentWidth = (panelRect.width - startPadding - outerPadPx).coerceAtLeast(1f)
@@ -353,9 +353,9 @@ internal data class Stage(
 
         val colX = panelRect.left + safeLeftInsetPx * docking + (colW - itemW) / 2f
         val railX = colX + panelSlideX
-        val colY0 = safeTopPx + 4f * density
+        val colY0 = safeTopPx
         val colY1 = toolbarTopY
-        val side = if (topAddress) outerPadPx - groupPad else h + gapPx
+        val side = if (topAddress && !wide) floatingMarginPx - groupPad else if (topAddress) 0f else h + gapPx
         val restRect = BoxRect(
             groupLeft + side, if (topAddress) safeTopPx else toolbarTopY,
             (groupWidth - 2f * side).coerceAtLeast(80f * density), h,
@@ -366,7 +366,7 @@ internal data class Stage(
             lerpFloat(h, itemW, oc * p1), h,
         )
         val moreOpenX = lerpFloat(
-            lerpFloat(panelRect.right - groupPad - h, colX + itemW + 6f * density, p1), colX, up,
+            lerpFloat(panelRect.right - groupPad - h, colX + itemW + gapPx, p1), colX, up,
         )
         val morePos = BoxRect(
             lerpFloat(groupLeft + groupWidth - h, moreOpenX, oc), toolbarTopY,
@@ -426,7 +426,7 @@ internal data class Stage(
         )
         val usableTop = safeTopPx
         val usableBottom = (height - effectiveKeyboardBottom).coerceAtLeast(usableTop + h + 16f * density)
-        val availableSuggestionRoom = (usableBottom - usableTop - h - 10f * density).coerceAtLeast(0f)
+        val availableSuggestionRoom = (usableBottom - usableTop - h - gapPx).coerceAtLeast(0f)
         val suggestionsMaxH = minOf(240f * density, availableSuggestionRoom)
         val sugH = suggestionsHeightPx.coerceIn(0f, suggestionsMaxH)
 
@@ -486,7 +486,7 @@ internal data class Stage(
         // meet on exactly the same rectangle, even during a partial slide.
         val horizontalStart = lerpFloat(groupLeft, panelRect.left + groupPad + safeLeftInsetPx * docking, oc)
         val horizontalEnd = lerpFloat(groupLeft + groupWidth, panelRect.right - groupPad, oc)
-        val stripGap = h + 6f * density
+        val stripGap = h + gapPx
         val hX = lerpFloat(horizontalStart + stripGap, railX, p1)
         val hW = lerpFloat((horizontalEnd - horizontalStart - 2f * stripGap).coerceAtLeast(h), itemW, p1)
         val horizontalStripRect = BoxRect(hX, toolbarTopY, hW, h)
@@ -507,7 +507,7 @@ internal data class Stage(
             panelRect = panelRect,
             panelContentTopPaddingPx = topPadding,
             panelContentEndPaddingPx = outerPadPx,
-            pagerStridePx = pagerWidth.coerceAtLeast(1) + 12f * density,
+            pagerStridePx = pagerWidth.coerceAtLeast(1) + gapPx,
             textSlotWidthPx = textSlotWidth,
             panelTranslationX = panelSlideX,
             panelTranslationY = panelSlideY,
