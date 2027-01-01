@@ -30,15 +30,17 @@ public struct GlassChrome<Content: View>: View {
 }
 
 public struct SuggestionPanel: View {
+    let store: BrowserStore?
     let rows: [OmniBarSuggestion]
     let visible: Bool
     let above: Bool
     let choose: (OmniBarSuggestion) -> Void
 
     public init(
-        rows: [OmniBarSuggestion], visible: Bool, above: Bool,
+        store: BrowserStore? = nil, rows: [OmniBarSuggestion], visible: Bool, above: Bool,
         choose: @escaping (OmniBarSuggestion) -> Void
     ) {
+        self.store = store
         self.rows = rows
         self.visible = visible
         self.above = above
@@ -53,9 +55,14 @@ public struct SuggestionPanel: View {
                         Button {
                             choose(row)
                         } label: {
-                            VStack(alignment: .leading) {
-                                Text(row.title).lineLimit(1)
-                                Text(row.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            HStack(spacing: 8) {
+                                if row.kind == .history || row.kind == .openTab {
+                                    SiteIcon(url: URL.web(row.urlOrAction), store: store)
+                                }
+                                VStack(alignment: .leading) {
+                                    Text(row.title).lineLimit(1)
+                                    Text(row.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                }
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(8)
@@ -77,55 +84,31 @@ public struct SuggestionPanel: View {
 }
 
 struct SiteIcon: View {
-    let tab: TabNodeSnapshot?
-    // Never use the shared URL cache or cookie jar for private tabs.
-    private static let icons: URLSession = {
-        let config = URLSessionConfiguration.ephemeral
-        config.httpCookieStorage = nil
-        config.urlCredentialStorage = nil
-        config.requestCachePolicy = .returnCacheDataElseLoad
-        return URLSession(configuration: config)
-    }()
-    @State private var icon: Image?
-    private var source: URL? {
-        guard let url = URL.web(tab?.url) else { return nil }
-        if let custom = URL.web(tab?.faviconUrl), custom.host == url.host && custom.scheme == url.scheme {
-            return custom
-        }
-        return URL(string: "/favicon.ico", relativeTo: url)?.absoluteURL
-    }
+    let url: URL?
+    let store: BrowserStore?
+    var local = false
 
     var body: some View {
-        Group {
-            if let icon {
-                icon.resizable().scaledToFit()
+        let image = url.flatMap { store?.icons.artwork(for: $0)?.image }
+        ZStack {
+            if let image {
+                Image(decorative: image, scale: 1).resizable().scaledToFit()
             } else {
-                Image(systemName: tab?.isLocalProject == true ? "folder" : "globe").foregroundStyle(.secondary)
+                Image(systemName: local ? "folder" : "globe").foregroundStyle(.secondary)
             }
-        }.frame(width: 18, height: 18).task(id: source) {
-            icon = nil
-            guard let source else { return }
-            var request = URLRequest(url: source, cachePolicy: .returnCacheDataElseLoad, timeoutInterval: 6)
-            request.httpShouldHandleCookies = false
-            guard let (data, response) = try? await Self.icons.data(for: request),
-                !Task.isCancelled, response.url?.host == source.host, data.count <= 524288
-            else { return }
-            #if os(macOS)
-                if let image = NSImage(data: data) { icon = Image(nsImage: image) }
-            #else
-                if let image = UIImage(data: data) { icon = Image(uiImage: image) }
-            #endif
-        }
+        }.frame(width: 18, height: 18)
+            .animation(.easeIn(duration: 0.15), value: image != nil)
+            .accessibilityLabel(chromeText("a11y.siteIcon"))
     }
 }
 
-struct AddressLabel: Equatable {
+@MainActor struct AddressLabel: Equatable {
     let text: String
     let insecure: Bool
 
     init(tab: TabNodeSnapshot?, fallback: String, new: Bool = false) {
-        let value = new ? "New Tab" : tab?.shortAddress ?? fallback
-        text = value.isEmpty || value == "about:blank" ? "Search or enter address" : value
+        let value = new ? chromeText("tab.new") : tab?.shortAddress ?? fallback
+        text = value.isEmpty || value == "about:blank" ? chromeText("address.placeholder") : value
         insecure = URL.web(tab?.url)?.scheme == "http" && tab?.isLocalProject != true
     }
 
@@ -152,7 +135,7 @@ struct AddressBar<Page: View>: View {
         let r = g.bar
         let visible = state.focused && !state.suggestions.isEmpty
         ZStack(alignment: .topLeading) {
-            SuggestionPanel(rows: state.suggestions, visible: visible, above: g.above) {
+            SuggestionPanel(store: actions?.store, rows: state.suggestions, visible: visible, above: g.above) {
                 actions?.handle(.choose($0))
             }.at(g.suggestions).animation(.interactiveSpring(), value: visible)
             if g.minimized > 0 {
@@ -203,16 +186,16 @@ struct AddressContent: View {
             Group {
                 if bad {
                     Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 15 - 5 * t)).foregroundStyle(.red).accessibilityLabel("Not Secure")
+                        .font(.system(size: 15 - 5 * t)).foregroundStyle(.red).accessibilityLabel(chromeText("address.notSecure"))
                 } else if new {
                     Image(systemName: "plus")
                 } else {
-                    SiteIcon(tab: tab)
+                    SiteIcon(url: URL.web(tab?.url), store: actions?.store, local: tab?.isLocalProject == true)
                 }
             }.frame(width: side).opacity(bad ? 1 : 1 - t)
             if editable && state.focused {
                 TextField(
-                    "Search or enter address",
+                    chromeText("address.placeholder"),
                     text: Binding(
                         get: { draft },
                         set: {
@@ -223,7 +206,7 @@ struct AddressContent: View {
                 .textFieldStyle(.plain).focused($editing).onSubmit { actions?.handle(.submit(draft)) }
                 .onChange(of: editing) { _, value in if !value && state.focused { actions?.handle(.dismiss) } }
                 .onExitAddress { actions?.handle(.dismiss) }
-                Button("Cancel", systemImage: "xmark.circle.fill") {
+                Button(chromeText("common.cancel"), systemImage: "xmark.circle.fill") {
                     actions?.handle(.dismiss)
                 }.labelStyle(.iconOnly).frame(width: 42, height: 44)
             } else {
@@ -233,7 +216,7 @@ struct AddressContent: View {
                 } label: {
                     VStack(alignment: merged ? .leading : .center, spacing: 1) {
                         if merged {
-                            Text(tab?.displayTitle ?? "New Tab").font(
+                            Text(tab?.displayTitle ?? chromeText("tab.new")).font(
                                 .system(size: 14, weight: .medium)
                             ).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                         }
@@ -244,11 +227,13 @@ struct AddressContent: View {
                     }.frame(maxWidth: .infinity, maxHeight: .infinity)
                         .contentShape(Rectangle())
                 }.accessibilityIdentifier("Address")
-                Button("Reload", systemImage: "arrow.clockwise") { actions?.handle(.reload) }
+                    .accessibilityLabel(chromeText("a11y.addressBar"))
+                    .accessibilityValue(label.text)
+                Button(chromeText("nav.reload"), systemImage: "arrow.clockwise") { actions?.handle(.reload) }
                     .labelStyle(.iconOnly).frame(width: side).opacity(new ? 0 : 1 - t)
                     .allowsHitTesting(!new && t < 0.5)
                 if merged, let tab {
-                    Button("Close Tab", systemImage: "xmark") { actions?.perform(.close(tab.id)) }
+                    Button(chromeText("tab.close"), systemImage: "xmark") { actions?.perform(.close(tab.id)) }
                         .labelStyle(.iconOnly).frame(width: 34).opacity(state.touch || hovered ? 1 : 0)
                         .allowsHitTesting(state.touch || hovered)
                 }

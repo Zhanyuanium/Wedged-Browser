@@ -131,7 +131,7 @@ public final class InspectorSession {
             }
             node = walk.currentNode;
         }
-        if (node) tree.push('… (snapshot truncated)');
+        if (node) tree.push('…');
         return tree;
         """#
 
@@ -145,7 +145,7 @@ public final class InspectorSession {
                     Self.readTree, arguments: [:], in: frame, contentWorld: .defaultClient)
                 try Task.checkCancellation()
                 let nodes = result as? [String] ?? []
-                self?.rows = nodes.isEmpty ? ["Waiting for document…"] : nodes
+                self?.rows = nodes.isEmpty ? [chromeText("common.loading")] : nodes
                 self?.document = nodes.joined(separator: "\n")
                 let storage = try await view.callAsyncJavaScript("""
                     const result = {};
@@ -195,20 +195,20 @@ public struct InspectorPane: View {
         VStack {
             HStack {
                 if session.discovering {
-                    Picker("Frame", selection: $session.selected) {
+                    Picker(chromeText("devtools.frames"), selection: $session.selected) {
                         ForEach(session.frames.indices, id: \.self) { i in
                             Text(session.frames[i].securityOrigin.host).tag(i)
                         }
                     }
                 } else {
-                    Button("Reload to list frames", action: session.discoverFrames)
+                    Button(chromeText("devtools.reloadFrames"), action: session.discoverFrames)
                 }
                 Spacer()
-                Button("Refresh", systemImage: "arrow.clockwise", action: session.refresh).labelStyle(.iconOnly)
-                Button("Close", systemImage: "xmark", action: close).labelStyle(.iconOnly)
+                Button(chromeText("nav.reload"), systemImage: "arrow.clockwise", action: session.refresh).labelStyle(.iconOnly)
+                Button(chromeText("common.close"), systemImage: "xmark", action: close).labelStyle(.iconOnly)
             }
-            Picker("Inspect", selection: $session.section) {
-                ForEach(InspectorSession.Section.allCases, id: \.self) { Text($0.rawValue) }
+            Picker(chromeText("devtools.inspect"), selection: $session.section) {
+                ForEach(InspectorSession.Section.allCases, id: \.self) { Text(chromeText("devtools." + ($0 == .DOM ? "elements" : $0.rawValue.lowercased()))) }
             }.labelsHidden().pickerStyle(.segmented)
             ScrollView {
                 switch session.section {
@@ -219,10 +219,10 @@ public struct InspectorPane: View {
                         }
                     }
                 case .Storage: Text(session.storage)
-                case .Sources: Text("For breakpoints, select this page from Safari’s Develop menu.")
+                case .Sources: Text(chromeText("devtools.breakpoints"))
                 case .Console: Text(session.log.joined(separator: "\n"))
                 case .Network:
-                    if session.timing.isEmpty { Text("No requests recorded") }
+                    if session.timing.isEmpty { Text(chromeText("devtools.empty")) }
                     LazyVStack(alignment: .leading) { waterfall }
                 }
             }.scrollEdges().font(.system(.caption, design: .monospaced)).textSelection(.enabled)

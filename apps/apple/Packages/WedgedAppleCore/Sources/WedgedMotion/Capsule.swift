@@ -105,6 +105,28 @@ public struct DockMotion: Sendable {
     private var lift: CGFloat = 0
     public private(set) var docked = false
     public var flying: Bool { previous != nil }
+    public private(set) var tracking = false
+
+    // The divider and the panel's trailing edge share the same stage-space
+    // displacement. Below minimum width, slide the whole panel off screen.
+    public mutating func drag(delta: CGFloat, width: inout CGFloat, closedX: CGFloat, inset: CGFloat) {
+        if !tracking {
+            tracking = true
+            previous = nil
+            lift = 0
+        }
+        let minimum: CGFloat = 216
+        let distance = max(0, progress * (inset + width - closedX) + delta)
+        width = min(460, max(minimum, distance + closedX - inset))
+        spring = Spring(value: min(1, distance / (inset + width - closedX)))
+    }
+
+    public mutating func release(at time: TimeInterval) -> Bool {
+        tracking = false
+        docked = progress >= 0.5
+        previous = time
+        return docked
+    }
     public var progress: CGFloat { min(1, max(0, spring.value)) }
     public var open: CGFloat { progress + (1 - progress) * lift }
     public var pose: CGFloat { open > 0 ? progress / open : 0 }
@@ -112,6 +134,7 @@ public struct DockMotion: Sendable {
     public init() {}
 
     public mutating func update(docked: Bool, lifted: CGFloat, snap: Bool, at time: TimeInterval) {
+        guard !tracking else { return }
         if !initialized || snap {
             initialized = true
             spring = Spring(value: docked ? 1 : 0)

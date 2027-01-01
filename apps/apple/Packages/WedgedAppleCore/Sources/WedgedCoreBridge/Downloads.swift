@@ -69,7 +69,7 @@ public final class Downloads: NSObject, WKDownloadDelegate {
     public func receive(_ download: WKDownload) {
         let id = UUID()
         transfers[ObjectIdentifier(download)] = Transfer(id: id, download: download)
-        entries.insert(Entry(id: id, name: download.originalRequest?.url?.lastPathComponent ?? "Download",
+        entries.insert(Entry(id: id, name: download.originalRequest?.url?.lastPathComponent ?? chromeText("more.downloads"),
                              status: .receiving(download.progress)), at: 0)
         download.delegate = self
     }
@@ -78,7 +78,7 @@ public final class Downloads: NSObject, WKDownloadDelegate {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let leaf = (suggestion as NSString).lastPathComponent
             .components(separatedBy: .controlCharacters).joined().trimmingCharacters(in: .whitespaces)
-        let name = leaf.isEmpty || leaf.hasPrefix(".") || leaf == "/" ? "Download" : leaf
+        let name = leaf.isEmpty || leaf.hasPrefix(".") || leaf == "/" ? chromeText("more.downloads") : leaf
         let stem = (name as NSString).deletingPathExtension
         let ext = (name as NSString).pathExtension
         for i in 1...10000 {

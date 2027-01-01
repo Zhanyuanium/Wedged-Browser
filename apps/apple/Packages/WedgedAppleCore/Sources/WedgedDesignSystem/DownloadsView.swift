@@ -17,10 +17,10 @@ public struct DownloadsView: View {
                         ProgressView(progress)
                     case .saved(let url):
                         HStack {
-                            Label("Completed", systemImage: "checkmark.circle")
+                            Label(chromeText("downloads.completed"), systemImage: "checkmark.circle")
                             Spacer()
                             #if os(macOS)
-                                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+                                Button(chromeText("downloads.showInFinder")) { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                             #else
                                 ShareLink(item: url)
                             #endif
@@ -31,11 +31,11 @@ public struct DownloadsView: View {
                 }.padding(.vertical, 4)
             }
             .overlay {
-                if downloads.entries.isEmpty { ContentUnavailableView("No Downloads", systemImage: "arrow.down.circle") }
+                if downloads.entries.isEmpty { ContentUnavailableView(chromeText("downloads.empty"), systemImage: "arrow.down.circle") }
             }
-            .navigationTitle("Downloads")
+            .navigationTitle(chromeText("more.downloads"))
             .toolbar {
-                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button(chromeText("common.done")) { dismiss() } }
             }
         }
     }

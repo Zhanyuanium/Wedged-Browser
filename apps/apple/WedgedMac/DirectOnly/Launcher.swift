@@ -168,13 +168,13 @@
         do {
           var candidate = try await manifest()
           let alert = NSAlert()
-          alert.messageText = "Install Web App in ~/Applications?"
-          alert.informativeText = candidate.startUrl
+          alert.messageText = chromeText("pwa.installConfirm", ["name": candidate.name])
+          alert.informativeText = candidate.startUrl + "\n~/Applications"
           let field = NSTextField(string: String(candidate.name.prefix(48)))
           field.frame = NSRect(x: 0, y: 0, width: 320, height: 26)
           alert.accessoryView = field
-          alert.addButton(withTitle: "Install")
-          alert.addButton(withTitle: "Cancel")
+          alert.addButton(withTitle: chromeText("common.install"))
+          alert.addButton(withTitle: chromeText("common.cancel"))
           guard await alert.beginSheetModal(for: window) == .alertFirstButtonReturn, !closed else { return }
           candidate.name = field.stringValue
           let app = try await register(candidate)

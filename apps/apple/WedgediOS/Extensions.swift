@@ -7,7 +7,7 @@ extension BrowserController {
         weak var presented: UIViewController?
         registry.dismiss = { presented?.dismiss(animated: false) }
         registry.ask = { [weak self] name, permissions in
-            await self?.askPermission("Allow \(name) to access all websites?", details: permissions) ?? false
+            await self?.askPermission(chromeText("extensions.permissions") + " · " + name, details: permissions) ?? false
         }
         registry.present = { [weak self] action in
             guard let owner = self, let popup = action.popupViewController,
@@ -36,8 +36,14 @@ extension BrowserController {
     }
 
     func extensionsMenu() {
-        let sheet = actions("Extensions")
-        sheet.item("Reading Time · Built in") { [weak self] in self?.runExtension("reader") }
+        let sheet = actions(chromeText("page.extensions"))
+        if let manifest = Bundle.main.url(forResource: "ReadingTime", withExtension: "bundle")?
+            .appending(path: "manifest.json"),
+           let data = try? Data(contentsOf: manifest),
+           let info = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let name = info["name"] as? String {
+            sheet.item(name) { [weak self] in self?.runExtension("reader") }
+        }
         #if DIRECT_DIST
             for item in store.model?.extensions ?? [] where item.enabled && item.targetProfile == "AppleWKExt" {
                 sheet.item(item.name) { [weak self] in self?.runExtension(item.extensionId) }

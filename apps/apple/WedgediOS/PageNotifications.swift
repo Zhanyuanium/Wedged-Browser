@@ -1,6 +1,7 @@
 import UIKit
 import UserNotifications
 import WebKit
+import WedgedCoreBridge
 
 final class NotificationPresenter: NSObject, UNUserNotificationCenterDelegate, Sendable {
     static let shared = NotificationPresenter()
@@ -14,8 +15,8 @@ extension BrowserController {
         guard presentedViewController == nil, view.window != nil else { return false }
         return await withCheckedContinuation { continuation in
             let sheet = UIAlertController(title: title, message: details, preferredStyle: .alert)
-            sheet.item("Deny", style: .cancel) { continuation.resume(returning: false) }
-            sheet.item("Allow") { continuation.resume(returning: true) }
+            sheet.item(chromeText("common.deny"), style: .cancel) { continuation.resume(returning: false) }
+            sheet.item(chromeText("common.allow")) { continuation.resume(returning: true) }
             present(sheet, animated: true)
         }
     }
@@ -31,7 +32,7 @@ extension Surface {
         }
         notifications.ask = { [weak self] _, id in
             await self?.pool?.host?.askPermission(
-                "Allow notifications from \(id)?", details: "Only while the page is active.") ?? false
+                chromeText("permission.notifications", ["origin": id]), details: "") ?? false
         }
     }
 }

@@ -47,6 +47,7 @@ final class BrowserController: UIViewController {
     var keyboardTop: CGFloat?
     var pickerPurpose = PickerPurpose.file
     var workspace: URL?
+    var workspaceApp: PwaAppInfo?
     var ready = false
     var incoming: URL?
     var inspectorPane: InspectorController?
@@ -108,6 +109,8 @@ final class BrowserController: UIViewController {
         link.isPaused = true
         link.add(to: .main, forMode: .common)
         let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(languageChanged),
+                           name: NSLocale.currentLocaleDidChangeNotification, object: nil)
         center.addObserver(
             self, selector: #selector(keyboard(_:)), name: UIResponder.keyboardWillChangeFrameNotification,
             object: nil)
@@ -140,10 +143,18 @@ final class BrowserController: UIViewController {
         ready = true
         Task {
             await startProfile()
-            #if WEDGED_SMOKE && targetEnvironment(simulator)
+            #if WEDGED_SMOKE
                 await PersistenceSmoke.runIfRequested(self)
             #endif
             LaunchRequests.shared.deliver(to: self)
+        }
+    }
+
+    @objc private func languageChanged() {
+        Task {
+            await send(.refresh)
+            for page in pool.live.values { page.localizeWelcome() }
+            if workspace != nil && !banner.isHidden { revealExit() }
         }
     }
 
@@ -201,7 +212,7 @@ final class BrowserController: UIViewController {
     }
 
     func clearance() {
-        guard !chrome.moving && !drawer.tracking && !drawer.flying && !pool.tracking && !pool.keyboardAnimating else { return }
+        guard !chrome.resizing && !chrome.moving && !drawer.tracking && !drawer.flying && !pool.tracking && !pool.keyboardAnimating else { return }
         let covered = workspace == nil && !docked
         let layout = chrome.layout
         let top: CGFloat = covered ? layout.webTop : 0
@@ -235,6 +246,7 @@ final class BrowserController: UIViewController {
     @objc func background() {
         guard !isBackground else { return }
         let deadline = ContinuousClock.now.advanced(by: .milliseconds(500))
+        if chrome.resizing { sidebar = chrome.releaseSidebar() }
         grab = nil
         spacePager = nil
         chrome.spaces = nil

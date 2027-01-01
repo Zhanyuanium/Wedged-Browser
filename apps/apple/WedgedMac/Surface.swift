@@ -79,7 +79,7 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
   let blocker: ContentBlocker
   let notifications = PageNotifications()
   let cover = Preview()
-  private let welcome = NSTextField(labelWithString: "Wedged\n⌘L to search or enter an address")
+  private let welcome = NSTextField(labelWithString: "")
   private var loaded = false
   private var deferredPublication = false
   var image: NSImage?
@@ -122,6 +122,10 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
     web = WKWebView(frame: .zero, configuration: config)
     super.init(frame: .zero)
     configureNotifications()
+    signals.iconsChanged = { [weak web, weak store = store] in
+        guard let web, let store else { return }
+        Task { await store.icons.resolve(in: web, changed: true) }
+    }
     signals.changed = { [weak self] in self?.publish() }
     signals.scrolled = { [weak self] offset, extent in
       guard let self, clip == nil else { return }
@@ -210,16 +214,19 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
     } else {
       web.isHidden = true
       welcome.isHidden = false
-      let title = NSMutableAttributedString(string: welcome.stringValue)
-      title.addAttribute(
-        .font, value: NSFont.systemFont(ofSize: 24, weight: .semibold),
-        range: NSRange(location: 0, length: 6))
-      let centered = NSMutableParagraphStyle()
-      centered.alignment = .center
-      title.addAttribute(
-        .paragraphStyle, value: centered, range: NSRange(location: 0, length: title.length))
-      welcome.attributedStringValue = title
+      localizeWelcome()
     }
+  }
+
+  func localizeWelcome() {
+    guard !welcome.isHidden else { return }
+    let title = NSMutableAttributedString(string: "Wedged\n⌘L · " + chromeText("address.placeholder"))
+    title.addAttribute(.font, value: NSFont.systemFont(ofSize: 24, weight: .semibold),
+                       range: NSRange(location: 0, length: 6))
+    let centered = NSMutableParagraphStyle()
+    centered.alignment = .center
+    title.addAttribute(.paragraphStyle, value: centered, range: NSRange(location: 0, length: title.length))
+    welcome.attributedStringValue = title
   }
 
   private func restoreHistory(_ url: URL) {
@@ -330,6 +337,9 @@ final class Surface: NSView, WKNavigationDelegate, WKUIDelegate {
     restoreURL = nil
     recovery.finish()
     history.didFinish(web)
+    Task { [weak web, weak store = store] in
+        if let web, let store { await store.icons.resolve(in: web) }
+    }
     loaded = true
     cover.isHidden = true
     cover.image = nil

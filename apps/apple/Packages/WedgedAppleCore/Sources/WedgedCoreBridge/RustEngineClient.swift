@@ -9,6 +9,7 @@ import WedgedFFI
 // Only ProfileWorker constructs and owns this synchronous client.
 final class RustEngineClient: WedgedEngineClient {
     private let engine: WedgedEngine
+    let faviconWorker: FaviconWorker?
     private let decoder = JSONDecoder()
 
     init(configuration: ProfileConfiguration) throws {
@@ -18,10 +19,24 @@ final class RustEngineClient: WedgedEngineClient {
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         }
         engine = try WedgedEngine.open(dbPath: configuration.dbPath, deviceNodeId: configuration.deviceNodeId)
+        faviconWorker = configuration.dbPath == ":memory:" ? nil : FaviconWorker(
+            engine: engine, directory: URL(filePath: configuration.dbPath)
+                .deletingLastPathComponent().appending(path: "Favicons").path)
+    }
+
+    func setLocale(_ tag: String) throws -> UIStrings {
+        _ = try engine.setLocale(locale: tag)
+        return try decoder.decode(UIStrings.self, from: engine.getUiStrings())
+    }
+
+    func menus(_ context: ChromeContext) throws -> ChromeMenus {
+        try decoder.decode(ChromeMenus.self, from: engine.getChromeMenus(contextJson: JSONEncoder().encode(context)))
     }
 
     func getSettings() throws -> [SettingDescriptor] {
-        try decoder.decode([SettingDescriptor].self, from: engine.getSettings())
+        try decoder.decode([SettingDescriptor].self, from: engine.getSettings()).filter {
+            $0.platforms?.contains(ApplePlatform.current.rawValue) ?? true
+        }
     }
 
     func getTabContextMenu(tabId: String) throws -> [ContextMenuItem] {

@@ -158,6 +158,7 @@ extension BrowserController: UIGestureRecognizerDelegate {
             }
         case .strip:
             guard spacePager != nil else { return false }
+            if chrome.layout.vertical && horizontal { grab = .spaces }
             spacePager?.begin(source)
         case .spaces:
             guard horizontal, spacePager != nil else { return false }
@@ -189,16 +190,7 @@ extension BrowserController: UIGestureRecognizerDelegate {
             spacePager?.drag(source, stageDeltaX: stripDelta(delta), geometry: stripGeometry, multiple: true)
             positionSpaces()
         case .divider, .reveal:
-            let width = point.x - safe.minX - 8
-            if !sidebar && delta.x > 0 {
-                sidebar = true
-                drawer = .init()
-            } else if grab == .divider && sidebar && width < 130 && delta.x < 0 {
-                sidebar = false
-            }
-            if width >= 180 { chrome.width = min(460, max(216, width)) }
-            chrome.toolbar.resize(chrome.width, at: CACurrentMediaTime())
-            positionChrome()
+            chrome.dragSidebar(by: delta.x)
             wake()
         case .drawer:
             drawer.drag(stageDeltaY: delta.y * chrome.layout.sign, travel: travel, extraTravel: chrome.layout.extraTravel)
@@ -220,7 +212,12 @@ extension BrowserController: UIGestureRecognizerDelegate {
         switch grab {
         case .tabs: tabPager?.end(source, stageVelocityX: v.x, geometry: tabGeometry, at: now)
         case .spaces: spacePager?.end(source, stageVelocityX: v.x, geometry: spaceGeometry, at: now)
-        case .divider, .reveal: break
+        case .divider, .reveal:
+            if chrome.resizing {
+                sidebar = chrome.releaseSidebar()
+                drawer = .init()
+                positionChrome()
+            }
         case .strip: spacePager?.end(source, stageVelocityX: stripDelta(v), geometry: stripGeometry, at: now)
         case .drawer: drawer.end(stageVelocityY: v.y * chrome.layout.sign, travel: travel, at: now)
         case .capsule: break

@@ -2,15 +2,6 @@ public enum AddressPreference: String, Sendable {
     case style = "address_bar.style"
     case position = "address_bar.position"
 
-    public func label(_ value: String) -> String {
-        switch value {
-        case "independent": "Independent"
-        case "integrated": "Integrated into Tab"
-        case "top": "Top"
-        case "bottom": "Bottom"
-        default: value
-        }
-    }
 }
 
 extension BrowserViewModel {

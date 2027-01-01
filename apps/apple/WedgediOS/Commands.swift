@@ -9,7 +9,7 @@ extension BrowserController: PanelActions {
     func select(_ tab: String) { activate(tab) }
     func switchSpace(_ id: String) { command(.switchSpace(id)) }
     func go(_ delta: Int) { if let p = active { p.history.move(delta, in: p.web) } }
-    var history: [String] { active.map { $0.history.backTitles(in: $0.web) } ?? [] }
+    var history: [NavigationHistoryEntry] { active.map { $0.history.backEntries(in: $0.web) } ?? [] }
     func command(_ command: BrowserCommand) { Task { await send(command) } }
 
     func send(_ command: BrowserCommand) async {
@@ -18,13 +18,20 @@ extension BrowserController: PanelActions {
             if pool.shutdown != nil { await pool.foreground() }
             guard !isBackground else { return }
             let store = self.store
-            try await store.send(command)
+            if case .refresh = command {
+                try await store.localize()
+            } else {
+                try await store.send(command)
+                switch command {
+                case .setAdblockEnabled, .toggleSiteAllowlist, .updateSetting: try await store.getSettings()
+                default: break
+                }
+            }
             guard store === self.store, !isBackground else { return }
             switch command {
             case .updateSetting(let key, _) where AddressPreference(rawValue: key) != nil:
-                try await store.getSettings()
+                break
             case .refresh, .setAdblockEnabled, .toggleSiteAllowlist, .updateSetting:
-                try await store.getSettings()
                 if !store.sidebarCollapsible { sidebar = true }
                 do { try await pool.reloadRules() } catch { report(error) }
             default: break
@@ -56,7 +63,7 @@ extension BrowserController: PanelActions {
         guard !busy else { return }
         let url = active?.lastURL
         let label = url?.isFileURL == true ? url?.lastPathComponent : url?.host
-        chrome.text = editingAddress ? draft : (label ?? (isPrivate ? "Private" : ""))
+        chrome.text = editingAddress ? draft : (label ?? (isPrivate ? chromeText("private.title") : ""))
         chrome.model = store.model
         chrome.shrink = exposed || editingAddress ? 0 : active?.follower.progress ?? 0
         chrome.suggestions = editingAddress ? store.suggestions : []
@@ -144,7 +151,7 @@ extension BrowserController: PanelActions {
     }
 
     func createSpace() {
-        prompt("New Space", hint: "Name") { [weak self] value in
+        prompt(chromeText("space.new"), hint: chromeText("space.name")) { [weak self] value in
             self?.command(.createSpace(name: value, iconGlyph: "square.stack", accentHex: "007AFF"))
         }
     }
@@ -165,26 +172,26 @@ extension BrowserController: PanelActions {
 
     func shield() {
         let blocker = pool.blocker
-        let sheet = actions(blocker.revision == nil ? "Content Blocking · No lists loaded" : "Content Blocking")
-        sheet.item(blocker.enabled ? "Disable Blocking" : "Enable Blocking") { [weak self] in
+        let sheet = actions(chromeText("page.contentBlocking"))
+        sheet.item(chromeText("adblock.enabled.title") + " · " + chromeText(blocker.enabled ? "common.disabled" : "common.enabled")) { [weak self] in
             let enabled = !blocker.enabled
             self?.command(.setAdblockEnabled(enabled))
         }
         if let host = active?.lastURL?.host?.lowercased() {
             let allow = !blocker.allowlist.contains(host)
-            sheet.item(allow ? "Allow \(host)" : "Block on \(host)") { [weak self] in
+            sheet.item(chromeText(allow ? "blocking.addToAllowlist" : "blocking.removeFromAllowlist") + " · " + host) { [weak self] in
                 self?.command(.toggleSiteAllowlist(host: host))
             }
         }
         if !isPrivate {
-            sheet.item("Import Local Rule List") { [weak self] in self?.pick(.rules) }
+            sheet.item(chromeText("blocking.import")) { [weak self] in self?.pick(.rules) }
         }
         present(sheet, animated: true)
     }
 
     func actions(_ title: String) -> UIAlertController {
         let sheet = UIAlertController(title: title, message: nil, preferredStyle: .actionSheet)
-        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        sheet.addAction(UIAlertAction(title: chromeText("common.cancel"), style: .cancel))
         anchor(sheet)
         return sheet
     }
@@ -200,14 +207,14 @@ extension BrowserController: PanelActions {
             $0.placeholder = hint
             $0.autocapitalizationType = .none
         }
-        sheet.item("Continue") { [weak sheet] in
+        sheet.item(chromeText("common.confirm")) { [weak sheet] in
             if let value = sheet?.textFields?.first?.text?.trimmingCharacters(in: .whitespacesAndNewlines),
                 !value.isEmpty
             {
                 action(value)
             }
         }
-        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        sheet.addAction(UIAlertAction(title: chromeText("common.cancel"), style: .cancel))
         present(sheet, animated: true)
     }
 
@@ -218,7 +225,7 @@ extension BrowserController: PanelActions {
     func notice(_ title: String, _ message: String) {
         guard presentedViewController == nil, view.window != nil else { return }
         let sheet = UIAlertController(title: title, message: message, preferredStyle: .alert)
-        sheet.addAction(UIAlertAction(title: "OK", style: .default))
+        sheet.addAction(UIAlertAction(title: chromeText("common.ok"), style: .default))
         present(sheet, animated: true)
     }
 }

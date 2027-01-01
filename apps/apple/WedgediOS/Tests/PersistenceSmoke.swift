@@ -1,4 +1,4 @@
-#if WEDGED_SMOKE && targetEnvironment(simulator)
+#if WEDGED_SMOKE
     import Network
     import WebKit
     import WedgedCoreBridge
@@ -8,6 +8,19 @@
     @MainActor
     enum PersistenceSmoke {
         static func runIfRequested(_ browser: BrowserController) async {
+            if CommandLine.arguments.contains("--wedged-chrome") {
+                do {
+                    try await chrome(browser)
+                    print("PASS Apple chrome")
+                    fflush(nil)
+                    Darwin.exit(0)
+                } catch {
+                    print("FAIL Apple chrome", error, browser.active?.web.url as Any)
+                    fflush(nil)
+                    Darwin.exit(1)
+                }
+            }
+            #if targetEnvironment(simulator)
             if CommandLine.arguments.contains("--wedged-document-title") {
                 do {
                     try await documentTitle(browser)
@@ -93,6 +106,50 @@
                 print("FAIL persistence", error, browser.active?.web.title ?? "", browser.active?.web.url as Any)
                 fflush(nil)
                 Darwin.exit(1)
+            }
+            #endif
+        }
+
+        private static func chrome(_ browser: BrowserController) async throws {
+            guard let scene = browser.view.window?.windowScene else { throw URLError(.unknown) }
+            print("LOCALE", ChromeLanguage.shared.locale, chromeText("tab.new"), browser.store.settings.map(\.title))
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .landscapeLeft))
+            try await wait { browser.wide && browser.chrome.wide && !browser.chrome.moving }
+            browser.togglePanel()
+            try await wait { browser.chrome.open == 0 && !browser.chrome.moving }
+            // Replay UIKit pan deltas through the real controller without ending
+            // or re-grabbing between the outward and return legs.
+            guard let pan = browser.view.gestureRecognizers?.compactMap({ $0 as? StagePan }).first else {
+                throw URLError(.unknown)
+            }
+            browser.grab = .reveal
+            let start = browser.chrome.layout.divider.midX
+            var x = start
+            for dx: CGFloat in [8, 64, 110, 118, -110, -90, -90, -10] {
+                x += dx
+                let point = pan.location(in: browser.view)
+                pan.contact = CGPoint(x: point.x - dx, y: point.y)
+                browser.drag(pan)
+                let grip = browser.chrome.layout.divider.midX
+                print("SIDEBAR", x, grip)
+                guard abs(grip - x) < 0.5 else { throw CocoaError(.coderInvalidValue) }
+            }
+            pan.contact = nil
+            browser.release(pan)
+            try await wait { !browser.docked && browser.chrome.open == 0 && !browser.chrome.moving }
+            print("PASS single contact reversal")
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait))
+            guard let web = browser.active?.web else { throw URLError(.unknown) }
+            for host in ["github.com", "xuzhunzhi.github.io"] {
+                let url = URL(string: "https://\(host)/")!
+                web.load(URLRequest(url: url))
+                try await wait { web.url?.host == host && !web.isLoading }
+                try await wait { browser.store.icons.artwork(for: url)?.image != nil }
+                let app = try await browser.saveWebApp(web.url!)
+                let png = UIImage(contentsOfFile: app.iconPath)
+                print("FAVICON", host, browser.store.icons.artwork(for: url)?.image?.width ?? 0,
+                      "PWA", png?.size.width ?? 0)
+                guard png?.size.width == 1024 else { throw CocoaError(.fileReadCorruptFile) }
             }
         }
 

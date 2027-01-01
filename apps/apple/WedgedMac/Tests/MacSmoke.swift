@@ -185,6 +185,14 @@
       input.endTouch(.stage)
       await wait { !c.ui.moving }
       check(c.sidebar, "touch reopens edge grip")
+      let divider = center(c.divider)
+      mouse(.leftMouseDown, divider)
+      for x in [200.0, 50, 126, 264, divider.x] {
+        mouse(.leftMouseDragged, CGPoint(x: x, y: divider.y))
+        check(abs(c.divider.midX - x) < 0.5, "mouse grip follows reversal at \(x)")
+      }
+      mouse(.leftMouseUp, divider)
+      await wait { !c.ui.moving }
       sample(center(c.bar), 0, 40)
       check(!c.drawer.tracking && c.pager == nil, "docked address ignores vertical drag")
       input.endTouch(.panel)
@@ -211,14 +219,11 @@
       await wait { c.pager == nil && !browser.pool.tracking }
       let grip = center(c.divider)
       sample(grip, 85 - grip.x, 1)
-      check(!c.sidebar, "collapse during drag")
-      sample(grip, 110 - grip.x, 1)
-      check(c.sidebar && c.sidebarWidth == 216, "reverse from minimum width without release")
-      sample(grip, 122 - grip.x, 1)
-      check(c.sidebarWidth == 228, "no dead zone below the minimum width")
-      sample(grip, 254 - grip.x, 1)
-      check(c.sidebarWidth == 360, "continuous width after reversal")
-      sample(grip, 85 - grip.x, 1)
+      check(abs(c.divider.midX - 85) < 1, "continuous partial collapse")
+      for x in [110.0, 122, 254, 85] {
+        sample(grip, x - grip.x, 1)
+        check(abs(c.divider.midX - x) < 1, "reversal follows the same contact")
+      }
       input.endTouch(.panel)
       await wait { !c.ui.moving }
       check(!c.sidebar && !browser.pool.tracking, "touch collapses sidebar and releases tracking")
@@ -227,9 +232,46 @@
       check(!browser.pool.tracking && c.pager == nil, "sleep releases an interrupted drag")
     }
 
+    static func liveIcons(_ browser: Browser) async {
+      await wait { browser.pool.current != nil }
+      let store = browser.store
+      guard let web = browser.pool.current?.web,
+        let path = ProcessInfo.processInfo.environment["WEDGED_DB_PATH"], path.hasPrefix("/tmp/")
+      else { check(false, "use a disposable profile"); return }
+      print("LOCALE", ChromeLanguage.shared.locale, chromeText("tab.new"), store.settings.map(\.title))
+      do {
+        for host in ["github.com", "xuzhunzhi.github.io"] {
+          let url = URL(string: "https://\(host)/")!
+          web.load(URLRequest(url: url))
+          for _ in 0..<300 {
+            if web.url?.host == host && !web.isLoading && store.icons.artwork(for: url)?.image != nil { break }
+            try await Task.sleep(for: .milliseconds(100))
+          }
+          guard let image = store.icons.artwork(for: url)?.image else { check(false, host); return }
+          let candidate = try await browser.manifest()
+          let app = try await browser.register(candidate)
+          let png = URL(filePath: app.iconPath).deletingPathExtension().appendingPathExtension("macos.png")
+          let size = NSImage(contentsOf: png)?.representations.first?.pixelsWide
+          print("FAVICON", host, image.width, candidate.iconUrls?.count ?? 0, "PWA", size ?? 0)
+          check(size == 1024 && NSImage(contentsOfFile: app.iconPath) != nil, "ICNS + PNG for \(host)")
+          _ = try await web.evaluateJavaScript("""
+            (()=>{const canvas=document.createElement('canvas');canvas.width=123;canvas.height=123;
+            canvas.getContext('2d').fillRect(0,0,123,123);
+            const icon=document.createElement('link');icon.rel='apple-touch-icon';icon.sizes='1024x1024';
+            icon.href=canvas.toDataURL();document.head.prepend(icon)})()
+            """)
+          for _ in 0..<150 where store.icons.artwork(for: url)?.image?.width != 123 {
+            try await Task.sleep(for: .milliseconds(100))
+          }
+          check(store.icons.artwork(for: url)?.image?.width == 123, "changed icon for \(host)")
+        }
+      } catch { check(false, String(describing: error)) }
+      browser.window?.close()
+    }
+
     static func run(_ browser: Browser) async {
       let c = browser.c
-      await wait { c.model != nil && !c.regions.isEmpty }
+      await wait { c.model != nil && c.ui.open == 1 }
       guard let window = browser.window, let original = browser.pool.current else {
         check(false, "startup")
         return
@@ -238,15 +280,24 @@
       await recording.start(window: window)
       check(window.isVisible && window.styleMask.contains([.titled, .fullSizeContentView]), "native full-size window")
       check(
-        c.draggable(.init(x: 22, y: 280)) && !c.draggable(.init(x:c.bar.midX, y:c.bar.midY)),
+        !c.draggable(.init(x: 22, y: 280)) && !c.draggable(.init(x:c.bar.midX, y:c.bar.midY)),
         "blank drag and address exclusion")
-      check(c.regions.keys.contains(where: { $0.hasPrefix("row") }), "measured rows")
       guard let buttons = browser.stage.subviews.compactMap({ $0 as? NSStackView }).first else {
         check(false, "missing native window controls")
         return
       }
       let lights = buttons.frame
       check(buttons.arrangedSubviews.count == 3 && !buttons.isHidden, "native window controls")
+      let origin = window.frame.origin
+      for control in buttons.arrangedSubviews {
+        let start = control.convert(CGPoint(x: control.bounds.midX, y: control.bounds.midY), to: browser.stage)
+        check(browser.input.beginIsland(start), "capture native button")
+        browser.input.dragIsland(CGPoint(x: start.x + 20, y: start.y + 12))
+        browser.input.endIsland(start)
+        check(window.isVisible && !window.isMiniaturized && abs(window.frame.minX - origin.x - 20) < 1,
+              "dragging a native button moves the window without clicking")
+        window.setFrameOrigin(origin)
+      }
       let activeID = original.key.tab
       browser.send(.togglePinTab(activeID))
       await wait { c.model?.selected?.isPinned == true }
@@ -285,7 +336,8 @@
       check(c.ui.lifted && c.ui.layout.list.width <= 420 && c.ui.layout.back == wideRest.back,
             "lift while wide without moving Back")
       c.controls = true
-      check(!buttons.isHidden && buttons.frame == lights, "revealed island")
+      await wait { c.islandSettled }
+      check(!buttons.isHidden && c.ui.layout.windowIsland.contains(buttons.frame), "revealed island")
       browser.toggleSidebar()
       await wait { !c.ui.moving }
       func lightPixels() -> [NSRect] {
@@ -460,8 +512,9 @@
       browser.newSpace()
       await wait { c.model?.spaces.count == 2 }
       browser.input.setDrawer(true)
-      await wait { c.drawer.open && !c.drawer.flying && c.regions["strip"] != nil }
-      guard let strip = c.regions["strip"] else {
+      await wait { c.drawer.open && !c.drawer.flying && c.ui.showStrip }
+      let strip = c.ui.layout.strip
+      guard c.ui.showStrip else {
         check(false, "drawer strip")
         return
       }
@@ -497,7 +550,7 @@
         defer { try? FileManager.default.removeItem(at: root) }
         let local = root.appending(component: "title.html")
         try "<title>QA TITLE 321</title><p>Document</p>".write(to: local, atomically: true, encoding: .utf8)
-        (NSApp.delegate as? WedgedMacApp)?.application(NSApp, open: [local])
+        WedgedMacApp.shared?.application(NSApp, open: [local])
         func documentWindow() -> Browser? {
           NSApp.windows.compactMap { ($0 as? BrowserWindow)?.browser }.first { $0 !== browser }
         }

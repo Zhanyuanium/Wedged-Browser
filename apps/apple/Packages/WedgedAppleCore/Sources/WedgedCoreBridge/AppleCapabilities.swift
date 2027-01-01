@@ -13,10 +13,17 @@ public struct WebAppManifest: Codable, Sendable {
     public let scope: String
     public let themeColor: String?
     public let icons: [Icon]
+    public var iconUrls: [String]?
+    public var faviconCacheDir: String?
 }
 
 public enum ApplePlatform: String, Sendable {
     case macos, ios
+    #if os(macOS)
+        static let current = Self.macos
+    #else
+        static let current = Self.ios
+    #endif
 }
 
 public enum TabNativeStateKind: String, Sendable {

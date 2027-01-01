@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import UniformTypeIdentifiers
 import UserNotifications
 import WedgedCoreBridge
@@ -10,8 +11,42 @@ import WedgedCoreBridge
     private typealias RequiredStoreBindings = WedgedCoreBridge.StoreCompliantBindings
 #endif
 
-@main @MainActor
+/// SwiftUI provides the system application, editing and window commands
+/// (including their platform translations). AppKit still owns browser windows.
+@main struct WedgedApplication: App {
+  @NSApplicationDelegateAdaptor private var delegate: WedgedMacApp
+
+  var body: some Scene {
+    Settings { EmptyView() }
+      .commands {
+        CommandGroup(replacing: .appSettings) {
+          Button(chromeText("more.settings")) { delegate.options() }.keyboardShortcut(",")
+        }
+        CommandGroup(replacing: .newItem) {
+          Button(chromeText("more.newWindow")) { delegate.newWindow() }.keyboardShortcut("n")
+          Button(chromeText("more.privateWindow")) { delegate.newPrivate() }.keyboardShortcut("n", modifiers: [.command, .shift])
+          Button(chromeText("tab.new")) { delegate.newTab() }.keyboardShortcut("t")
+          Button(chromeText("more.openFile")) { delegate.chooseFile() }.keyboardShortcut("o")
+          Button(chromeText("tab.close")) { delegate.closeTab() }.keyboardShortcut("w")
+        }
+        CommandGroup(after: .toolbar) {
+          Button(chromeText("a11y.addressBar")) { delegate.address() }.keyboardShortcut("l")
+          Button(chromeText("a11y.toggleTabList")) { delegate.sidebar() }.keyboardShortcut("s")
+          Button(chromeText("nav.reload")) { delegate.reloadPage() }.keyboardShortcut("r")
+          Button(chromeText("page.devtools")) { delegate.inspect() }.keyboardShortcut("i", modifiers: [.command, .option])
+          #if DIRECT_DIST
+            Button(chromeText("devtools.detach")) { delegate.detached() }
+              .keyboardShortcut("i", modifiers: [.command, .option, .shift])
+            Button(chromeText("pwa.open")) { delegate.openStandalone() }
+          #endif
+        }
+      }
+  }
+}
+
+@MainActor
 final class WedgedMacApp: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
+  static weak var shared: WedgedMacApp?
   private var browsers: [Browser] = []
   private var active: Browser? { (NSApp.keyWindow as? BrowserWindow)?.browser ?? browsers.first }
   private var terminationPending = false
@@ -20,14 +55,8 @@ final class WedgedMacApp: NSObject, NSApplicationDelegate, UNUserNotificationCen
   private var launched = false
   private var pending: [URL] = []
 
-  static func main() {
-    let app = NSApplication.shared
-    let delegate = WedgedMacApp()
-    app.delegate = delegate
-    withExtendedLifetime(delegate) { app.run() }
-  }
-
   func applicationDidFinishLaunching(_ notification: Notification) {
+    Self.shared = self
     launched = true
     #if DIRECT_DIST
       if let start = Launcher.standaloneStart {
@@ -40,17 +69,24 @@ final class WedgedMacApp: NSObject, NSApplicationDelegate, UNUserNotificationCen
     pending.removeAll()
     if browsers.isEmpty { open() }
     NSApp.activate()
-    buildMenu()
     UNUserNotificationCenter.current().delegate = self
     #if WEDGED_SMOKE
+      if CommandLine.arguments.contains("--wedged-chrome"), let browser = browsers.first {
+        Task { await MacSmoke.liveIcons(browser) }
+      }
+      if CommandLine.arguments.contains("--wedged-scroll-bench"), let browser = browsers.first {
+        Task {
+          do { try await ScrollBenchmark.run(browser) } catch { fatalError(String(describing: error)) }
+        }
+      }
       if CommandLine.arguments.contains("--wedged-extension-smoke"), let browser = browsers.first {
         Task { await MacSmoke.verifyFileExtensions(browser) }
       }
       if CommandLine.arguments.contains("--wedged-handoff-smoke"), browsers.first?.standalone == true {
         Task {
           try? await Task.sleep(for: .seconds(2))
-          if let file = NSApp.mainMenu?.item(withTitle: "File")?.submenu,
-             let index = file.items.firstIndex(where: { $0.title == "New Window" }) {
+          if let file = NSApp.mainMenu?.items.compactMap(\.submenu).first(where: { $0.item(withTitle: chromeText("more.newWindow")) != nil }),
+             let index = file.items.firstIndex(where: { $0.title == chromeText("more.newWindow") }) {
             file.performActionForItem(at: index)
           }
         }
@@ -184,43 +220,6 @@ final class WedgedMacApp: NSObject, NSApplicationDelegate, UNUserNotificationCen
     return .terminateCancel
   }
 
-  private func buildMenu() {
-    let main = NSMenu()
-    func group(_ name: String) -> NSMenu {
-      let item = main.addItem(withTitle: name, action: nil, keyEquivalent: "")
-      let menu = NSMenu(title: name)
-      item.submenu = menu
-      return menu
-    }
-    func command(
-      _ menu: NSMenu, _ title: String, _ key: String, _ action: Selector,
-      _ mask: NSEvent.ModifierFlags = .command
-    ) {
-      menu.addItem(withTitle: title, action: action, keyEquivalent: key).keyEquivalentModifierMask =
-        mask
-    }
-    let app = group("Wedged")
-    command(app, "Hide Wedged", "h", #selector(NSApplication.hide(_:)))
-    command(app, "Quit Wedged", "q", #selector(NSApplication.terminate(_:)))
-    let file = group("File")
-    command(file, "New Window", "n", #selector(newWindow))
-    command(file, "New Private Window", "n", #selector(newPrivate), [.command, .shift])
-    command(file, "New Tab", "t", #selector(newTab))
-    command(file, "Open File…", "o", #selector(chooseFile))
-    command(file, "Close Tab", "w", #selector(closeTab))
-    let edit = group("Edit")
-    command(edit, "Cut", "x", #selector(NSText.cut(_:)))
-    command(edit, "Copy", "c", #selector(NSText.copy(_:)))
-    command(edit, "Paste", "v", #selector(NSText.paste(_:)))
-    command(edit, "Select All", "a", #selector(NSText.selectAll(_:)))
-    let view = group("View")
-    command(view, "Address", "l", #selector(address))
-    command(view, "Toggle Sidebar", "s", #selector(sidebar))
-    command(view, "Reload", "r", #selector(reloadPage))
-    command(view, "Web Inspector", "i", #selector(inspect), [.option, .command])
-    command(view, "Settings…", ",", #selector(options))
-    NSApp.mainMenu = main
-  }
   @objc func newWindow() { openBrowser() }
   @objc func newPrivate() { open(profile: .ephemeral(UUID())) }
   @objc func chooseFile() {
@@ -243,5 +242,9 @@ final class WedgedMacApp: NSObject, NSApplicationDelegate, UNUserNotificationCen
   @objc func sidebar() { active?.handle(.tabs) }
   @objc func reloadPage() { active?.pool.current?.web.reload() }
   @objc func inspect() { active?.inspect() }
+  #if DIRECT_DIST
+    @objc func detached() { active?.detach() }
+    @objc func openStandalone() { active?.webApp() }
+  #endif
   @objc func options() { active?.showSettings() }
 }

@@ -36,9 +36,11 @@ import WebKit
             "window.scrollTo(\(offset.x), \(offset.y))", in: nil, in: .defaultClient, completionHandler: nil)
     }
 
-    public func backTitles(in web: WKWebView) -> [String] {
-        if portable { return entries.prefix(index).reversed().map { $0.title.isEmpty ? $0.url : $0.title } }
-        return web.backForwardList.backList.reversed().map { $0.title ?? $0.url.absoluteString }
+    public func backEntries(in web: WKWebView) -> [NavigationHistoryEntry] {
+        if portable { return entries.prefix(index).reversed() }
+        return web.backForwardList.backList.reversed().map {
+            .init(url: $0.url.absoluteString, title: $0.title ?? $0.url.host ?? $0.url.absoluteString)
+        }
     }
 
     public func canMove(_ delta: Int, in web: WKWebView) -> Bool {
@@ -82,6 +84,7 @@ import WebKit
 @MainActor public final class PageSignals: NSObject, WKScriptMessageHandler {
     private var audibleFrames = Set<String>()
     public var isAudible: Bool { !audibleFrames.isEmpty }
+    public var iconsChanged: (() -> Void)?
     public var changed: (() -> Void)?
     public var scrolled: ((CGPoint, Double) -> Void)?
     private static let world = WKContentWorld.world(name: "WedgedSignals")
@@ -90,6 +93,23 @@ import WebKit
 
     public func install(_ content: WKUserContentController) {
         content.add(self, contentWorld: Self.world, name: "wedgedMedia")
+        content.add(self, contentWorld: Self.world, name: "wedgedIcons")
+        let icons = """
+            (() => {
+              let timer;
+              const selector = 'link[rel*="icon" i],link[rel~="manifest" i]';
+              const observer = new MutationObserver(records => {
+                if (!records.some(r => r.target.matches?.(selector) ||
+                    [...r.addedNodes,...r.removedNodes].some(n => n.matches?.(selector)))) return;
+                clearTimeout(timer);
+                timer = setTimeout(() => webkit.messageHandlers.wedgedIcons.postMessage(null), 150);
+              });
+              observer.observe(document, {childList:true, subtree:true, attributes:true,
+                                          attributeFilter:['rel','href','sizes']});
+            })();
+            """
+        content.addUserScript(
+            .init(source: icons, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: Self.world))
         let media = """
             (() => {
               const key = Math.random().toString(36);
@@ -134,6 +154,7 @@ import WebKit
 
     public func detach(_ content: WKUserContentController) {
         content.removeAllScriptMessageHandlers(from: Self.world)
+        iconsChanged = nil
         changed = nil
         scrolled = nil
     }
@@ -141,7 +162,9 @@ import WebKit
     public func userContentController(
         _ userContentController: WKUserContentController, didReceive message: WKScriptMessage
     ) {
-        if message.name == "wedgedScroll", message.frameInfo.isMainFrame,
+        if message.name == "wedgedIcons", message.frameInfo.isMainFrame {
+            iconsChanged?()
+        } else if message.name == "wedgedScroll", message.frameInfo.isMainFrame,
             let values = message.body as? [Double], values.count == 3
         {
             scrolled?(.init(x: values[0], y: values[1]), values[2])

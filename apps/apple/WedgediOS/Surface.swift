@@ -108,6 +108,10 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
         recovery.present = { [weak self] in self?.showFailure($0) }
         web.uiDelegate = self
         configureNotifications()
+        signals.iconsChanged = { [weak web, weak store = pool.store] in
+            guard let web, let store else { return }
+            Task { await store.icons.resolve(in: web, changed: true) }
+        }
         signals.changed = { [weak self] in self?.publish() }
         addSubview(web)
         cover.isHidden = true
@@ -190,14 +194,22 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
         }
     }
 
-    private static let welcome = """
+    func localizeWelcome() {
+        guard startedWithWelcome, web.url?.absoluteString == "about:blank" else { return }
+        web.callAsyncJavaScript("document.querySelector('main p')?.replaceChildren(label)",
+                                arguments: ["label": chromeText("address.placeholder")],
+                                in: nil, in: .defaultClient, completionHandler: nil)
+    }
+
+    private static var welcome: String { """
         <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
         <style>:root{color-scheme:light dark}body{margin:0;display:grid;place-items:center;height:90vh;
         font:16px -apple-system,sans-serif;text-align:center;background:radial-gradient(ellipse at 0 10%,#76c5ff44,transparent 65%),
         radial-gradient(ellipse at 90% 90%,#b293ff44,transparent 60%)}
         h1{font-size:44px;letter-spacing:-2px;margin:0}p{opacity:.65}</style>
-        <main><h1>Wedged</h1><p>Search or enter an address to begin.</p></main>
+        <main><h1>Wedged</h1><p>\(chromeText("address.placeholder"))</p></main>
         """
+    }
 
     func teardown() {
         restoreTask?.cancel()
@@ -370,6 +382,9 @@ final class Surface: UIView, WKNavigationDelegate, WKUIDelegate, UIScrollViewDel
         restoringNative = nil
         recovery.finish()
         history.didFinish(web)
+        Task { [weak web, weak store = pool?.store] in
+            if let web, let store { await store.icons.resolve(in: web) }
+        }
         updateCanvasColor()
         if let restoring, web.url == lastURL { web.scrollView.setContentOffset(restoring, animated: false) }
         clearCover()

@@ -91,14 +91,14 @@
                 app.buttons["More"].firstMatch.tap()
                 app.buttons["This Page"].firstMatch.tap()
                 app.buttons["Install as Web App"].firstMatch.tap()
-                XCTAssertTrue(app.buttons["Add to Home Screen via Shortcuts…"].firstMatch.waitForExistence(timeout: 5))
+                XCTAssertTrue(app.buttons["Create Shortcut"].firstMatch.waitForExistence(timeout: 5))
                 capture("shortcut-entry")
-                app.buttons["Open in Workspace"].firstMatch.tap()
+                app.buttons["Open as Web App"].firstMatch.tap()
             }
             // The transient exit banner hides after four seconds. Exercise it
             // before waiting for an independent network load on re-entry.
             openWorkspace()
-            let close = app.buttons["Close · Swipe down with two fingers to show"].firstMatch
+            let close = app.buttons["Close Window"].firstMatch
             XCTAssertTrue(close.waitForExistence(timeout: 3))
             close.tap()
             let address = app.buttons["Address"].firstMatch
@@ -176,7 +176,7 @@
             let name = app.alerts.textFields.firstMatch
             XCTAssertTrue(name.waitForExistence(timeout: 4))
             name.typeText("Secondary")
-            app.buttons["Continue"].tap()
+            app.buttons["Confirm"].tap()
             XCTAssertTrue(app.buttons["Secondary"].firstMatch.waitForExistence(timeout: 8))
             let root = app.coordinate(withNormalizedOffset: .zero)
             let from = root.withOffset(.init(dx: 110, dy: 180))
@@ -234,11 +234,11 @@
                 let back = app.buttons["Back"].firstMatch.frame
                 let right = more.frame
                 capture(name)
-                XCTAssertEqual(app.frame.maxY - right.maxY, 18, accuracy: 1)
+                XCTAssertEqual(app.frame.maxY - right.maxY, 16, accuracy: 1)
                 XCTAssertEqual(back.maxY, right.maxY, accuracy: 1)
                 if portrait {
-                    XCTAssertEqual(back.minX, 18, accuracy: 1)
-                    XCTAssertEqual(app.frame.maxX - right.maxX, 18, accuracy: 1)
+                    XCTAssertEqual(back.minX, 16, accuracy: 1)
+                    XCTAssertEqual(app.frame.maxX - right.maxX, 16, accuracy: 1)
                 }
             }
             XCTAssertTrue(app.staticTexts["Wedged"].firstMatch.waitForExistence(timeout: 8))

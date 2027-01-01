@@ -23,10 +23,10 @@ extension SurfacePool {
     registry.ask = { [weak self] name, permissions in
       guard let window = self?.window else { return false }
       let alert = NSAlert()
-      alert.messageText = "Allow \(name) to read and change all websites?"
+      alert.messageText = chromeText("extensions.permissions") + " · " + name
       alert.informativeText = permissions
-      alert.addButton(withTitle: "Allow")
-      alert.addButton(withTitle: "Deny")
+      alert.addButton(withTitle: chromeText("common.allow"))
+      alert.addButton(withTitle: chromeText("common.deny"))
       return await alert.beginSheetModal(for: window) == .alertFirstButtonReturn
     }
     return registry
@@ -43,9 +43,9 @@ extension Surface {
     notifications.ask = { web, id in
       guard let window = web.window, window.attachedSheet == nil else { return false }
       let alert = NSAlert()
-      alert.messageText = "Allow notifications from \(id) while this page is open?"
-      alert.addButton(withTitle: "Allow")
-      alert.addButton(withTitle: "Deny")
+      alert.messageText = chromeText("permission.notifications", ["origin": id])
+      alert.addButton(withTitle: chromeText("common.allow"))
+      alert.addButton(withTitle: chromeText("common.deny"))
       return await alert.beginSheetModal(for: window) == .alertFirstButtonReturn
     }
   }

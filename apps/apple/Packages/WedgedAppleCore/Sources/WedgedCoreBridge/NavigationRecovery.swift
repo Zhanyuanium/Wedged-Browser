@@ -6,9 +6,7 @@ import WebKit
 @MainActor
 public final class NavigationRecovery {
     private struct ContentTerminated: LocalizedError {
-        var errorDescription: String? {
-            "The web content process stopped. The page could not be restored automatically."
-        }
+        let errorDescription: String?
     }
 
     private static let log = Logger(subsystem: "app.doubao.wedged", category: "Navigation")
@@ -133,7 +131,7 @@ public final class NavigationRecovery {
         }
         if !provisional { pending = committed }
         guard !retried, let url = pending else {
-            fail(ContentTerminated())
+            fail(ContentTerminated(errorDescription: chromeText("error.webView")))
             return
         }
         retried = true

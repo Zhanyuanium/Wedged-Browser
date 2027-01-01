@@ -18,8 +18,68 @@ final class BrowserWindow: NSWindow {
   private enum Mode { case tabs, spaces, strip, drawer, divider, pane, page, corner }
   private var hide: Task<Void, Never>?
   private var pulled = false
-  private var collapsedAt: CGFloat?
-  private var edgeContact: CGPoint?
+  private var islandPress: IslandPress?
+  private var revealTime: TimeInterval?
+
+  private struct IslandPress {
+    let origin: CGPoint
+    let button: NSButton?
+    let event: NSEvent?
+    let pulling: Bool
+    var moved = false
+  }
+
+  func animateIsland() {
+    revealTime = CACurrentMediaTime()
+    wake()
+  }
+
+  func beginIsland(_ point: CGPoint, event: NSEvent? = nil) -> Bool {
+    let pulling = event == nil && zone(point, touch: true) == .corner && !c.draggable(point)
+    guard pulling || c.draggable(point) else { return false }
+    hide?.cancel()
+    hide = nil
+    let button = c.islandSettled && !pulling ? browser.islandButton(at: point) : nil
+    islandPress = IslandPress(origin: point, button: button, event: event, pulling: pulling)
+    button?.highlight(true)
+    return true
+  }
+
+  func dragIsland(_ point: CGPoint) {
+    guard var press = islandPress, let window = browser.window else { return }
+    let dx = point.x - press.origin.x
+    let dy = point.y - press.origin.y - (press.pulling ? 16 : 0)
+    if press.pulling && !press.moved && dy < 0 { return }
+    guard press.moved || press.pulling || hypot(dx, dy) >= 3 else { return }
+    press.button?.highlight(false)
+    press.moved = true
+    islandPress = press
+    if let down = press.event {
+      // AppKit owns the rest of the mouse sequence, including snapping.
+      islandPress = nil
+      window.isMovable = true
+      window.performDrag(with: down)
+      window.isMovable = false
+    } else {
+      if press.pulling && !c.controls { reveal() }
+      // Direct contacts are reported relative to the moving window.
+      let origin = window.frame.origin
+      window.setFrameOrigin(CGPoint(x: origin.x + dx, y: origin.y - dy))
+    }
+  }
+
+  func endIsland(_ point: CGPoint?) {
+    guard let press = islandPress else { return }
+    islandPress = nil
+    press.button?.highlight(false)
+    if press.event == nil && c.controls { reveal(3) }
+    guard let point, !press.moved, !press.pulling, c.islandSettled, c.draggable(point) else { return }
+    if let button = press.button, browser.islandButton(at: point) === button {
+      button.performClick(nil)
+    } else if press.button == nil && press.event?.clickCount == 2 {
+      browser.window?.performZoom(nil)
+    }
+  }
   private var geometry: PageGeometry {
     if mode == .strip { return .init(viewportWidth: c.ui.layout.stripStep, gap: 0) }
     return mode == .tabs ? c.tabGeometry : c.spaceGeometry
@@ -28,11 +88,11 @@ final class BrowserWindow: NSWindow {
     hide?.cancel()
     hide = nil
     if seconds == 0 {
-      withAnimation(.interactiveSpring()) { c.controls = true }
+      if !c.controls { c.controls = true }
     } else {
       hide = Task { [weak self] in
         do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
-        withAnimation(.interactiveSpring()) { self?.c.controls = false }
+        self?.c.controls = false
         self?.hide = nil
       }
     }
@@ -94,7 +154,7 @@ final class BrowserWindow: NSWindow {
     guard !c.focused else { return nil }
     // Standalone windows still need their traffic lights. A minimized top
     // capsule takes precedence wherever it overlaps the reveal area.
-    if touch && !c.sidebar && p.x < 210 && p.y < 36 && !c.pill(at: p) { return .corner }
+    if touch && !c.sidebar && !c.ui.layout.permanentControls && p.x < 210 && p.y < 36 && !c.pill(at: p) { return .corner }
     guard !c.standalone else { return nil }
     if c.wide && browser.store.sidebarCollapsible {
       let grip = c.divider
@@ -116,7 +176,6 @@ final class BrowserWindow: NSWindow {
   static let touchSlop: CGFloat = 6
   private var touchPath: TouchPath?
   private var touchVertical = false
-  private var gripOffset: CGFloat = 0
   private final class TouchPan: NSPanGestureRecognizer {
     var contact: CGPoint?
     var time: TimeInterval?
@@ -159,7 +218,7 @@ final class BrowserWindow: NSWindow {
       c.ui.suppressAddressTap = false
       pan.contact = point
       pan.time = CACurrentMediaTime()
-      if c.controls && !c.buttonRect.contains(point) { c.controls = false }
+      if c.controls && !c.draggable(point) { c.controls = false }
     }
     TouchProbe.shared?.log("shouldReceiveTouch direct phase=\(touch.phase.rawValue) zone=\(zone(point, touch: true) ?? .page)", point)
     return true
@@ -213,7 +272,9 @@ final class BrowserWindow: NSWindow {
     case .spaces, .tabs:
       if !vertical { return target }
       return !c.sidebar && c.pill(at: origin) ? .drawer : .page
-    case .strip: return vertical == c.ui.layout.vertical ? .strip : .page
+    case .strip:
+      if c.ui.layout.vertical && !vertical { return .spaces }
+      return vertical == c.ui.layout.vertical ? .strip : .page
     case .divider: return vertical ? .page : .divider
     case .drawer, .pane: return vertical ? target : .page
     case .corner: return point.y > origin.y ? .corner : .page
@@ -239,10 +300,6 @@ final class BrowserWindow: NSWindow {
       start = origin
       last = origin
       touchVertical = target == .strip && c.ui.layout.vertical
-      if target == .divider {
-        gripOffset = c.sidebar ? origin.x - c.sidebarWidth - 8 : 0
-        collapsedAt = c.collapsed ? origin.x : nil
-      }
       previous = touchPan?.time ?? now
       velocity = 0
     }
@@ -268,45 +325,33 @@ final class BrowserWindow: NSWindow {
   }
 
   private func resize(to point: CGPoint) {
+    let delta = point.x - last.x
+    guard delta != 0 else { return }
     pulled = true
-    if !c.resizing { c.resizing = true }
-    let wasCollapsed = c.collapsed
-    if c.collapsed {
-      let origin = min(collapsedAt ?? start.x, point.x)
-      collapsedAt = origin
-      guard point.x > origin + 3 else { return }
-      // Re-anchor the contact at the minimum width on reversal. Even when
-      // the finger is still inside that width, each further point grows it.
-      gripOffset = min(0, point.x - 8 - 216)
-      c.sidebarWidth = max(216, min(460, point.x - 8))
-      c.collapsed = false
-    } else if point.x < 130 && point.x < last.x && point.x - gripOffset <= 224 {
-      collapsedAt = point.x
-      c.collapsed = true
-    } else {
-      let width = min(460, max(216, point.x - gripOffset - 8))
-      if c.sidebarWidth != width { c.sidebarWidth = width }
-    }
-    if wasCollapsed != c.collapsed { browser.placeLights() }
+    c.ui.dragSidebar(by: delta)
+    browser.placeLights()
+    wake()
   }
 
   func receive(_ e: NSEvent) -> Bool {
     if e.type == .directTouch {
       c.ui.touch = true
-      // WebKit and the title bar can take the pan before the stage recognizer begins.
-      // Observe the original contact without consuming the window's event stream.
+      // Capture before WebKit or the title bar takes ownership. One stream
+      // covers the corner pull, continued movement, and button release.
       for touch in e.touches(matching: .any, in: nil) where touch.type == .direct {
         let point = touch.location(in: browser.stage)
         switch touch.phase {
         case .began:
           c.ui.suppressAddressTap = false
-          edgeContact = zone(point, touch: true) == .corner ? point : nil
-          if c.controls && !c.buttonRect.contains(point) { c.controls = false }
+          if beginIsland(point) { return true }
+          if c.controls { c.controls = false }
         case .moved:
-          if let edgeContact, point.y - edgeContact.y >= 16, !c.controls { reveal() }
+          if islandPress != nil { dragIsland(point); return true }
         case .ended, .cancelled:
-          if edgeContact != nil && c.controls { reveal(3) }
-          edgeContact = nil
+          if islandPress != nil {
+            endIsland(touch.phase == .ended ? point : nil)
+            return true
+          }
         default: break
         }
       }
@@ -316,7 +361,7 @@ final class BrowserWindow: NSWindow {
     case .mouseMoved, .leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown, .otherMouseDown:
       if e.subtype == .touch {
         c.ui.touch = true
-        return false
+        return islandPress != nil
       }
       if e.type != .leftMouseUp { c.ui.touch = false }
     default: break
@@ -324,9 +369,12 @@ final class BrowserWindow: NSWindow {
     let p = browser.stage.convert(e.locationInWindow, from: nil)
     switch e.type {
     case .mouseMoved, .mouseExited:
-      if !c.sidebar && e.type == .mouseMoved
-        && ((p.y < 14 && p.x < 210) || (c.controls && c.buttonRect.contains(p)))
-      {
+      let g = c.ui.layout
+      let corner = p.y < 14 && p.x < 210
+      if e.type == .mouseMoved && !c.focused && g.permanentControls {
+        if corner && g.minimized > 0 { browser.handle(.restore) }
+      } else if e.type == .mouseMoved && !c.focused &&
+          (corner || g.windowIsland.insetBy(dx: -8, dy: -8).contains(p)) {
         reveal()
       } else if c.controls && hide == nil {
         reveal(0.32)
@@ -334,12 +382,8 @@ final class BrowserWindow: NSWindow {
     case .leftMouseDown:
       if source == .touch { return false }
       c.ui.suppressAddressTap = false
-      if c.controls && !c.buttonRect.contains(p) { c.controls = false }
-      if c.draggable(p) || (p.y < 8 && !c.buttonRect.contains(p) && !c.focused && !c.sidebar)
-      {
-        browser.window?.performDrag(with: e)
-        return true
-      }
+      if beginIsland(p, event: e) { return true }
+      if c.controls { c.controls = false }
       if !c.focused && c.drawer.open && !c.divider.contains(p) && !c.panel.contains(p) && !c.ui.layout.strip.contains(p)
         && !c.ui.layout.back.contains(p) && !c.ui.layout.more.contains(p)
       {
@@ -349,14 +393,13 @@ final class BrowserWindow: NSWindow {
       pulled = false
       source = .mouseDrag
       mode = zone(p)
-      gripOffset = 0
-      collapsedAt = nil
       start = p
       last = p
       previous = e.timestamp
       velocity = 0
       return mode == .divider || mode == .pane
     case .leftMouseDragged:
+      if islandPress != nil { dragIsland(p); return true }
       guard source == .mouseDrag, let mode else { return false }
       if mode == .divider {
         resize(to: p)
@@ -373,6 +416,7 @@ final class BrowserWindow: NSWindow {
       last = p
       return consumed
     case .leftMouseUp:
+      if islandPress != nil { endIsland(p); return true }
       guard source == .mouseDrag else { return false }
       if mode == .divider && !pulled { browser.toggleSidebar() }
       let dragged = c.pager?.input != nil || c.drawer.tracking || mode == .divider || mode == .pane
@@ -422,6 +466,9 @@ final class BrowserWindow: NSWindow {
 
   private func move(dx: Double, dy: Double, at time: Double) -> Bool {
     guard let source, let model = c.model, dx != 0 || dy != 0 else { return suppressMomentum }
+    if mode == .strip && c.ui.layout.vertical && abs(dx) > abs(dy) && c.pager?.input == nil {
+      mode = .spaces
+    }
     let vertical = source == .touch ? touchVertical : mode == .strip && (c.ui.layout.vertical || abs(dy) > abs(dx))
     let along = vertical ? dy : dx
     if c.pager?.input == nil && !c.drawer.tracking {
@@ -478,6 +525,7 @@ final class BrowserWindow: NSWindow {
   }
 
   func finish() {
+    endIsland(nil)
     let now = CACurrentMediaTime()
     if now - previous > 0.1 { velocity = 0 }
     if let source, c.pager?.input == source {
@@ -491,7 +539,8 @@ final class BrowserWindow: NSWindow {
     }
     if mode == .corner && c.controls { reveal(3) }
     if c.resizing {
-      c.resizing = false
+      c.collapsed = !c.ui.releaseSidebar()
+      wake()
       browser.layout()
     }
     touchPath = nil
@@ -503,7 +552,6 @@ final class BrowserWindow: NSWindow {
     finish()
     c.pager = nil
     c.drawer = .init()
-    edgeContact = nil
     browser.pool.endTracking()
     browser.refresh()
   }
@@ -566,9 +614,16 @@ final class BrowserWindow: NSWindow {
         c.scroll = .init()
       }
     }
+    if let previous = revealTime {
+      let step = max(0, time - previous) / 0.18
+      let amount = min(1, max(0, (c.ui.reveal ?? 0) + (c.controls ? step : -step)))
+      c.ui.reveal = amount
+      revealTime = amount == (c.controls ? 1 : 0) ? nil : time
+    }
     c.ui.frame(at: time)
+    browser.placeLights()
     if !moving && !browser.pool.tracking && !c.resizing { browser.clearance() }
     display.isPaused =
-      !c.ui.moving && !moving && !c.drawer.flying && c.pager?.flying != true
+      revealTime == nil && !c.ui.moving && !moving && !c.drawer.flying && c.pager?.flying != true
   }
 }

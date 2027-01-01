@@ -10,6 +10,15 @@ import WedgedCoreBridge
 
 @main
 struct WedgediOSApp: App {
+    #if WEDGED_SMOKE
+        init() {
+            if CommandLine.arguments.contains("--wedged-chrome") {
+                let path = URL.temporaryDirectory.appending(path: UUID().uuidString + "/profile.sqlite")
+                setenv("WEDGED_DB_PATH", path.path, 1)
+            }
+        }
+    #endif
+
     var body: some Scene {
         WindowGroup("Wedged") { BrowserScene() }
     }

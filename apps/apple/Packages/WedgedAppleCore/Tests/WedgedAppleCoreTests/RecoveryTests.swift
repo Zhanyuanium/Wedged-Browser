@@ -47,14 +47,22 @@ import WedgedMotion
     #expect(!web.isLoading)
 }
 
-@MainActor @Test func wideMenuTargetsSidebarEvenWhenLifted() {
-    let state = PanelState()
-    state.sync(wide: true, sidebar: false, lift: 1)
-    #expect(state.panelMenuTitle == "Open Sidebar")
-    state.sync(wide: true, sidebar: true, lift: 0)
-    #expect(state.panelMenuTitle == "Close Sidebar")
-    state.sync(wide: false, sidebar: true, lift: 1)
-    #expect(state.panelMenuTitle == "Close Tab List")
+@MainActor @Test func wideMenuTargetsSidebarEvenWhenLifted() async throws {
+    let store = BrowserStore(configuration: .init(dbPath: ":memory:"))
+    for (tag, name) in [("zh-Hans", "个人"), ("en", "Personal")] {
+        try await store.localize(tag)
+        #expect(chromeText("space.personal") == name)
+        #expect(!store.settings.contains { $0.key == "ux.androidSkin" })
+        #expect(store.settings.contains { $0.choiceLabels?.isEmpty == false })
+        for (wide, sidebar, id) in [(true, false, "more.openSidebar"), (true, true, "more.closeSidebar"),
+                                    (false, false, "more.closeTabList")] {
+            let menus = try await store.menus(.init(model: store.model, wide: wide, sidebar: sidebar,
+                                                    lifted: !sidebar, collapsible: true, isPrivate: false))
+            #expect(menus.moreMenu.first?.children == menus.pageMenu)
+            #expect(menus.moreMenu.contains { $0.id == id && $0.label == chromeText(id) })
+        }
+    }
+    _ = await store.closeWithTimeoutMs()
 }
 
 @Test(arguments: [true, false], [true, false])

@@ -13,17 +13,26 @@ public struct LoadFailure: View {
         self.dismiss = dismiss
     }
 
+    private var detail: String {
+        guard error.domain == NSURLErrorDomain else { return error.localizedDescription }
+        switch error.code {
+        case NSURLErrorTimedOut: return chromeText("error.timeout")
+        case NSURLErrorNotConnectedToInternet: return chromeText("error.offline")
+        default: return error.localizedDescription
+        }
+    }
+
     public var body: some View {
         let tls = error.domain == NSURLErrorDomain && (-1206 ... -1200).contains(error.code)
         VStack(spacing: 12) {
-            Label(tls ? "Secure connection failed (TLS)" : "Couldn’t load page",
+            Label(tls ? chromeText("error.certificate") : chromeText("error.title"),
                   systemImage: tls ? "lock.trianglebadge.exclamationmark" : "exclamationmark.triangle")
                 .font(.headline)
-            Text(error.localizedDescription).multilineTextAlignment(.center)
+            Text(detail).multilineTextAlignment(.center)
             HStack {
-                Button("Dismiss", action: dismiss)
+                Button(chromeText("common.dismiss"), action: dismiss)
                 if recovery.canRetry {
-                    Button("Retry") { recovery.retry() }.buttonStyle(.borderedProminent)
+                    Button(chromeText("common.retry")) { recovery.retry() }.buttonStyle(.borderedProminent)
                 }
             }
         }.padding(20).frame(maxWidth: 360).background(.regularMaterial, in: .rect(cornerRadius: 20))

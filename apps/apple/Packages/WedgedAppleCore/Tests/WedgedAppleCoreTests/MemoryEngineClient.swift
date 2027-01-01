@@ -19,6 +19,9 @@ public final class MemoryEngineClient: WedgedEngineClient {
         self.suggestions = suggestions
     }
 
+    public var faviconWorker: FaviconWorker? { nil }
+    public func setLocale(_ tag: String) throws -> UIStrings { throw URLError(.unsupportedURL) }
+    public func menus(_ context: ChromeContext) throws -> ChromeMenus { throw URLError(.unsupportedURL) }
     public func getSettings() -> [SettingDescriptor] { [] }
     public func getTabContextMenu(tabId: String) -> [ContextMenuItem] { [] }
     public func getSyncStatusJson() -> String { "{}" }

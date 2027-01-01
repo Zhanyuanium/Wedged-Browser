@@ -21,6 +21,7 @@ public struct TabMenu: ViewModifier {
     }
 
     private struct Inputs: Equatable {
+        let locale: String
         let id: String
         let space: String
         let pinned: Bool
@@ -32,6 +33,7 @@ public struct TabMenu: ViewModifier {
 
     public func body(content: Content) -> some View {
         let inputs = Inputs(
+            locale: store?.language ?? "",
             id: tab.id, space: tab.spaceId, pinned: tab.isPinned, active: tab.isActive,
             audible: tab.isAudible, tier: tab.memoryTier,
             spaces: store?.model?.spaces.flatMap { [$0.id, $0.name] } ?? [])
@@ -82,9 +84,9 @@ public struct BrowserSettings: View {
     public var body: some View {
         VStack {
             HStack {
-                Text("Settings").font(.headline)
+                Text(chromeText("more.settings")).font(.headline)
                 Spacer()
-                Button("Done") { dismiss() }
+                Button(chromeText("common.done")) { dismiss() }
             }.padding()
             Form {
                 ForEach(store.settings, id: \.key) { setting in
@@ -107,8 +109,10 @@ public struct BrowserSettings: View {
                                         send(.updateSetting(key: setting.key, value: $0))
                                     })
                             ) {
-                                ForEach(setting.choices, id: \.self) { choice in
-                                    Text(AddressPreference(rawValue: setting.key)?.label(choice) ?? choice).tag(choice)
+                                ForEach(setting.choices.indices, id: \.self) { i in
+                                    let value = setting.choices[i]
+                                    let labels = setting.choiceLabels ?? []
+                                    Text(labels.indices.contains(i) ? labels[i] : value).tag(value)
                                 }
                             }
                         case .text:
@@ -119,7 +123,7 @@ public struct BrowserSettings: View {
                                         drafts[setting.key] ?? setting.stringValue
                                     }, set: { drafts[setting.key] = $0 }))
                             if let value = drafts[setting.key] {
-                                Button("Apply") {
+                                Button(chromeText("common.apply")) {
                                     send(.updateSetting(key: setting.key, value: value))
                                     drafts[setting.key] = nil
                                 }.disabled(!value.contains("{query}") || URL.web(value) == nil)
@@ -131,14 +135,14 @@ public struct BrowserSettings: View {
                 }
                 if let model = store.model {
                     if model.spaces.count > 1 {
-                        Section("Spaces") {
+                        Section(chromeText("space.spaces")) {
                             ForEach(model.spaces) { space in
-                                Button("Delete \(space.name)…", role: .destructive) { deletion = space }
+                                Button(chromeText("space.delete") + " · " + space.name, role: .destructive) { deletion = space }
                             }
                         }
                     }
                     if !model.extensions.isEmpty {
-                        Section("Extensions") {
+                        Section(chromeText("page.extensions")) {
                             ForEach(model.extensions, id: \.extensionId) { ext in
                                 Toggle(
                                     ext.name,
@@ -147,33 +151,122 @@ public struct BrowserSettings: View {
                                         set: {
                                             send(.setExtensionEnabled(id: ext.extensionId, enabled: $0))
                                         }))
-                                Button("Remove \(ext.name)", role: .destructive) {
+                                Button(chromeText("common.remove") + " · " + ext.name, role: .destructive) {
                                     send(.removeExtension(ext.extensionId))
                                 }
                             }
                         }
                     }
-                    Section("Sync status") { Text(status).font(.caption).textSelection(.enabled) }
+                    Section(chromeText("settings.syncStatus")) { Text(status).font(.caption).textSelection(.enabled) }
                 }
             }.formStyle(.grouped).scrollEdges()
         }
-        .task(id: store.model?.syncPendingOpCount) {
+        .task(id: ChromeLanguage.shared.locale + String(store.model?.syncPendingOpCount ?? 0)) {
             do {
                 let json = try await store.getSyncStatusJson()
                 let sync = try JSONDecoder().decode(Status.self, from: Data(json.utf8))
-                status = "\(sync.pendingOps) pending · Device \(sync.deviceNodeId)"
+                status = chromeText("settings.pending", ["count": String(sync.pendingOps), "device": sync.deviceNodeId])
             } catch { status = error.localizedDescription }
         }
         .confirmationDialog(
-            "Delete this space and all its tabs?",
+            chromeText("space.deleteConfirm", ["name": deletion?.name ?? ""]),
             isPresented: Binding(
                 get: { deletion != nil }, set: { if !$0 { deletion = nil } }), presenting: deletion
         ) { space in
-            Button("Delete \(space.name)", role: .destructive) { send(.deleteSpace(space.id)) }
+            Button(chromeText("common.delete"), role: .destructive) { send(.deleteSpace(space.id)) }
         }
     }
     private struct Status: Decodable {
         let pendingOps: UInt64
         let deviceNodeId: String
+    }
+}
+
+private struct MenuRequest: Equatable {
+    let context: ChromeContext
+    let language: String
+}
+
+private struct ChromeMenu<Leaf: View>: View {
+    let items: [ChromeEntry]
+    let leaf: (ChromeEntry) -> Leaf
+
+    var body: some View {
+        ForEach(items) { item in
+            if item.visible {
+                if item.isSeparator {
+                    Divider()
+                } else if !item.children.isEmpty {
+                    Menu(item.label) {
+                        ChromeMenu(items: item.children, leaf: leaf)
+                    }.disabled(!item.enabled)
+                } else {
+                    leaf(item).disabled(!item.enabled)
+                }
+            }
+        }
+    }
+}
+
+public struct BrowserPanel<Leaf: View>: View {
+    let state: PanelState
+    let isPrivate: Bool
+    let leaf: (ChromeEntry) -> Leaf
+    @State private var menus: ChromeMenus?
+
+    public init(_ state: PanelState, isPrivate: Bool, @ViewBuilder leaf: @escaping (ChromeEntry) -> Leaf) {
+        self.state = state
+        self.isPrivate = isPrivate
+        self.leaf = leaf
+    }
+
+    public var body: some View {
+        let request = MenuRequest(context: ChromeContext(
+            model: state.model, wide: state.wide, sidebar: state.dock.docked,
+            lifted: state.lifted, collapsible: state.canResize, isPrivate: isPrivate),
+            language: state.actions?.store.language ?? "")
+        OnePanel(state) {
+            ChromeMenu(items: menus?.pageMenu ?? [], leaf: leaf)
+        } browser: {
+            ChromeMenu(items: menus?.moreMenu ?? [], leaf: leaf)
+        }
+        .task(id: request) {
+            guard let actions = state.actions, !request.language.isEmpty else { return }
+            do {
+                let result = try await actions.store.menus(request.context)
+                if !Task.isCancelled { menus = result }
+            } catch is CancellationError {} catch { actions.report(error) }
+        }
+    }
+}
+
+public struct HistoryView: View {
+    private let actions: any PanelActions
+    @Environment(\.dismiss) private var dismiss
+    public init(_ actions: any PanelActions) { self.actions = actions }
+
+    public var body: some View {
+        let entries = actions.history
+        NavigationStack {
+            List(entries.indices, id: \.self) { index in
+                let entry = entries[index]
+                Button {
+                    actions.go(-1 - index)
+                    dismiss()
+                } label: {
+                    HStack {
+                        SiteIcon(url: URL.web(entry.url), store: actions.store)
+                        Text(entry.title.isEmpty ? entry.url : entry.title).lineLimit(1)
+                    }
+                }.buttonStyle(.plain)
+            }
+            .overlay {
+                if entries.isEmpty { ContentUnavailableView(chromeText("history.empty"), systemImage: "clock") }
+            }
+            .navigationTitle(chromeText("more.history"))
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button(chromeText("common.done")) { dismiss() } }
+            }
+        }
     }
 }

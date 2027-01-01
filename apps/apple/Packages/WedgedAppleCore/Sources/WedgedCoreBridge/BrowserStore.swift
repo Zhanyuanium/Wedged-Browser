@@ -68,6 +68,9 @@ extension NavigationHistorySnapshot {
 /// Synchronous profile facade. Implementations decode on this worker and refresh
 /// the full projection after a partial result such as open_tab.
 public protocol WedgedEngineClient: AnyObject {
+    var faviconWorker: FaviconWorker? { get }
+    func setLocale(_ tag: String) throws -> UIStrings
+    func menus(_ context: ChromeContext) throws -> ChromeMenus
     func getSettings() throws -> [SettingDescriptor]
     func getTabContextMenu(tabId: String) throws -> [ContextMenuItem]
     func getSyncStatusJson() throws -> String
@@ -171,6 +174,8 @@ public final class BrowserStore {
     @ObservationIgnored private var navigations: [String: UUID] = [:]
     private let worker: ProfileWorker
     public let motion = MotionFence()
+    public let icons = SiteIcons()
+    public private(set) var language = ""
     public private(set) var downloads = Downloads()
 
     public init(factory: @escaping @Sendable () throws -> any WedgedEngineClient) {
@@ -184,6 +189,24 @@ public final class BrowserStore {
 
     public func closeWithTimeoutMs(_ timeout: UInt64 = 320) async -> Bool {
         await worker.close(timeoutMs: timeout)
+    }
+
+    public func localize(_ tag: String = Locale.preferredLanguages.first ?? "en") async throws {
+        try await run({ client in
+            try (client.setLocale(tag), client.getSettings(), client.execute(.refresh), client.faviconWorker)
+        }) { strings, settings, model, worker in
+            self.language = strings.locale
+            self.icons.worker = worker
+            self.settings = settings
+            self.model = model
+            if ChromeLanguage.shared.locale != strings.locale {
+                ChromeLanguage.shared.snapshot = strings
+            }
+        }
+    }
+
+    public func menus(_ context: ChromeContext) async throws -> ChromeMenus {
+        try await read { try $0.menus(context) }
     }
 
     public private(set) var settings: [SettingDescriptor] = []
@@ -343,9 +366,11 @@ public final class BrowserStore {
     public func preparePwaInstallForPlatform(
         candidate: WebAppManifest, iconsRootDir: String, platform: ApplePlatform
     ) async throws -> PwaAppInfo {
-        try await mutate {
-            try $0.preparePwaInstallForPlatform(
-                candidate: candidate, iconsRootDir: iconsRootDir, platform: platform)
+        var enriched = candidate
+        enriched.faviconCacheDir = icons.worker?.directory
+        return try await mutate { [enriched] client in
+            try client.preparePwaInstallForPlatform(
+                candidate: enriched, iconsRootDir: iconsRootDir, platform: platform)
         }
     }
 

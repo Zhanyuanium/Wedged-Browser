@@ -25,6 +25,8 @@ final class Browser: NSWindowController, NSWindowDelegate {
   let c = Chrome()
   let stage = Stage()
   private let lights = NSStackView()
+  private let appControls = NSStackView()
+  private let appName = NSTextField(labelWithString: "")
   let store: BrowserStore
   let profile: Profile
   lazy var pool = SurfacePool(profile: profile, store: store)
@@ -58,6 +60,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
     window.titlebarAppearsTransparent = true
     window.titlebarSeparatorStyle = .none
     window.isMovableByWindowBackground = false
+    window.isMovable = false
     for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
       window.standardWindowButton(kind)?.isHidden = true
     }
@@ -99,6 +102,19 @@ final class Browser: NSWindowController, NSWindowDelegate {
       }
     }
     stage.addSubview(lights)
+    if standalone {
+      appName.lineBreakMode = .byTruncatingTail
+      appName.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+      appControls.addArrangedSubview(appName)
+      for (symbol, action) in [("chevron.backward", #selector(appBack)), ("arrow.clockwise", #selector(appReload))] {
+        let button = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil)!,
+                              target: self, action: action)
+        button.isBordered = false
+        button.widthAnchor.constraint(equalToConstant: 36).isActive = true
+        appControls.addArrangedSubview(button)
+      }
+      stage.addSubview(appControls)
+    }
     input.installTouch()
     let workspace = NSWorkspace.shared.notificationCenter
     workspace.addObserver(self, selector: #selector(sleeping), name: NSWorkspace.willSleepNotification, object: nil)
@@ -107,13 +123,14 @@ final class Browser: NSWindowController, NSWindowDelegate {
     pool.onOpen = { [weak self] url in self?.openPage(url) }
     pool.onScroll = { [weak self] in self?.input.wake() }
     pool.report = { [weak self] in self?.report($0) }
+    NotificationCenter.default.addObserver(self, selector: #selector(languageChanged),
+      name: NSLocale.currentLocaleDidChangeNotification, object: nil)
     ready = true
     (window as? BrowserWindow)?.browser = self
     layout()
     Task {
       do {
-        try await store.send(.refresh)
-        try await store.getSettings()
+        try await store.localize()
         if initialURL != nil || pendingDocument != nil || store.model?.activeTabId == nil {
           try await store.send(
             .openTab(
@@ -122,6 +139,16 @@ final class Browser: NSWindowController, NSWindowDelegate {
         }
         guard !closed else { return }
         do { try await pool.reloadRules() } catch { report(error) }
+        refresh()
+      } catch { report(error) }
+    }
+  }
+
+  @objc private func languageChanged() {
+    Task {
+      do {
+        try await store.localize()
+        pool.current?.localizeWelcome()
         refresh()
       } catch { report(error) }
     }
@@ -145,12 +172,37 @@ final class Browser: NSWindowController, NSWindowDelegate {
     if c.pager == nil { pool.current?.frame = pool.bounds }
   }
 
+  @objc private func appBack() { go(-1) }
+  @objc private func appReload() { pool.current?.web.reload() }
+
+  func islandButton(at point: CGPoint) -> NSButton? {
+    for group in [lights, appControls] where !group.isHidden {
+      for case let button as NSButton in group.arrangedSubviews where button.isEnabled {
+        if button.bounds.insetBy(dx: -3, dy: -6).contains(button.convert(point, from: stage)) { return button }
+      }
+    }
+    return nil
+  }
+
   func placeLights() {
     let r = c.buttonRect
     let size = lights.frame.isEmpty ? lights.fittingSize : lights.frame.size
     lights.frame = CGRect(x: r.midX - size.width / 2, y: r.midY - size.height / 2,
                           width: size.width, height: size.height)
-    lights.isHidden = !(c.sidebar || c.controls)
+    lights.isHidden = !c.islandVisible
+    lights.alphaValue = 1 - c.ui.layout.minimized
+    if standalone {
+      let frame = c.ui.layout.windowIsland
+      let x = c.ui.layout.islandHandle.maxX + 8
+      appControls.frame = CGRect(x: x, y: frame.minY, width: max(1, frame.maxX - x - 8), height: frame.height)
+      appControls.isHidden = lights.isHidden
+      let name = window?.title ?? label
+      if appName.stringValue != name { appName.stringValue = name }
+      let buttons = appControls.arrangedSubviews.compactMap { $0 as? NSButton }
+      buttons.first?.isEnabled = !history.isEmpty
+      buttons.first?.setAccessibilityLabel(chromeText("nav.back"))
+      buttons.last?.setAccessibilityLabel(chromeText("nav.reload"))
+    }
   }
 
   func clearance() {
@@ -176,10 +228,11 @@ final class Browser: NSWindowController, NSWindowDelegate {
   func windowDidResize(_ notification: Notification) { layout() }
   func windowDidResignKey(_ notification: Notification) { if ready { input.finish() } }
   func windowWillClose(_ notification: Notification) {
-    (NSApp.delegate as? WedgedMacApp)?.willClose(self)
+    WedgedMacApp.shared?.willClose(self)
   }
   func prepareToClose() {
     closed = true
+    NotificationCenter.default.removeObserver(self)
     NSWorkspace.shared.notificationCenter.removeObserver(self)
     (window as? BrowserWindow)?.browser = nil
     if ready {
@@ -211,9 +264,11 @@ final class Browser: NSWindowController, NSWindowDelegate {
         switch command {
         case .updateSetting(let key, _) where AddressPreference(rawValue: key) != nil:
           try await store.getSettings()
+          placeLights()
           clearance()
         case .toggleSiteAllowlist, .setAdblockEnabled, .updateSetting:
           try await store.getSettings()
+          placeLights()
           clearance()
           try await pool.reloadRules()
           if !store.sidebarCollapsible {
@@ -235,6 +290,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
     if model.activeTabId != c.model?.activeTabId { closeInspector() }
     c.model = model
     pool.reconcile(model)
+    placeLights()
     clearance()
     loadPendingDocument()
     if !c.focused && c.pager == nil { c.text = label }
@@ -259,7 +315,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
   func dismissDrawer() { input.setDrawer(false) }
   func openPage(_ url: URL) {
     if standalone {
-      (NSApp.delegate as? WedgedMacApp)?.openBrowser(url)
+      WedgedMacApp.shared?.openBrowser(url)
       return
     }
     send(
@@ -275,7 +331,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
   }
   func newSpace() {
     let number = (c.model?.spaces.count ?? 0) + 1
-    send(.createSpace(name: "Space \(number)", iconGlyph: "circle", accentHex: "#458582"))
+    send(.createSpace(name: chromeText("space.new") + " \(number)", iconGlyph: "circle", accentHex: "#458582"))
   }
 
   func handle(_ intent: AddressIntent) {
@@ -286,6 +342,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
       c.scroll = .init()
       if c.pager == nil && pool.tracking { pool.endTracking() }
       c.focused = true
+      placeLights()
       if let url = pool.current?.web.url, url.isFileURL {
         c.text = url.absoluteString
       } else {
@@ -299,6 +356,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
       store.dismissSuggestions()
       c.suggestions = []
       c.focused = false
+      placeLights()
       c.text = label
     case .edit(let text):
       c.text = text
@@ -308,7 +366,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
       handle(.dismiss)
       dismissDrawer()
       if url.isFileURL {
-        (NSApp.delegate as? WedgedMacApp)?.openDocument(url, privately: profile.isPrivate)
+        WedgedMacApp.shared?.openDocument(url, privately: profile.isPrivate)
       } else if pool.current == nil {
         openPage(url)
       } else {
@@ -353,16 +411,16 @@ final class Browser: NSWindowController, NSWindowDelegate {
   func findText() {
     guard let window, let web = pool.current?.web else { return }
     let prompt = NSAlert()
-    prompt.messageText = "Find in Page"
+    prompt.messageText = chromeText("page.find")
     let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
     prompt.accessoryView = field
-    prompt.addButton(withTitle: "Find")
-    prompt.addButton(withTitle: "Cancel")
+    prompt.addButton(withTitle: chromeText("page.find"))
+    prompt.addButton(withTitle: chromeText("common.cancel"))
     prompt.window.initialFirstResponder = field
     prompt.beginSheetModal(for: window) { [weak self] result in
       if result == .alertFirstButtonReturn && !field.stringValue.isEmpty {
         web.find(field.stringValue) { match in
-          if !match.matchFound { self?.c.banner = "No matches" }
+          if !match.matchFound { self?.c.banner = chromeText("find.noMatches") }
         }
       }
     }
@@ -469,7 +527,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
         let candidate = try await manifest()
         let app = try await register(candidate)
         guard !closed, let url = URL.web(app.startUrl) else { return }
-        (NSApp.delegate as? WedgedMacApp)?.open(start: url, standalone: true)
+        WedgedMacApp.shared?.open(start: url, standalone: true).window?.title = app.name
       } catch { report(error) }
     }
   }
@@ -482,5 +540,5 @@ extension Browser: PanelActions {
   }
   func switchSpace(_ id: String) { send(.switchSpace(id)) }
   func go(_ delta: Int) { if let p = pool.current { p.history.move(delta, in: p.web) } }
-  var history: [String] { pool.current.map { $0.history.backTitles(in: $0.web) } ?? [] }
+  var history: [NavigationHistoryEntry] { pool.current.map { $0.history.backEntries(in: $0.web) } ?? [] }
 }

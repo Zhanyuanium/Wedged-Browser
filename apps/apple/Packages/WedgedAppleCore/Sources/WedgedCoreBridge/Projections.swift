@@ -195,6 +195,8 @@ public struct SettingDescriptor: Codable, Sendable, Equatable {
     public let boolValue: Bool
     public let stringValue: String
     public let choices: [String]
+    public var choiceLabels: [String]?
+    public var platforms: [String]?
 
     public init(
         key: String,
@@ -430,10 +432,10 @@ extension TabNodeSnapshot {
         return address.host
     }
 
-    public var displayTitle: String {
-        if url == "about:blank" { return "New Tab" }
+    @MainActor public var displayTitle: String {
+        if url == "about:blank" { return chromeText("tab.new") }
         if title.isEmpty || title == url || URL.web(title) != nil {
-            return URL.web(title)?.host ?? shortAddress ?? "New Tab"
+            return URL.web(title)?.host ?? shortAddress ?? chromeText("tab.new")
         }
         return title
     }

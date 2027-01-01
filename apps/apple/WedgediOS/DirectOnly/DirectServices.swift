@@ -10,13 +10,13 @@
         }
 
         func addInstallActions(to sheet: UIAlertController) {
-            sheet.item("Import CRX or ZIP") { [weak self] in
+            sheet.item(chromeText("extensions.installPackage")) { [weak self] in
                 guard let self, !self.isPrivate else { return }
                 self.pick(.package)
             }
-            sheet.item("Install from HTTPS or Chrome Web Store") { [weak self] in
+            sheet.item(chromeText("extensions.installById")) { [weak self] in
                 guard let self, !self.isPrivate else { return }
-                prompt("Install Extension", hint: "HTTPS URL or Chrome Web Store ID") { [weak self] value in
+                prompt(chromeText("extensions.install"), hint: "HTTPS · " + chromeText("extensions.id")) { [weak self] value in
                     Task { await self?.download(value) }
                 }
             }

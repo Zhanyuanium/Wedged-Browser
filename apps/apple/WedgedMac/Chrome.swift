@@ -6,12 +6,14 @@ import WedgedMotion
 @MainActor @Observable
 final class Chrome {
   let ui = PanelState()
+  init() { ui.reveal = 0 }
   weak var owner: Browser?
   var model: BrowserViewModel? {
     get { ui.model }
     set { ui.model = newValue }
   }
   var settingsVisible = false
+  var historyVisible = false
   var downloadsVisible = false
   var suggestions: [OmniBarSuggestion] {
     get { ui.suggestions }
@@ -41,13 +43,12 @@ final class Chrome {
       owner?.input.wake()
     }
   }
-  var resizing = false {
-    didSet { ui.resizing = resizing }
-  }
+  var resizing: Bool { ui.resizing }
   var collapsed = false { didSet { syncPanel() } }
   var controls = false {
     didSet {
       ui.island = controls
+      owner?.input.animateIsland()
       owner?.placeLights()
     }
   }
@@ -59,19 +60,14 @@ final class Chrome {
     }
   }
   func syncPanel() {
-    ui.sync(wide: wide, sidebar: sidebar, lift: drawer.progress, expansion: drawer.expansion * ui.layout.travel, snap: resizing)
+    ui.sync(wide: wide, sidebar: sidebar, lift: drawer.progress, expansion: drawer.expansion * ui.layout.travel)
     if ui.moving { owner?.input.wake() }
   }
   var scroll = ScrollFollower() { didSet { ui.shrink = sidebar ? 0 : scroll.progress } }
   var pane: InspectorSession?
   var paneHeight = 0.5
   var banner: String?
-  var standalone = false
-  var regions: [String: CGRect] {
-    var result = ui.regions
-    if ui.showStrip { result["strip"] = ui.layout.strip }
-    return result
-  }
+  var standalone = false { didSet { ui.standalone = standalone } }
   var wide: Bool { bounds.width >= 740 }
   var sidebar: Bool { !standalone && wide && !collapsed }
   var inset: Double { sidebar ? sidebarWidth + 16 : 0 }
@@ -90,6 +86,16 @@ final class Chrome {
   var tabGeometry: PageGeometry { .init(viewportWidth: max(1, bar.width), gap: 8) }
   var spaceGeometry: PageGeometry { .spaces(width: ui.layout.list.width) }
   var buttonRect: CGRect { ui.layout.lights }
+  var islandVisible: Bool {
+    let g = ui.layout
+    if g.permanentControls { return !focused && g.minimized < 1 }
+    return sidebar || controls || (ui.reveal ?? 0) > 0
+  }
+  var islandSettled: Bool {
+    let g = ui.layout
+    if g.permanentControls { return !focused && g.minimized == 0 && !drawer.tracking && !drawer.flying }
+    return sidebar || (controls && ui.reveal == 1)
+  }
   var bannerRect: CGRect {
     CGRect(
       x: max(96, inset + 12), y: 12, width: max(1, bounds.width - max(96, inset + 12) - 12),
@@ -107,11 +113,7 @@ final class Chrome {
   }
 
   func draggable(_ p: CGPoint) -> Bool {
-    let g = ui.layout
-    return sidebar && panel.contains(p) && !focused && !bar.contains(p) && !divider.contains(p)
-      && !regions.values.contains { $0.contains(p) } && !buttonRect.contains(p)
-      && !g.more.contains(p) && !g.back.contains(p) && !g.forward.contains(p)
-      && !(banner != nil && bannerRect.contains(p))
+    islandVisible && !focused && ui.layout.windowIsland.contains(p) && (standalone || !bar.contains(p))
   }
 }
 
@@ -131,10 +133,8 @@ struct ChromeOverlay: View {
   var body: some View {
     ZStack(alignment: .topLeading) {
       if !c.standalone {
-        OnePanel(c.ui) {
-          page
-        } browser: {
-          more
+        BrowserPanel(c.ui, isPrivate: c.owner?.profile.isPrivate == true) { item in
+          if let browser = c.owner { command(item, browser) }
         }
         .simultaneousGesture(panelDrag)
         .onChange(of: dragging) { _, active in
@@ -151,19 +151,18 @@ struct ChromeOverlay: View {
         GlassChrome(radius: 16) {
           HStack {
             Text(message).lineLimit(1)
-            Button("Dismiss", systemImage: "xmark") {
+            Button(chromeText("common.dismiss"), systemImage: "xmark") {
               c.banner = nil
             }.labelStyle(.iconOnly)
           }.padding(10)
         }.frame(maxWidth: c.bannerRect.width)
           .position(x: c.bannerRect.midX, y: c.bannerRect.midY)
       }
-      if c.controls && !c.sidebar {
-        Capsule().fill(.clear).frame(width: 80, height: 40).glassEffect()
-          .position(x: c.buttonRect.midX, y: c.buttonRect.midY)
-          .transition(.move(edge: .top))
-      }
+      WindowIsland(c: c)
     }.frame(width: c.bounds.width, height: c.bounds.height).coordinateSpace(name: "stage")
+      .sheet(isPresented: Bindable(c).historyVisible) {
+        if let browser = c.owner { HistoryView(browser).frame(width: 480, height: 420) }
+      }
       .sheet(isPresented: Bindable(c).downloadsVisible) {
         if let browser = c.owner {
           DownloadsView(browser.store.downloads).frame(width: 480, height: 420)
@@ -176,38 +175,39 @@ struct ChromeOverlay: View {
       }
   }
 
-  @ViewBuilder var page: some View {
-    if let b = c.owner, b.pool.current != nil {
-      let url = URL.web(c.model?.selected?.url)
-      if let url {
-        ShareLink(item: url)
-        Button("Copy Link", systemImage: "link") {
-          NSPasteboard.general.clearContents()
-          NSPasteboard.general.setString(url.absoluteString, forType: .string)
-        }
+  @ViewBuilder private func command(_ item: ChromeEntry, _ b: Browser) -> some View {
+    let url = URL.web(c.model?.selected?.url)
+    let app = WedgedMacApp.shared
+    switch item.id {
+    case "page.share":
+      if let url { ShareLink(item: url) { Label(item.label, systemImage: "square.and.arrow.up") } }
+      else { Text(item.label) }
+    case "page.copyLink":
+      Button(item.label, systemImage: "link") {
+        guard let url else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(url.absoluteString, forType: .string)
       }
-      if let tab = c.model?.selected {
-        Button(tab.isPinned ? "Unpin Tab" : "Pin Tab", systemImage: "pin") {
-          b.send(.togglePinTab(tab.id))
-        }
+    case "tab.pin":
+      Button(item.label, systemImage: "pin") {
+        if let tab = c.model?.selected { b.send(.togglePinTab(tab.id)) }
       }
-      Divider()
-      Button("Find in Page…", systemImage: "magnifyingglass") { b.findText() }
-      Menu("Content Blocking", systemImage: "hand.raised") {
-        Button(b.pool.blocker.enabled ? "Disable Blocking" : "Enable Blocking") {
-          b.toggleBlocking()
-        }
+    case "page.find": Button(item.label, systemImage: "magnifyingglass") { b.findText() }
+    case "page.contentBlocking":
+      Menu(item.label, systemImage: "hand.raised") {
+        Toggle(chromeText("adblock.enabled.title"), isOn: Binding(
+          get: { b.pool.blocker.enabled }, set: { b.send(.setAdblockEnabled($0)) }))
         if let host = url?.host {
-          Button(b.pool.blocker.allowlist.contains(host) ? "Block on \(host)" : "Allow \(host)") {
-            b.toggleHost()
-          }
+          Button(chromeText(b.pool.blocker.allowlist.contains(host)
+            ? "blocking.removeFromAllowlist" : "blocking.addToAllowlist") + " · " + host) { b.toggleHost() }
         }
-        Button("Import Filter List…") { b.importRules() }
+        Button(chromeText("blocking.import")) { b.importRules() }
       }
-      Menu("Extensions", systemImage: "puzzlepiece.extension") {
-        Button("Load Safari Web Extension…") { b.loadExtension() }
+    case "page.extensions":
+      Menu(item.label, systemImage: "puzzlepiece.extension") {
+        Button(chromeText("extensions.loadSafari")) { b.loadExtension() }
         #if DIRECT_DIST
-          if !b.profile.isPrivate { Button("Install CRX or ZIP…") { b.importExtension() } }
+          if !b.profile.isPrivate { Button(chromeText("extensions.installPackage")) { b.importExtension() } }
         #endif
         ForEach(b.pool.extensions.native.keys.sorted(), id: \.self) { id in
           Button(b.pool.extensions.native[id] ?? id) { b.pool.extensions.perform(id) }
@@ -216,43 +216,32 @@ struct ChromeOverlay: View {
           Button(ext.name) { b.pool.extensions.perform(ext.extensionId) }
         }
       }
-      if !b.profile.isPrivate && url != nil {
-        Button("Open as Web App") { b.webApp() }
+    case "page.installPwa":
+      Button(item.label, systemImage: "plus.app") {
         #if DIRECT_DIST
-          Button("Install as Web App…", systemImage: "plus.app") { b.install() }
+          b.install()
+        #else
+          b.webApp()
         #endif
       }
-      Divider()
-      Button("Developer Tools", systemImage: "hammer") { b.inspect() }
-      #if DIRECT_DIST
-        Button("Detached Inspector") { b.detach() }
-      #endif
-    }
-  }
-  @ViewBuilder var more: some View {
-    if let b = c.owner {
-      Button("Private Window", systemImage: "eyeglasses") {
-        (NSApp.delegate as? WedgedMacApp)?.newPrivate()
+    case "page.devtools": Button(item.label, systemImage: "hammer") { b.inspect() }
+    case "more.privateWindow": Button(item.label, systemImage: "eyeglasses") { app?.newPrivate() }
+    case "more.history": Button(item.label, systemImage: "clock") { c.historyVisible = true }
+    case "more.downloads": Button(item.label, systemImage: "arrow.down.circle") { c.downloadsVisible = true }
+    case "more.openSidebar", "more.closeSidebar": Button(item.label, systemImage: "sidebar.left") { b.toggleSidebar() }
+    case "more.openTabList", "more.closeTabList": Button(item.label, systemImage: "square.stack") { b.handle(.tabs) }
+    case "more.settings": Button(item.label, systemImage: "gearshape") { b.showSettings() }
+    case "more.newWindow": Button(item.label, systemImage: "macwindow.badge.plus") { app?.newWindow() }
+    case "more.openFile": Button(item.label, systemImage: "doc") { app?.chooseFile() }
+    case "more.webApps":
+      Menu(item.label, systemImage: "square.grid.2x2") {
+        ForEach(c.model?.pwaApps ?? []) { record in
+          Button(record.name) {
+            if let url = URL.web(record.startUrl) { app?.open(start: url, standalone: true).window?.title = record.name }
+          }
+        }
       }
-      let history = b.history
-      Menu("History", systemImage: "clock") {
-        if history.isEmpty { Text("No Previous Pages") }
-        ForEach(history.indices, id: \.self) { i in Button(history[i]) { b.go(-i - 1) } }
-      }.disabled(history.isEmpty)
-      Button("Downloads", systemImage: "arrow.down.circle") {
-        c.downloadsVisible = true
-      }
-      Divider()
-      Button(c.ui.panelMenuTitle, systemImage: "sidebar.left") {
-        if c.wide { b.toggleSidebar() } else { b.handle(.tabs) }
-      }
-      .disabled(c.wide && !b.store.sidebarCollapsible)
-      Button("Settings…", systemImage: "gearshape") { b.showSettings() }
-      Divider()
-      Button("Open File…") { (NSApp.delegate as? WedgedMacApp)?.chooseFile() }
-      Button("New Window", systemImage: "macwindow.badge.plus") {
-        (NSApp.delegate as? WedgedMacApp)?.newWindow()
-      }
+    default: EmptyView()
     }
   }
 }
@@ -260,5 +249,29 @@ struct ChromeOverlay: View {
 final class ChromeHost: NSHostingView<ChromeOverlay> {
   override func hitTest(_ point: NSPoint) -> NSView? {
     rootView.c.hits(convert(point, from: superview)) ? super.hitTest(point) : nil
+  }
+}
+
+private struct WindowIsland: View {
+  let c: Chrome
+
+  var body: some View {
+    let g = c.ui.layout
+    let frame = g.windowIsland
+    let progress = c.ui.reveal ?? 0
+    let expanded = g.permanentControls && frame.width > 84
+    if c.islandVisible {
+      if !c.sidebar {
+        Capsule().fill(.clear).glassEffect(.regular, in: .capsule)
+          .frame(width: frame.width, height: frame.height)
+          .position(x: frame.midX, y: frame.midY)
+      }
+      if !g.permanentControls || expanded {
+        Capsule().fill(.secondary)
+          .frame(width: g.islandHandle.width, height: g.islandHandle.height)
+          .position(x: g.islandHandle.midX, y: g.islandHandle.midY)
+          .opacity(expanded ? 1 : progress)
+      }
+    }
   }
 }

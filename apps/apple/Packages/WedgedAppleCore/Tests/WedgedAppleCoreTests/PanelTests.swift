@@ -141,7 +141,7 @@ func liftedTravelAndHitArea(top: Bool, wide: Bool) {
     }
     let forward = layout(1, forward: true)
     #expect(forward.rail.width == 80 && forward.rail.midX == forward.lights.midX)
-    #expect(forward.back.width == 60 && forward.more.midX == forward.rail.midX)
+    #expect(forward.back.width == 64 && forward.more.midX == forward.rail.midX)
     #expect(forward.strip.midY + forward.stripOffset == previous.strip.midY)
     #expect(forward.strip.minY >= forward.forward.maxY)
 }
@@ -186,7 +186,7 @@ func liftedRowsExcludeNewTab(top: Bool, merged: Bool) {
         let metrics = TabListMetrics(height: panel.list.height, desktop: desktop, top: top, lifted: true,
                                      pins: 4, merged: merged, activePin: true)
         #expect(metrics.pinHeight == 48)
-        #expect(metrics.viewport >= 3 * (metrics.rowHeight + 4) + 40)
+        #expect(metrics.viewport >= 3 * (metrics.rowHeight + 8) + 40)
         #expect(panel.panel.contains(panel.handle))
         #expect(!panel.bar.intersects(panel.more))
         #expect(!panel.list.intersects(panel.strip))
@@ -252,11 +252,11 @@ func liftedRowsExcludeNewTab(top: Bool, merged: Bool) {
         #expect(upper.strip == lower.strip)
         #expect(upper.webBottom == lower.webBottom)
         #expect(upper.strip.maxY == lower.bar.maxY)
-        #expect(bounds.maxY - upper.more.maxY == 18)
+        #expect(bounds.maxY - upper.more.maxY == 16)
         #expect(safe.maxY - lower.webBottom == lower.back.minY - 8)
         #expect(upper.back.union(upper.more).midX == safe.midX)
         if width == 390 {
-            #expect(upper.back.minX == 18 && upper.more.maxX == bounds.maxX - 18)
+            #expect(upper.back.minX == 16 && upper.more.maxX == bounds.maxX - 16)
         }
     }
 }
@@ -274,7 +274,7 @@ func liftedRowsExcludeNewTab(top: Bool, merged: Bool) {
     let margin = portrait.maxY - bar.bar.maxY
     #expect(margin == bar.back.minX)
     #expect(margin == portrait.maxX - bar.more.maxX)
-    #expect(margin == 18)
+    #expect(margin == 16)
     #expect(bar.bar.minY - (portrait.maxY - 34 - bar.webBottom) == 8)
     let symmetric = CGRect(x: 47, y: 0, width: 750, height: 369)
     for left in [true, false] {
@@ -306,7 +306,7 @@ func stripTurnsAroundOneCell(desktop: Bool) {
             #expect(abs(neighbor.y - previous.y) < 5)
         }
         previous = neighbor
-        #expect(panel.stripShellWidth == 236)
+        #expect(panel.stripShellWidth == 240)
         #expect(panel.hasStrip)
     }
 }
@@ -328,10 +328,51 @@ func stripTurnsAroundOneCell(desktop: Bool) {
                 open: 0, morph: 0, top: true, integrated: false, activeRow: nil,
                 focus: false, keyboard: nil, shrink: follower.progress, canForward: false,
                 island: false, suggestionCount: 0)
-            #expect(panel.documentTop == 70)
+            #expect(panel.documentTop == 68)
             #expect(panel.hasStrip)
             #expect((previousWidth - panel.bar.width) * CGFloat(direction) >= 0)
             previousWidth = panel.bar.width
+        }
+    }
+}
+
+@Test(arguments: [true, false])
+func continuousSidebarReversal(desktop: Bool) {
+    let bounds = CGRect(x: 0, y: 0, width: 844, height: 390)
+    let safe = bounds.insetBy(dx: desktop ? 0 : 47, dy: 0)
+    let closed = PanelLayout.closedGrip(bounds: bounds, safe: safe, desktop: desktop)
+    var dock = DockMotion()
+    var width: CGFloat = 284
+    dock.update(docked: false, lifted: 0, snap: true, at: 0)
+    var position = closed
+    for dx: CGFloat in [7, 16, 155, 120, -85, 14, -185, -42] {
+        dock.drag(delta: dx, width: &width, closedX: closed, inset: safe.minX + 8)
+        position += dx
+        let layout = PanelLayout(bounds: bounds, safe: safe, wide: true, desktop: desktop, width: width,
+            open: dock.open, morph: 0, top: false, integrated: false, activeRow: nil, focus: false, keyboard: nil,
+            shrink: 0, canForward: false, island: false, suggestionCount: 0, pose: dock.pose)
+        #expect(abs(layout.divider.midX - position) < 0.001)
+        if dock.open > 0 { #expect(abs(layout.panel.maxX - position) < 0.001) }
+    }
+    let settled = dock.release(at: 1)
+    #expect(!settled)
+    dock.frame(at: 2)
+    #expect(dock.open == 0 && !dock.tracking && !dock.flying)
+}
+
+@Test(arguments: [true, false])
+func narrowTopControls(merged: Bool) {
+    for width: CGFloat in [350, 420, 725] {
+        let bounds = CGRect(x: 0, y: 0, width: width, height: 740)
+        for step in 0...100 {
+            let layout = PanelLayout(bounds: bounds, safe: bounds, wide: false, desktop: true,
+                width: 280, open: CGFloat(step) / 100, morph: 0, top: true, integrated: merged,
+                activeRow: nil, focus: false, keyboard: nil, shrink: 0, canForward: false,
+                island: false, suggestionCount: 0)
+            #expect(layout.windowIsland.contains(layout.lights))
+            #expect(layout.lights.midX == 58)
+            #expect(!layout.windowIsland.intersects(layout.bar))
+            if step == 100 && merged { #expect(layout.windowIsland.maxX == layout.list.maxX) }
         }
     }
 }

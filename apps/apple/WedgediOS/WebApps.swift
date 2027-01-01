@@ -1,5 +1,6 @@
 import AppIntents
 import UIKit
+import SwiftUI
 import WebKit
 import WedgedCoreBridge
 
@@ -80,19 +81,15 @@ extension BrowserController {
         guard url.isWebPage, url.scheme == "https", presentedViewController == nil else { return }
         let browser = BrowserController(profile: .workspace(UUID()))
         browser.workspace = url
+        browser.workspaceApp = store.model?.pwaApps.first { $0.startUrl == url.absoluteString }
         browser.modalPresentationStyle = .fullScreen
         present(browser, animated: true)
     }
 
     func appsMenu() {
-        let sheet = actions("Web Apps")
-        for app in store.model?.pwaApps ?? [] {
-            if let url = URL(string: app.startUrl) {
-                sheet.item(app.name) { [weak self] in self?.route(url) }
-            }
-        }
+        let sheet = actions(chromeText("more.webApps"))
         if let page = active?.lastURL, page.scheme == "https" {
-            sheet.item("Save and Open in Workspace") { [weak self] in
+            sheet.item(chromeText("page.installPwa")) { [weak self] in
                 guard let self else { return }
                 Task {
                     do {
@@ -101,28 +98,18 @@ extension BrowserController {
                     } catch { report(error) }
                 }
             }
-            sheet.item("Open in Workspace") { [weak self] in self?.route(page) }
-            sheet.item("Add to Home Screen via Shortcuts…") { [weak self] in
-                self?.createShortcut(for: page)
+            sheet.item(chromeText("pwa.open")) { [weak self] in self?.route(page) }
+            sheet.item(chromeText("pwa.shortcut")) { [weak self] in
+                guard let self else { return }
+                Task {
+                    do {
+                        let app = try await saveWebApp(page)
+                        let shortcut = ShortcutSheet(app: app)
+                        present(UIHostingController(rootView: shortcut), animated: true)
+                    } catch { report(error) }
+                }
             }
         }
-        present(sheet, animated: true)
-    }
-
-    private func createShortcut(for page: URL) {
-        let sheet = UIAlertController(
-            title: "Add to Home Screen",
-            message: "In Shortcuts, add Wedged’s Open Web App action and paste the address. In Details, choose Add to Home Screen.",
-            preferredStyle: .alert)
-        sheet.item("Copy Address and Open Shortcuts") { [weak self] in
-            UIPasteboard.general.setItems(
-                [["public.utf8-plain-text": page.absoluteString]],
-                options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(300)])
-            UIApplication.shared.open(URL(string: "shortcuts://create-shortcut")!) { success in
-                if !success { self?.notice("Shortcuts unavailable", "Install Shortcuts to continue.") }
-            }
-        }
-        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
         present(sheet, animated: true)
     }
 
@@ -138,14 +125,16 @@ extension BrowserController {
             throw CancellationError()
         } catch {
             // A missing or malformed optional manifest still permits a page shortcut.
-            let data = try JSONEncoder().encode(["name": surface.web.title ?? page.host ?? "Web App"])
+            let data = try JSONEncoder().encode(["name": surface.web.title ?? page.host ?? chromeText("more.webApps")])
             manifest = try await store.parsePwaManifest(
                 manifestJson: String(decoding: data, as: UTF8.self), pageUrl: page.absoluteString)
         }
         guard active === surface, token == surface.token, surface.web.url == page, !isBackground
         else { throw CancellationError() }
-        return try await store.preparePwaInstallForPlatform(
+        let app = try await store.preparePwaInstallForPlatform(
             candidate: manifest, iconsRootDir: root.appending(path: "Icons").path, platform: .ios)
+        refreshChrome()
+        return app
     }
 
     func installWorkspaceExit() {
@@ -162,7 +151,14 @@ extension BrowserController {
 
     @objc func revealExit() {
         banner.configuration = .glass()
-        banner.setTitle("Close · Swipe down with two fingers to show", for: .normal)
+        banner.setTitle(chromeText("window.close") + (workspaceApp.map { " · " + $0.name } ?? ""), for: .normal)
+        if let app = workspaceApp {
+            Task { [weak self] in
+                let icon = await app.thumbnail()
+                self?.banner.configuration?.image = icon
+                self?.banner.configuration?.imagePadding = 8
+            }
+        }
         banner.isHidden = false
         Task { [weak self] in
             try? await Task.sleep(for: .seconds(4))
@@ -171,4 +167,57 @@ extension BrowserController {
     }
 
     @objc func exitWorkspace() { dismiss(animated: true) }
+}
+
+extension PwaAppInfo {
+    func thumbnail() async -> UIImage? {
+        guard let data = try? await Task.detached(priority: .utility, operation: {
+            try Data(contentsOf: URL(filePath: iconPath))
+        }).value, let image = UIImage(data: data) else { return nil }
+        return await image.byPreparingThumbnail(ofSize: CGSize(width: 32, height: 32))
+    }
+}
+
+/// Shortcuts owns Home Screen creation. Offer the installed PNG as an
+/// image and keep the start URL available to the Open Web App intent.
+private struct ShortcutSheet: View {
+    let app: PwaAppInfo
+    @Environment(\.dismiss) private var dismiss
+    @State private var png: Data?
+    @State private var unavailable = false
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 16) {
+                if let png, let icon = UIImage(data: png) {
+                    Image(uiImage: icon).resizable().scaledToFit().frame(width: 96, height: 96)
+                        .clipShape(.rect(cornerRadius: 22))
+                        .accessibilityLabel(chromeText("a11y.siteIcon"))
+                    ShareLink(item: URL(filePath: app.iconPath)) {
+                        Label(chromeText("page.share"), systemImage: "square.and.arrow.up")
+                    }
+                }
+                Text(app.name).font(.title2)
+                Text(app.startUrl).textSelection(.enabled)
+                Button(chromeText("common.copy") + " · " + chromeText("pwa.shortcut"), systemImage: "doc.on.doc") {
+                    var item: [String: Any] = ["public.utf8-plain-text": app.startUrl]
+                    item["public.png"] = png
+                    UIPasteboard.general.setItems([item], options: [
+                        .localOnly: true, .expirationDate: Date().addingTimeInterval(300)
+                    ])
+                    UIApplication.shared.open(URL(string: "shortcuts://create-shortcut")!) { success in
+                        unavailable = !success
+                    }
+                }.buttonStyle(.glassProminent)
+                if unavailable { Text(chromeText("pwa.unavailable")) }
+            }.padding()
+            .navigationTitle(chromeText("pwa.shortcut"))
+            .toolbar { Button(chromeText("common.done")) { dismiss() } }
+        }
+        .task {
+            png = try? await Task.detached(priority: .utility) {
+                try Data(contentsOf: URL(filePath: app.iconPath))
+            }.value
+        }
+    }
 }

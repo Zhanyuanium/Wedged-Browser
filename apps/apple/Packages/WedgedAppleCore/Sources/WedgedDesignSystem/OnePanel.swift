@@ -10,7 +10,7 @@ import WedgedMotion
     func perform(_ action: TabAction)
     func report(_ error: Error)
     func go(_ delta: Int)
-    var history: [String] { get }
+    var history: [NavigationHistoryEntry] { get }
 }
 
 /// Shared by both native hosts. The active field and scroll view have stable
@@ -28,7 +28,6 @@ import WedgedMotion
                 let ids = Set(model?.spaces.map(\.id) ?? [])
                 offsets = offsets.filter { ids.contains($0.key) }
                 rows = rows.filter { ids.contains($0.key) }
-                measured = measured.filter { ids.contains($0.key) }
             }
         }
     }
@@ -48,7 +47,20 @@ import WedgedMotion
     public var activeRow: CGRect? { model.flatMap { rows[$0.activeSpaceId] } }
     fileprivate var pageOwnsAddress: Bool { integrated && open == 1 && !focused }
     public var touch = true
-    public var resizing = false
+    public var resizing: Bool { dock.tracking }
+
+    public func dragSidebar(by delta: CGFloat) {
+        var next = min(width, safe.width - 70)
+        dock.drag(delta: delta, width: &next,
+                  closedX: PanelLayout.closedGrip(bounds: bounds, safe: safe, desktop: Self.desktop),
+                  inset: safe.minX + PanelLayout.unit)
+        width = next
+        toolbar.resize(width, at: CACurrentMediaTime())
+    }
+
+    public func releaseSidebar() -> Bool {
+        dock.release(at: CACurrentMediaTime())
+    }
     @ObservationIgnored public var suppressAddressTap = false
     public var text = ""
     public var focused = false
@@ -63,10 +75,6 @@ import WedgedMotion
     public private(set) var dock = DockMotion()
     public var open: CGFloat { dock.open }
     public private(set) var expansion: CGFloat = 0
-    public var panelMenuTitle: String {
-        if wide { return dock.docked ? "Close Sidebar" : "Open Sidebar" }
-        return open > 0.5 ? "Close Tab List" : "Open Tab List"
-    }
     public var lifted: Bool { !dock.docked && open > 0 && dock.pose < 1 }
     public func sync(wide: Bool, sidebar: Bool, lift: CGFloat, expansion: CGFloat = 0, snap: Bool = false) {
         if !sidebar || !wide { self.expansion = expansion }
@@ -83,18 +91,14 @@ import WedgedMotion
     public var status = CGRect.zero
     public var keyboard: CGFloat?
     public var island = false
+    public var standalone = false
+    public var reveal: CGFloat?
     public weak var actions: (any PanelActions)?
     fileprivate struct ScrollOffsets {
         var pinned: CGFloat?
         var regular: CGFloat?
     }
     @ObservationIgnored fileprivate var offsets: [String: ScrollOffsets] = [:]
-    @ObservationIgnored fileprivate var measured: [String: [String: CGRect]] = [:]
-    public var regions: [String: CGRect] {
-        guard let id = model?.activeSpaceId, let rows = measured[id] else { return [:] }
-        let origin = layout.list.origin
-        return rows.mapValues { $0.offsetBy(dx: origin.x, dy: origin.y) }
-    }
     public init() {}
     public var top: Bool { preference(.position) == "top" }
     public var integrated: Bool { preference(.style) == "integrated" }
@@ -108,7 +112,8 @@ import WedgedMotion
             activeRow: activeRow, focus: focused, keyboard: keyboard, shrink: shrink,
             canForward: model?.selected?.canGoForward == true, island: island, suggestionCount: suggestions.count,
             status: status, pose: dock.pose, pins: model?.selectedSpace?.pinnedTabs.count ?? 0,
-            activePin: model?.selected?.isPinned == true, expansion: expansion, compactWidth: shrink > 0 && !focused ? compactWidth : 80)
+            activePin: model?.selected?.isPinned == true, expansion: expansion, compactWidth: shrink > 0 && !focused ? compactWidth : 80,
+            standalone: standalone, reveal: reveal)
     }
     #if os(macOS)
         fileprivate typealias PanelFont = NSFont
@@ -168,23 +173,6 @@ private struct ScrollEdges: ViewModifier {
     }
 }
 
-private struct Region: ViewModifier {
-    let state: PanelState
-    let space: String
-    let key: String
-    func body(content: Content) -> some View {
-        #if os(macOS)
-            content.onGeometryChange(for: CGRect.self) {
-                $0.frame(in: .named("tabList"))
-            } action: {
-                state.measured[space, default: [:]][key] = $0
-            }.onDisappear { state.measured[space]?[key] = nil }
-        #else
-            content
-        #endif
-    }
-}
-
 private struct SpacePage<Menu: View>: View, Equatable {
     nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.state === rhs.state && lhs.space == rhs.space
@@ -192,6 +180,7 @@ private struct SpacePage<Menu: View>: View, Equatable {
 
     @State private var position = ScrollPosition()
     @State private var pinPosition = ScrollPosition()
+    @State private var rowOffset: CGFloat = 0
     @State private var edges = CGPoint.zero
     let page: () -> Menu
     let state: PanelState
@@ -205,13 +194,13 @@ private struct SpacePage<Menu: View>: View, Equatable {
 
     private func pins(selection: String?) -> some View {
         ScrollView {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible()), count: 4), spacing: 6) {
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
                 ForEach(space.pinnedTabs) { tab in
                     Button {
                         actions?.select(tab.id)
                     } label: {
-                        SiteIcon(tab: tab)
-                            .frame(maxWidth: .infinity, minHeight: 42)
+                        SiteIcon(url: URL.web(tab.url), store: actions?.store, local: tab.isLocalProject == true)
+                            .frame(maxWidth: .infinity, minHeight: 40)
                             .background(
                                 tab.id == selection ? Color.accentColor.opacity(0.24) : .primary.opacity(0.07),
                                 in: .capsule)
@@ -226,28 +215,28 @@ private struct SpacePage<Menu: View>: View, Equatable {
             .onScrollGeometryChange(for: CGFloat.self) { max(0, $0.visibleRect.minY) } action: { _, y in
                 state.offsets[space.id, default: .init()].pinned = y
             }
-            .modifier(Region(state: state, space: space.id, key: "pins" + space.id))
+
     }
 
     @ViewBuilder private func row(_ tab: TabNodeSnapshot, selection: String?, height: CGFloat) -> some View {
         if state.integrated && tab.id == selection {
             Color.clear.frame(height: 52)
         } else {
-            HStack(spacing: 4) {
+            HStack(spacing: 8) {
                 Button {
                     actions?.select(tab.id)
                 } label: {
-                    HStack(spacing: 10) {
-                        SiteIcon(tab: tab)
+                    HStack(spacing: 8) {
+                        SiteIcon(url: URL.web(tab.url), store: actions?.store, local: tab.isLocalProject == true)
                         Text(tab.displayTitle)
                             .font(.system(size: 14, weight: tab.id == selection ? .medium : .regular)).lineLimit(1)
                         Spacer(minLength: 0)
                     }.padding(.leading, 12 + CGFloat(min(6, tab.depth)) * 12)
                         .frame(maxHeight: .infinity).contentShape(Rectangle())
                 }
-                Button("Close Tab", systemImage: "xmark") { actions?.perform(.close(tab.id)) }
+                Button(chromeText("tab.close"), systemImage: "xmark") { actions?.perform(.close(tab.id)) }
                     .labelStyle(.iconOnly).font(.system(size: 12, weight: .medium))
-                    .frame(width: 36, height: 36).contentShape(Rectangle())
+                    .frame(width: 36, height: min(height, 36)).contentShape(Rectangle())
                     .opacity(state.touch || hovered == tab.id ? 1 : 0)
                     .allowsHitTesting(state.touch || hovered == tab.id)
             }
@@ -256,7 +245,7 @@ private struct SpacePage<Menu: View>: View, Equatable {
                 .primary.opacity(tab.id == selection ? 0.12 : hovered == tab.id ? 0.06 : 0), in: .rect(cornerRadius: 12)
             )
             .onHover { inside in hovered = inside ? tab.id : nil }
-            .modifier(tabMenu(tab)).modifier(Region(state: state, space: space.id, key: "row" + tab.id))
+            .modifier(tabMenu(tab))
         }
     }
 
@@ -269,7 +258,7 @@ private struct SpacePage<Menu: View>: View, Equatable {
             let metrics = TabListMetrics(height: height, desktop: PanelState.desktop, top: state.top,
                                          lifted: state.lifted, pins: space.pinnedTabs.count,
                                          merged: state.integrated, activePin: activePin)
-            let row = state.integrated ? metrics.row(index: index, count: space.treeTabs.count, scrollY: edges.x) : nil
+            let row = state.integrated ? metrics.row(index: index, count: space.treeTabs.count, scrollY: rowOffset) : nil
             let cut = RowOcclusion(row: activePin ? nil : row, origin: metrics.origin,
                                    height: metrics.viewport, overflow: edges)
             ZStack(alignment: .topLeading) {
@@ -278,7 +267,7 @@ private struct SpacePage<Menu: View>: View, Equatable {
                         .frame(height: metrics.pinHeight)
                         .offset(y: state.top ? 0 : height - metrics.pinHeight)
                 }
-                tabs(selection: selected?.id, rowHeight: metrics.rowHeight)
+                tabs(selection: selected?.id, selectedIndex: index, rowHeight: metrics.rowHeight, metricsHeight: metrics.viewport)
                     .frame(height: metrics.viewport)
                     .frame(height: max(0, metrics.viewport - cut.head - cut.tail),
                            alignment: cut.head > 0 ? .bottom : .top)
@@ -294,24 +283,24 @@ private struct SpacePage<Menu: View>: View, Equatable {
             }
             .frame(width: proxy.size.width, height: height, alignment: .topLeading)
             .onChange(of: row, initial: true) { _, value in state.rows[space.id] = value }
-        }.buttonStyle(.plain).coordinateSpace(name: "tabList")
+        }.buttonStyle(.plain)
     }
 
-    private func tabs(selection: String?, rowHeight: CGFloat) -> some View {
+    private func tabs(selection: String?, selectedIndex: Int?, rowHeight: CGFloat, metricsHeight: CGFloat) -> some View {
         ScrollViewReader { reader in
             ScrollView {
-                VStack(spacing: 4) {
+                LazyVStack(spacing: TabListMetrics.spacing) {
                     ForEach(space.treeTabs) { tab in
-                        row(tab, selection: selection, height: rowHeight).id(tab.id)
+                        row(tab, selection: selection, height: rowHeight)
                     }
                     Button {
                         actions?.handle(.newTab)
                     } label: {
-                        Label("New Tab", systemImage: "plus")
+                        Label(chromeText("tab.new"), systemImage: "plus")
                             .font(.system(size: 14, weight: .medium))
                             .frame(maxWidth: .infinity, minHeight: TabListMetrics.newTabHeight, alignment: .leading)
                             .padding(.leading, 12).contentShape(Rectangle())
-                    }.foregroundStyle(.secondary).modifier(Region(state: state, space: space.id, key: "new" + space.id))
+                    }.foregroundStyle(.secondary)
                 }
             }.defaultScrollAnchor(state.top ? .top : .bottom)
                 .scrollPosition($position)
@@ -327,10 +316,23 @@ private struct SpacePage<Menu: View>: View, Equatable {
                     let visible = geometry.visibleRect
                     return CGPoint(x: visible.minY, y: geometry.contentSize.height - visible.maxY)
                 } action: { _, value in
-                    edges = value
+                    // Between the fades only a moving merged row needs updates.
+                    if state.integrated, let selectedIndex {
+                        // The active row can only move inside this viewport.
+                        // Keep just the first 24 pt beyond each docking edge.
+                        let anchor = CGFloat(selectedIndex) * (rowHeight + TabListMetrics.spacing)
+                        let y = min(anchor + 24, max(anchor + 52 - metricsHeight - 24, value.x))
+                        if rowOffset != y { rowOffset = y }
+                    }
+                    let next = CGPoint(x: min(24, value.x), y: min(24, value.y))
                     state.offsets[space.id, default: .init()].regular = max(0, value.x)
+                    if edges != next { edges = next }
+                }
+                .onChange(of: state.integrated) { _, _ in
+                    rowOffset = state.offsets[space.id]?.regular ?? 0
                 }
                 .onChange(of: selection) { _, id in
+                    rowOffset = state.offsets[space.id]?.regular ?? 0
                     if let id, space.treeTabs.contains(where: { $0.id == id }) { reader.scrollTo(id) }
                 }
         }
@@ -373,6 +375,7 @@ private struct SpaceStrip: View {
     let state: PanelState
     let model: BrowserViewModel
     let g: PanelLayout
+    @State private var hovered: Int?
     // Bound the working set by the longest possible viewport, independent
     // of the animated clip. Folding must never insert or remove a button.
     private func indices(around position: CGFloat) -> ClosedRange<Int> {
@@ -396,7 +399,7 @@ private struct SpaceStrip: View {
                 let point = g.stripPosition(CGFloat(index) - position)
                 Group {
                     if index == model.spaces.count {
-                        Button("New Space", systemImage: "plus") { state.actions?.newSpace() }
+                        Button(chromeText("space.new"), systemImage: "plus") { state.actions?.newSpace() }
                             .labelStyle(.iconOnly)
                     } else {
                         let space = model.spaces[index]
@@ -410,6 +413,8 @@ private struct SpaceStrip: View {
                             Text(full ? space.name : String(space.name.prefix(1))).lineLimit(1)
                                 .frame(width: g.stripCell, height: 42).contentShape(Rectangle())
                         }.accessibilityLabel(space.name).help(space.name)
+                            .background(.primary.opacity(hovered == index && space.id != model.activeSpaceId ? 0.08 : 0), in: .capsule)
+                            .onHover { inside in hovered = inside ? index : nil }
                     }
                 }.offset(x: point.x, y: point.y)
                     .accessibilityHidden(abs(vertical ? point.y : point.x) >= (length + step) / 2)
@@ -455,7 +460,8 @@ public struct OnePanel<Page: View, Browser: View>: View {
                     Color.black.opacity(0.15 * g.openness).contentShape(Rectangle())
                         .onTapGesture { actions?.handle(.closeList) }
                 }
-                let shape = RoundedRectangle(cornerRadius: PanelLayout.radius)
+                let shape = ConcentricRectangle(corners: g.dock > 0
+                    ? .concentric : .fixed(PanelLayout.radius), isUniform: true)
                 shape.fill(.clear).glassEffect(.regular, in: shape)
                     .overlay(alignment: .leading) {
                         if g.sideStrip == nil {
@@ -465,7 +471,7 @@ public struct OnePanel<Page: View, Browser: View>: View {
                                 }
                                 .clipped()
                         }
-                    }.clipShape(shape).at(g.panel).allowsHitTesting(false)
+                    }.clipShape(shape).at(g.panel).opacity(g.openness == 0 ? 0 : 1).allowsHitTesting(false)
                 if let side = g.sideStrip {
                     let leading = side.midX < state.bounds.midX
                     Rectangle().fill(.ultraThinMaterial)
@@ -483,12 +489,12 @@ public struct OnePanel<Page: View, Browser: View>: View {
                     } label: {
                         Capsule().fill(.secondary.opacity(0.55)).frame(width: 40, height: 5)
                             .frame(width: g.handle.width, height: g.handle.height).contentShape(Rectangle())
-                    }.buttonStyle(.plain).accessibilityLabel("Close Tab List").at(g.handle).accessibilityHidden(
+                    }.buttonStyle(.plain).accessibilityLabel(chromeText("more.closeTabList")).at(g.handle).accessibilityHidden(
                         g.openness == 0)
                 }
                 if state.dividerInteractive {
                     Capsule().fill(.secondary.opacity(0.45)).frame(width: 4, height: 42)
-                        .at(g.divider).opacity(1 - g.turn).accessibilityLabel("Resize Tab List")
+                        .at(g.divider).opacity(1 - g.turn).accessibilityLabel(chromeText("a11y.resizeTabList"))
                 }
                 toolbar(model, g)
                     .opacity(g.sideStrip != nil ? 1 : state.focused ? 0 : 1 - g.minimized)
@@ -514,22 +520,22 @@ public struct OnePanel<Page: View, Browser: View>: View {
         Group {
             if titles.isEmpty && forward && !g.vertical {
                 Menu {
-                    Button("Forward", systemImage: "chevron.forward") { actions?.go(1) }
+                    Button(chromeText("nav.forward"), systemImage: "chevron.forward") { actions?.go(1) }
                 } label: { back }.menuStyle(.button).menuIndicator(.hidden)
             } else {
                 Button { actions?.go(-1) } label: { back }
             }
-        }.buttonStyle(.plain).toolSurface(g.turn).accessibilityLabel("Back")
+        }.buttonStyle(.plain).toolSurface(g.turn).accessibilityLabel(chromeText("nav.back"))
             .disabled(titles.isEmpty && (!forward || g.vertical))
             .contextMenu {
-                if forward && !g.vertical { Button("Forward", systemImage: "chevron.forward") { actions?.go(1) } }
-                ForEach(titles.indices, id: \.self) { i in Button(titles[i]) { actions?.go(-1 - i) } }
+                if forward && !g.vertical { Button(chromeText("nav.forward"), systemImage: "chevron.forward") { actions?.go(1) } }
+                ForEach(titles.indices, id: \.self) { i in Button(titles[i].title) { actions?.go(-1 - i) } }
             }.opacity(titles.isEmpty && (!forward || g.vertical) ? 0.5 : 1).at(g.back)
         if forward && g.hasStrip {
             Button { actions?.go(1) } label: {
                 Image(systemName: "chevron.forward").frame(width: g.forward.width, height: 44)
                     .contentShape(Capsule())
-            }.buttonStyle(.plain).accessibilityLabel("Forward").toolSurface(1).at(g.forward)
+            }.buttonStyle(.plain).accessibilityLabel(chromeText("nav.forward")).toolSurface(1).at(g.forward)
                 .opacity(max(0, (g.turn - 0.85) / 0.15)).allowsHitTesting(g.turn > 0.85)
                 .accessibilityHidden(g.turn <= 0.85)
         }
@@ -537,13 +543,11 @@ public struct OnePanel<Page: View, Browser: View>: View {
             SpaceStrip(state: state, model: model, g: g)
         }
         Menu {
-            Menu("This Page", systemImage: "doc") { page() }
-            Divider()
             browser()
         } label: {
             Image(systemName: "ellipsis").frame(width: g.more.width, height: 44).contentShape(Capsule())
         }.menuOrder(.fixed).menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden)
-            .toolSurface(g.turn).accessibilityLabel("More").at(g.more)
+            .toolSurface(g.turn).accessibilityLabel(chromeText("menu.more")).at(g.more)
     }
 }
 

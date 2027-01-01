@@ -29,18 +29,18 @@
     }
 
     @objc private func selectItem(_ menu: NSMenu) {
-      guard let page = menu.item(withTitle: "This Page")?.submenu else {
+      guard let page = menu.item(withTitle: chromeText("more.thisPage"))?.submenu else {
         menu.cancelTracking()
         return
       }
       page.update()
-      let target = extensionName == nil ? page : page.item(withTitle: "Extensions")?.submenu
+      let target = extensionName == nil ? page : page.item(withTitle: chromeText("page.extensions"))?.submenu
       target?.update()
-      let hasInstall = page.item(withTitle: "Install as Web App…") != nil &&
-        target?.item(withTitle: "Install CRX or ZIP…") != nil
+      let hasInstall = page.item(withTitle: chromeText("page.installPwa")) != nil &&
+        target?.item(withTitle: chromeText("extensions.installPackage")) != nil
       menu.cancelTracking()
       guard let target, extensionName == nil || hasInstall else { return }
-      let index = target.indexOfItem(withTitle: extensionName ?? "Developer Tools")
+      let index = target.indexOfItem(withTitle: extensionName ?? chromeText("page.devtools"))
       guard index >= 0, target.item(at: index)?.isEnabled == true else { return }
       selected = true
       target.performActionForItem(at: index)
