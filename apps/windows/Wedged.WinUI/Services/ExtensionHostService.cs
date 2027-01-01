@@ -89,7 +89,7 @@ internal sealed partial class ExtensionHostService : IExtensionHostService
             if (!folder)
             {
                 var setFileTypes = (delegate* unmanaged[Stdcall]<nint, uint, char**, int>)slots[4];
-                fixed (char* label = WedgedStrings.Pick("扩展包 (*.crx, *.zip)", "Extension packages (*.crx, *.zip)"),
+                fixed (char* label = WedgedStrings.Get("extensions.installPackage"),
                     pattern = "*.crx;*.zip")
                 {
                     char** filter = stackalloc char*[2] { label, pattern }; // COMDLG_FILTERSPEC
@@ -171,9 +171,6 @@ internal sealed partial class ExtensionHostService : IExtensionHostService
 
     public async Task<InstalledExtensionInfo> InstallExtensionFromPathAsync(string packageOrFolderPath)
     {
-        if (_core is InMemoryFallbackCoreService)
-            throw new InvalidOperationException(WedgedStrings.Pick("扩展安装需要 Rust 核心，请检查 wedged_ffi.dll。",
-                "Extension installation requires the Rust core. Check wedged_ffi.dll."));
         var profile = await _host.GetProfileAsync();
         await EnsureInitializedAsync(profile);
         CleanMatchingOrphan(packageOrFolderPath);

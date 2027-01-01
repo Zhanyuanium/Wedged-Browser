@@ -15,59 +15,50 @@ public enum ChromeInputMode
     Touch = 1,
 }
 
-/// <summary>
-/// Clean UI localization helper (Chinese on zh-* OS UI culture, English otherwise).
-/// AutomationIds remain invariant English identifiers across all locales.
-/// </summary>
 public static class WedgedStrings
 {
-    public static bool IsChinese =>
-        string.Equals(CultureInfo.CurrentUICulture.TwoLetterISOLanguageName, "zh", StringComparison.OrdinalIgnoreCase);
+    private static Dictionary<string, string> _strings = [];
+    internal static event Action? Changed;
 
-    public static string Pick(string zh, string en) => IsChinese ? zh : en;
+    internal static void Update(Dictionary<string, string> strings)
+    {
+        _strings = strings;
+        Changed?.Invoke();
+    }
 
-    public static string NewTab => Pick("新建标签页", "New Tab");
-    public static string NewSpace => Pick("新空间", "New Space");
-    public static string CreateSpace => Pick("创建空间", "Create Space");
-    public static string Create => Pick("创建", "Create");
-    public static string SearchOrEnterAddress => Pick("输入网址或搜索", "Search or enter address");
-    public static string Back => Pick("返回", "Back");
-    public static string Forward => Pick("前进", "Forward");
-    public static string Reload => Pick("刷新", "Reload");
-    public static string ClearOrCancel => Pick("清除或取消", "Clear or cancel");
-    public static string More => Pick("更多", "More");
-    public static string CloseTab => Pick("关闭标签页", "Close Tab");
-    public static string NoMoreHistory => Pick("没有更多历史", "No more history");
+    internal static void Localize(FrameworkElement element, Action refresh)
+    {
+        element.Loaded += (_, _) =>
+        {
+            Changed += refresh;
+            refresh();
+        };
+        element.Unloaded += (_, _) => Changed -= refresh;
+    }
 
-    // 07 §6 Page Menu (Address Bar)
-    public static string Share => Pick("分享", "Share");
-    public static string CopyLink => Pick("复制链接", "Copy Link");
-    public static string PinTab => Pick("固定标签页", "Pin Tab");
-    public static string UnpinTab => Pick("取消固定标签页", "Unpin Tab");
-    public static string FindInPage => Pick("在页面中查找", "Find in Page");
-    public static string ContentBlocking => Pick("内容拦截", "Content Blocking");
-    public static string Extensions => Pick("扩展", "Extensions");
-    public static string InstallAsWebApp => Pick("安装为 Web App", "Install as Web App");
-    public static string DeveloperTools => Pick("开发者工具", "Developer Tools");
+    public static string Get(string key) => _strings[key];
 
-    // 07 §6 More Menu
-    public static string ThisPage => Pick("此页面", "This Page");
-    public static string PrivateWindow => Pick("无痕窗口", "Private Window");
-    public static string History => Pick("历史记录", "History");
-    public static string Downloads => Pick("下载内容", "Downloads");
-    public static string NewWindow => Pick("新建窗口", "New Window");
-    public static string OpenTabList => Pick("展开标签页", "Open Tab List");
-    public static string CloseTabList => Pick("收起标签页", "Close Tab List");
-    public static string OpenSidebar => Pick("打开侧边栏", "Open Sidebar");
-    public static string CloseSidebar => Pick("收起侧边栏", "Close Sidebar");
-    public static string OpenOrCloseTabList => Pick("展开 / 收起标签页", "Open / Close Tab List");
-    public static string Settings => Pick("设置", "Settings");
+    public static string Format(string key, string argument, string value) =>
+        Get(key).Replace("{" + argument + "}", value);
 
-    // Settings Readable Labels
-    public static string StyleSeparate => Pick("独立（默认）", "Separate (default)");
-    public static string StyleMerged => Pick("融入标签页", "Merged into tab");
-    public static string PositionBottom => Pick("底部（默认）", "Bottom (default)");
-    public static string PositionTop => Pick("顶部", "Top");
+    public static string NewTab => Get("tab.new");
+    public static string NewSpace => Get("space.new");
+    public static string CreateSpace => Get("space.create");
+    public static string Create => Get("common.create");
+    public static string SearchOrEnterAddress => Get("address.placeholder");
+    public static string Back => Get("nav.back");
+    public static string Forward => Get("nav.forward");
+    public static string Reload => Get("nav.reload");
+    public static string ClearOrCancel => Get("address.clearOrCancel");
+    public static string More => Get("menu.more");
+    public static string CloseTab => Get("tab.close");
+    public static string FindInPage => Get("page.find");
+    public static string Extensions => Get("page.extensions");
+    public static string InstallAsWebApp => Get("page.installPwa");
+    public static string DeveloperTools => Get("page.devtools");
+    public static string History => Get("more.history");
+    public static string OpenOrCloseTabList => Get("a11y.toggleTabList");
+    public static string Settings => Get("more.settings");
 }
 
 /// <summary>
@@ -133,7 +124,7 @@ public static class WedgedUiHelpers
         var host = uri.Host;
         if (host.EndsWith(".local.wedged.invalid", StringComparison.OrdinalIgnoreCase))
         {
-            return "Local";
+            return uri.Host;
         }
 
         if (host.Length == 0) return $"{uri.Scheme}:";
@@ -255,14 +246,14 @@ public static class WedgedUiHelpers
 
     public static string GetSuggestionKindLabel(OmniBarSuggestionKind kind) => kind switch
     {
-        OmniBarSuggestionKind.NavigateUrl => WedgedStrings.Pick("打开网址", "Continue"),
-        OmniBarSuggestionKind.WebSearch => WedgedStrings.Pick("搜索", "Search"),
-        OmniBarSuggestionKind.OpenTab => WedgedStrings.Pick("已打开的标签页", "Open tab"),
-        OmniBarSuggestionKind.History => WedgedStrings.Pick("历史", "History"),
-        OmniBarSuggestionKind.Bookmark => WedgedStrings.Pick("书签", "Bookmark"),
-        OmniBarSuggestionKind.Command => WedgedStrings.Pick("命令", "Command"),
-        OmniBarSuggestionKind.LocalProject => WedgedStrings.Pick("本地文件", "Local"),
-        _ => WedgedStrings.Pick("打开", "Open"),
+        OmniBarSuggestionKind.NavigateUrl => WedgedStrings.Get("address.go"),
+        OmniBarSuggestionKind.WebSearch => WedgedStrings.Get("address.search"),
+        OmniBarSuggestionKind.OpenTab => WedgedStrings.Get("tab.tabs"),
+        OmniBarSuggestionKind.History => WedgedStrings.Get("more.history"),
+        OmniBarSuggestionKind.Bookmark => WedgedStrings.Get("common.open"),
+        OmniBarSuggestionKind.Command => WedgedStrings.Get("common.open"),
+        OmniBarSuggestionKind.LocalProject => WedgedStrings.Get("file.openLocal"),
+        _ => WedgedStrings.Get("common.open"),
     };
 }
 
@@ -281,14 +272,7 @@ public sealed class TabDisplayItem
         RowHeight = merged ? 52.0 : 38.0;
         IndentMargin = new Thickness(Math.Clamp(snapshot.Depth, 0, 5) * 16, 0, 0, 0);
 
-        if (!IsInsecure &&
-            !string.IsNullOrWhiteSpace(snapshot.FaviconUrl) &&
-            Uri.TryCreate(snapshot.FaviconUrl, UriKind.Absolute, out var favUri) &&
-            (favUri.Scheme == Uri.UriSchemeHttp || favUri.Scheme == Uri.UriSchemeHttps || favUri.Scheme == "ms-appx"))
-        {
-            FaviconSource = new BitmapImage(favUri);
-            HasFavicon = true;
-        }
+        IconPage = IsInsecure || IsLoading ? null : snapshot.Url;
 
         RowBackground = snapshot.IsActive
             ? WedgedUiHelpers.TryGetThemeBrush("WedgedRowSelectedBrush", Color.FromArgb(22, 255, 255, 255))
@@ -326,20 +310,18 @@ public sealed class TabDisplayItem
         AudioGlyph = snapshot.IsMuted ? "\uE74F" : "\uE767";
         LoadingVisibility = snapshot.IsLoading ? Visibility.Visible : Visibility.Collapsed;
         InsecureIconVisibility = (!snapshot.IsLoading && IsInsecure) ? Visibility.Visible : Visibility.Collapsed;
-        FaviconVisibility = (!snapshot.IsLoading && !IsInsecure && HasFavicon) ? Visibility.Visible : Visibility.Collapsed;
-        MonogramVisibility = (!snapshot.IsLoading && !IsInsecure && !HasFavicon) ? Visibility.Visible : Visibility.Collapsed;
+        MonogramVisibility = (!snapshot.IsLoading && !IsInsecure) ? Visibility.Visible : Visibility.Collapsed;
         ActiveIndicatorVisibility = snapshot.IsActive ? Visibility.Visible : Visibility.Collapsed;
     }
 
     public string Id { get; }
     public string Title { get; }
+    public string? IconPage { get; }
     public bool IsInsecure { get; }
     public string Monogram { get; }
     public bool IsLoading { get; }
     public double RowHeight { get; }
     public Thickness IndentMargin { get; }
-    public ImageSource? FaviconSource { get; }
-    public bool HasFavicon { get; }
     public Brush RowBackground { get; }
     public Brush PinnedTileBackground { get; }
     public Brush MonogramBadgeBackground { get; }
@@ -352,7 +334,6 @@ public sealed class TabDisplayItem
     public Visibility LoadingVisibility { get; }
     public Visibility InsecureIconVisibility { get; }
     public Visibility MonogramVisibility { get; }
-    public Visibility FaviconVisibility { get; }
     public Visibility ActiveIndicatorVisibility { get; }
 }
 
@@ -374,7 +355,7 @@ public sealed class OmniBarDisplayItem
     public string KindBadge { get; }
     public Visibility OpenTabVisibility => Suggestion.Kind == OmniBarSuggestionKind.OpenTab
         ? Visibility.Visible : Visibility.Collapsed;
-    public string OpenTabLabel => WedgedStrings.Pick("已打开", "Open");
+    public string OpenTabLabel => WedgedStrings.Get("common.open");
 }
 
 public sealed class ExtensionDisplayItem

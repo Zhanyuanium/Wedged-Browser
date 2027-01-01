@@ -105,17 +105,25 @@ internal sealed partial class WebView2HostService
         Listen(UIElement.PointerMovedEvent, Contact.Update);
         Listen(UIElement.PointerReleasedEvent, Contact.Up);
         Listen(UIElement.PointerExitedEvent, Contact.Leave);
-        Listen(UIElement.PointerCanceledEvent, Contact.Up);
+        _viewport.AddHandler(UIElement.PointerCanceledEvent,
+            new PointerEventHandler((_, e) => Forward(e, Contact.Up, false, canceled: true)), true);
+        _viewport.AddHandler(UIElement.PointerCaptureLostEvent, new PointerEventHandler((_, e) =>
+        {
+            if (_contacts.ContainsKey(e.Pointer.PointerId)) Forward(e, Contact.Up, false, canceled: true);
+        }), true);
         Listen(UIElement.PointerWheelChangedEvent, Contact.Update, wheel: true);
     }
 
-    private void Forward(PointerRoutedEventArgs e, Contact kind, bool wheel)
+    private readonly Dictionary<uint, ulong> _contacts = [];
+
+    private void Forward(PointerRoutedEventArgs e, Contact kind, bool wheel, bool canceled = false)
     {
         // The WinUI WebView2 bridge already forwarded its own routed input.
         if (_active?.Controller is not { } controller) return;
         var point = e.GetCurrentPoint(_viewport);
         var p = point.Properties;
         var touch = point.PointerDeviceType == PointerDeviceType.Touch;
+        if (touch && wheel) return;
         if (kind == Contact.Down)
         {
             _viewport.Focus(FocusState.Pointer);
@@ -166,42 +174,78 @@ internal sealed partial class WebView2HostService
         }
         else
         {
-            var info = _environment!.CreateCoreWebView2PointerInfo();
-            info.PointerKind = touch ? 2u : 3u; // PT_TOUCH / PT_PEN
-            info.PointerId = point.PointerId;
-            info.FrameId = point.FrameId;
-            info.Time = (uint)(point.Timestamp / 1000);
-            info.HistoryCount = 1;
-            info.PixelLocation = info.PixelLocationRaw = location;
-            info.KeyStates = (uint)keys;
-            info.ButtonChangeKind = (int)p.PointerUpdateKind;
-            // POINTER_FLAGS from winuser.h
-            info.PointerFlags = (kind == Contact.Down ? 0x10001u : kind == Contact.Up ? 0x40000u : 0x20000u)
-                | (p.IsInRange ? 2u : 0) | (point.IsInContact ? 4u : 0)
-                | (p.IsLeftButtonPressed || (touch && point.IsInContact) ? 0x10u : 0)
-                | (p.IsRightButtonPressed ? 0x20u : 0) | (p.IsPrimary ? 0x2000u : 0)
-                | (p.TouchConfidence ? 0x4000u : 0) | (p.IsCanceled ? 0x8000u : 0);
             if (touch)
             {
-                var rect = p.ContactRect;
-                info.TouchContact = info.TouchContactRaw = new Rect(rect.X * scale, rect.Y * scale, rect.Width * scale, rect.Height * scale);
-                info.TouchMask = 7;
-                info.TouchOrientation = (uint)p.Orientation;
-                info.TouchPressure = (uint)(p.Pressure * 1024);
+                var id = point.PointerId;
+                if (kind == Contact.Down) _contacts[id] = point.Timestamp;
+                if (kind == Contact.Update)
+                {
+                    if (!_contacts.TryGetValue(id, out var last)) return;
+                    // XAML returns newest first, including the current point.
+                    // Forward every sample immediately, without timer or frame batching.
+                    var history = e.GetIntermediatePoints(_viewport);
+                    for (var i = history.Count - 1; i >= 0; i--)
+                    {
+                        var sample = history[i];
+                        if (sample.Timestamp <= last || !sample.IsInContact) continue;
+                        SendContact(controller, sample, kind, scale, keys, false);
+                        last = sample.Timestamp;
+                    }
+                    if (last < point.Timestamp) SendContact(controller, point, kind, scale, keys, false);
+                    _contacts[id] = Math.Max(last, point.Timestamp);
+                    e.Handled = true;
+                    return;
+                }
+                if (kind == Contact.Up && !_contacts.Remove(id)) return;
             }
-            else
-            {
-                info.PenMask = 15;
-                info.PenFlags = (p.IsBarrelButtonPressed ? 1u : 0) | (p.IsInverted ? 2u : 0) | (p.IsEraser ? 4u : 0);
-                info.PenPressure = (uint)(p.Pressure * 1024);
-                info.PenRotation = (uint)p.Twist;
-                info.PenTiltX = (int)p.XTilt;
-                info.PenTiltY = (int)p.YTilt;
-            }
-            controller.SendPointerInput(kind, info);
+            SendContact(controller, point, kind, scale, keys, canceled);
         }
         if (kind == Contact.Up) _viewport.ReleasePointerCapture(e.Pointer);
         e.Handled = true;
+    }
+
+    private void SendContact(CoreWebView2CompositionController controller, PointerPoint point,
+        Contact kind, double scale, Keys keys, bool canceled)
+    {
+        var touch = point.PointerDeviceType == PointerDeviceType.Touch;
+        var p = point.Properties;
+        var contact = point.IsInContact && kind != Contact.Up;
+        var location = new Point(Math.Round(point.Position.X * scale), Math.Round(point.Position.Y * scale));
+        var info = _environment!.CreateCoreWebView2PointerInfo();
+        info.PointerKind = touch ? 2u : 3u; // PT_TOUCH / PT_PEN
+        info.PointerId = point.PointerId;
+        info.FrameId = point.FrameId;
+        info.Time = (uint)(point.Timestamp / 1000);
+        info.HistoryCount = 1;
+        info.PixelLocation = info.PixelLocationRaw = location;
+        info.KeyStates = (uint)keys;
+        info.ButtonChangeKind = (int)p.PointerUpdateKind;
+        // POINTER_FLAGS from winuser.h
+        info.PointerFlags = (kind == Contact.Down ? 0x10001u : kind == Contact.Up ? 0x40000u : 0x20000u)
+            | (p.IsInRange ? 2u : 0) | (contact ? 4u : 0)
+            | ((touch ? contact : p.IsLeftButtonPressed) ? 0x10u : 0)
+            | (p.IsRightButtonPressed ? 0x20u : 0) | (p.IsPrimary ? 0x2000u : 0)
+            | (p.TouchConfidence ? 0x4000u : 0) | (canceled || p.IsCanceled ? 0x8000u : 0);
+        if (touch)
+        {
+            var rect = p.ContactRect;
+            info.TouchContact = info.TouchContactRaw = new Rect(
+                location.X - rect.Width * scale / 2, location.Y - rect.Height * scale / 2,
+                rect.Width * scale, rect.Height * scale);
+            info.TouchMask = 7;
+            info.TouchOrientation = (uint)p.Orientation;
+            info.TouchPressure = (uint)(p.Pressure * 1024);
+        }
+        else
+        {
+            info.PenMask = 15;
+            info.PenFlags = (p.IsBarrelButtonPressed ? 1u : 0) | (p.IsInverted ? 2u : 0) | (p.IsEraser ? 4u : 0);
+            info.PenPressure = (uint)(p.Pressure * 1024);
+            info.PenRotation = (uint)p.Twist;
+            info.PenTiltX = (int)p.XTilt;
+            info.PenTiltY = (int)p.YTilt;
+        }
+        controller.SendPointerInput(kind, info);
     }
 
     [System.Runtime.InteropServices.LibraryImport("user32.dll")]

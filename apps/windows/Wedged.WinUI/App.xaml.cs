@@ -1,4 +1,4 @@
-﻿using System.Collections.Concurrent;
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Runtime.InteropServices;
 using Microsoft.UI.Dispatching;
@@ -18,7 +18,7 @@ public partial class App : Application
 
     public static App CurrentApp => (App)Current;
 
-    public IWedgedCoreService CoreService { get; private set; } = new InMemoryFallbackCoreService();
+    public IWedgedCoreService CoreService { get; private set; } = null!;
     public IPlatformServiceRegistry? PlatformServices { get; private set; }
     public Window? MainWindowInstance { get; private set; }
     public bool IsPrivateWindow { get; private set; }
@@ -101,6 +101,17 @@ public partial class App : Application
     }
 
     private DispatcherQueue? _uiDispatcher;
+    private string _culture = System.Globalization.CultureInfo.CurrentUICulture.Name;
+    internal void RefreshLanguage()
+    {
+        if (MainWindowInstance == null || _closing) return;
+        System.Globalization.CultureInfo.CurrentUICulture.ClearCachedData();
+        var current = System.Globalization.CultureInfo.CurrentUICulture.Name;
+        if (current == _culture) return;
+        _culture = current;
+        ((RustCoreBridge)CoreService).SetLocale(current);
+    }
+
     private bool _shellReady;
     private bool _closing;
 
@@ -262,7 +273,7 @@ public partial class App : Application
         PlatformServiceRegistry InitializeServices()
         {
             var dbPath = customDb ?? Path.Combine(userDataDir ?? AppPaths.DefaultProfile, "wedged.db");
-            ConfigureCoreService(RustCoreBridge.CreateDefaultOrFallback(dbPath));
+            ConfigureCoreService(new RustCoreBridge(dbPath));
             var registry = new PlatformServiceRegistry(CoreService, userDataDir);
             ConfigurePlatformServices(registry);
             return registry;
@@ -281,6 +292,10 @@ public partial class App : Application
         var initialPayloadTask = Task.Run(() =>
             ActivationRouter.FromActivationArgsAsync(Program.InitialActivationArgs, arguments));
         services ??= InitializeServices();
+        window.Activated += (_, e) =>
+        {
+            if (e.WindowActivationState != WindowActivationState.Deactivated) RefreshLanguage();
+        };
         var pwas = (PwaService)services.Pwa;
         await activation;
 

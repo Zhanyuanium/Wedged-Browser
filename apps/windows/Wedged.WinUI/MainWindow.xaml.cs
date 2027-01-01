@@ -21,7 +21,7 @@ public sealed partial class MainWindow : Window
 
             // 100% frameless window: collapse native persistent titlebar & caption buttons completely.
             // Auto-revealing floating caption controls live inside MainPage (WindowCaptionOverlay),
-            // and the left sidebar blank space is registered as NonClientRegionKind.Caption.
+            // the sole drag surface.
             AppWindow.TitleBar.ExtendsContentIntoTitleBar = true;
             AppWindow.TitleBar.PreferredHeightOption = TitleBarHeightOption.Collapsed;
             AppWindow.TitleBar.ButtonBackgroundColor = Colors.Transparent;

@@ -4,8 +4,6 @@ using Wedged.WinUI.Contracts;
 
 namespace Wedged.WinUI.Controls;
 
-public sealed record PageMenuState(TabNodeSnapshot? Tab, AdblockSummary Adblock);
-public sealed record MoreMenuState(PageMenuState Page, bool IsWide, bool PanelOpen, bool CanTogglePanel);
 public sealed record BackHistoryMenuState(bool CanGoForward, bool CanGoBack, NavigationHistorySnapshot? History);
 
 /// <summary>Required handlers keep both page entry points and the toolbar on the same command paths.</summary>
@@ -23,6 +21,7 @@ public sealed class BrowserMenuActions
     public required Action PrivateWindow { get; init; }
     public required Action History { get; init; }
     public required Action Downloads { get; init; }
+    public required Action OpenFile { get; init; }
     public required Action NewWindow { get; init; }
     public required Action TogglePanel { get; init; }
     public required Action Settings { get; init; }
@@ -33,74 +32,70 @@ public sealed class BrowserMenuActions
 
 public static class BrowserMenus
 {
-    public static MenuFlyout CreatePageMenuFlyout(PageMenuState state, BrowserMenuActions actions)
+    public static MenuFlyout Create(IEnumerable<ChromeEntry> entries, BrowserMenuActions actions,
+        AdblockSummary blocking, bool web, IReadOnlyList<PwaAppInfo> apps, Action<PwaAppInfo> launch)
     {
         var menu = new MenuFlyout();
-        FillPage(menu.Items, state, actions);
+        Fill(menu.Items, entries);
         return menu;
-    }
 
-    private static void FillPage(IList<MenuFlyoutItemBase> items, PageMenuState state, BrowserMenuActions actions)
-    {
-        var tab = state.Tab;
-        var hasLink = !WedgedUiHelpers.IsBlankOrNewTabUrl(tab?.Url);
-        var web = Uri.TryCreate(tab?.Url, UriKind.Absolute, out var uri) &&
-                  uri.Scheme is "http" or "https" && !string.IsNullOrEmpty(uri.Host);
-        if (hasLink)
+        void Fill(IList<MenuFlyoutItemBase> items, IEnumerable<ChromeEntry> nodes)
         {
-            items.Add(Item(WedgedStrings.Share, "\uE72D", actions.Share));
-            items.Add(Item(WedgedStrings.CopyLink, "\uE8C8", actions.CopyLink));
+            foreach (var node in nodes.Where(n => n.Visible))
+            {
+                if (node.IsSeparator)
+                {
+                    items.Add(new MenuFlyoutSeparator());
+                    continue;
+                }
+                if (node.Children.Length != 0 || node.Id is "page.contentBlocking" or "more.webApps")
+                {
+                    var sub = Submenu(node.Label, node.Id switch
+                    {
+                        "page.contentBlocking" => "\uEA18",
+                        "more.webApps" => "\uE71D",
+                        _ => "\uE774"
+                    });
+                    sub.IsEnabled = node.Enabled;
+                    if (node.Children.Length != 0) Fill(sub.Items, node.Children);
+                    else if (node.Id == "more.webApps")
+                    {
+                        foreach (var app in apps)
+                            sub.Items.Add(Item(app.Name, "\uE774", () => launch(app)));
+                    }
+                    else
+                    {
+                        if (web) sub.Items.Add(Toggle(WedgedStrings.Get("blocking.protectSite"),
+                            !blocking.CurrentSiteAllowlisted, actions.SetSiteProtection));
+                        sub.Items.Add(Toggle(WedgedStrings.Get("adblock.enabled.title"), blocking.Enabled, actions.SetGlobalBlocking));
+                        ToolTipService.SetToolTip(sub, WedgedStrings.Format("blocking.blocked", "count",
+                            blocking.TotalBlockedCount.ToString("N0")));
+                    }
+                    items.Add(sub);
+                    continue;
+                }
+                (string glyph, Action handler, string? shortcut) = node.Id switch
+                {
+                    "page.share" => ("\uE72D", actions.Share, null),
+                    "page.copyLink" => ("\uE8C8", actions.CopyLink, null),
+                    "tab.pin" => ("\uE718", actions.TogglePin, null),
+                    "page.find" => ("\uE721", actions.FindInPage, "Ctrl+F"),
+                    "page.extensions" => ("\uEA86", actions.Extensions, null),
+                    "page.installPwa" => ("\uE896", actions.InstallAsWebApp, null),
+                    "page.devtools" => ("\uEC7A", actions.DeveloperTools, "F12"),
+                    "more.privateWindow" => ("\uE727", actions.PrivateWindow, "Ctrl+Shift+N"),
+                    "more.history" => ("\uE81C", actions.History, "Ctrl+H"),
+                    "more.downloads" => ("\uE896", actions.Downloads, "Ctrl+J"),
+                    "more.openSidebar" or "more.closeSidebar" or "more.openTabList" or "more.closeTabList"
+                        => ("\uE8A0", actions.TogglePanel, "Ctrl+S"),
+                    "more.settings" => ("\uE713", actions.Settings, "Ctrl+,"),
+                    "more.newWindow" => ("\uE78B", actions.NewWindow, "Ctrl+N"),
+                    "more.openFile" => ("\uE8E5", actions.OpenFile, null),
+                    _ => throw new InvalidOperationException(node.Id)
+                };
+                items.Add(Item(node.Label, glyph, handler, shortcut, node.Enabled));
+            }
         }
-        if (tab != null)
-        {
-            items.Add(Item(tab.IsPinned ? WedgedStrings.UnpinTab : WedgedStrings.PinTab,
-                tab.IsPinned ? "\uE77A" : "\uE718", actions.TogglePin));
-            items.Add(new MenuFlyoutSeparator());
-        }
-        if (hasLink) items.Add(Item(WedgedStrings.FindInPage, "\uE721", actions.FindInPage, "Ctrl+F"));
-
-        var blocking = Submenu(WedgedStrings.ContentBlocking, "\uEA18");
-        var summary = state.Adblock;
-        if (web)
-            blocking.Items.Add(Toggle(WedgedStrings.Pick("保护当前站点", "Protect this site"),
-                !summary.CurrentSiteAllowlisted, actions.SetSiteProtection));
-        blocking.Items.Add(Toggle(WedgedStrings.Pick("拦截广告和追踪器", "Block ads and trackers"),
-            summary.Enabled, actions.SetGlobalBlocking));
-        ToolTipService.SetToolTip(blocking, WedgedStrings.Pick($"已拦截 {summary.TotalBlockedCount:N0} 个请求",
-            $"{summary.TotalBlockedCount:N0} requests blocked"));
-        items.Add(blocking);
-        items.Add(Item(WedgedStrings.Extensions, "\uEA86", actions.Extensions));
-        items.Add(Item(WedgedStrings.InstallAsWebApp, "\uE896", actions.InstallAsWebApp,
-            enabled: web && !App.CurrentApp.IsPrivateWindow));
-        if (tab != null)
-        {
-            items.Add(new MenuFlyoutSeparator());
-            items.Add(Item(WedgedStrings.DeveloperTools, "\uEC7A", actions.DeveloperTools, "F12"));
-        }
-    }
-
-    public static MenuFlyout CreateMoreMenuFlyout(MoreMenuState state, BrowserMenuActions actions)
-    {
-        var menu = new MenuFlyout();
-        var page = Submenu(WedgedStrings.ThisPage, "\uE774");
-        FillPage(page.Items, state.Page, actions);
-        menu.Items.Add(page);
-        menu.Items.Add(new MenuFlyoutSeparator());
-        menu.Items.Add(Item(WedgedStrings.PrivateWindow, "\uE727", actions.PrivateWindow, "Ctrl+Shift+N"));
-        menu.Items.Add(Item(WedgedStrings.History, "\uE81C", actions.History, "Ctrl+H"));
-        menu.Items.Add(Item(WedgedStrings.Downloads, "\uE896", actions.Downloads, "Ctrl+J"));
-        menu.Items.Add(new MenuFlyoutSeparator());
-        var label = state.IsWide
-            ? (state.PanelOpen ? WedgedStrings.CloseSidebar : WedgedStrings.OpenSidebar)
-            : (state.PanelOpen ? WedgedStrings.CloseTabList : WedgedStrings.OpenTabList);
-        var toggle = Item(label,
-            "\uE8A0", actions.TogglePanel, "Ctrl+S");
-        toggle.IsEnabled = state.CanTogglePanel;
-        menu.Items.Add(toggle);
-        menu.Items.Add(Item(WedgedStrings.Settings, "\uE713", actions.Settings, "Ctrl+,"));
-        menu.Items.Add(new MenuFlyoutSeparator());
-        menu.Items.Add(Item(WedgedStrings.NewWindow, "\uE78B", actions.NewWindow, "Ctrl+N"));
-        return menu;
     }
 
     public static MenuFlyout CreateBackHistoryMenuFlyout(BackHistoryMenuState state, BrowserMenuActions actions)

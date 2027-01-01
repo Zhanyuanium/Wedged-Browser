@@ -99,8 +99,10 @@
                             <Grid Width="30" Height="30" CornerRadius="6" Background="{ThemeResource WedgedCardFillBrush}">
                                 <Border Background="{ThemeResource AccentFillColorDefaultBrush}" Opacity="0.14"
                                         Visibility="{x:Bind OpenTabVisibility}" />
-                                <FontIcon FontFamily="Segoe Fluent Icons" FontSize="15" Glyph="{x:Bind Glyph}"
+                                <controls:SiteIconView Width="18" Height="18" Url="{x:Bind Suggestion.UrlOrAction}">
+                                    <FontIcon FontFamily="Segoe Fluent Icons" FontSize="15" Glyph="{x:Bind Glyph}"
                                           AutomationProperties.Name="{x:Bind KindBadge}" />
+                                </controls:SiteIconView>
                             </Grid>
                             <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
                                 <TextBlock Text="{x:Bind Title}" FontSize="13" FontWeight="Medium"

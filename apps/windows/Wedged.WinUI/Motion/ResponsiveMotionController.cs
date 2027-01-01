@@ -246,7 +246,7 @@ public sealed class ResponsiveMotionController : IDisposable
 
     private void WireGestureChannels()
     {
-        if (_stageRoot is null || _addressBar is null || _workspaceView is null ||
+        if (_stageRoot is null || _addressBar is null || _workspaceView is null || _panelBorder is null ||
             _panelGrabHandle is null || _sidebarEdgeGrip is null ||
             _horizontalStrip is null || _verticalStrip is null)
         {
@@ -294,9 +294,10 @@ public sealed class ResponsiveMotionController : IDisposable
         // 3. Panel tab list horizontal swipe -> Space paging (1 Space per swipe, shared progress with SpaceSwitcherStrip!)
         _listDrag = new DragInput(
             _stageRoot,
-            [_workspaceView.TabListSwipeRegion],
-            (_, dx, dy) =>
+            [_panelBorder, _verticalStrip, _moreButton!, _backButton!, _forwardButton!],
+            (region, dx, dy) =>
             {
+                if (region != _panelBorder && !IsSidebarDockedOpen) return DragAxis.None;
                 if (_listPad?.Interacting == true) return DragAxis.None;
                 if (IsLiftedPose && _panelOpenVal > 0.9f && dy > dx && _workspaceView.CanPullList)
                     return DragAxis.Vertical;
@@ -321,7 +322,7 @@ public sealed class ResponsiveMotionController : IDisposable
             trackOnRoot: true);
 
         _listPad = new TouchpadInput(
-            _workspaceView.TabListSwipeRegion,
+            _panelBorder,
             vertical: false,
             canBegin: () => _listDrag?.IsDragging != true,
             interrupt: () => _spaceSpring.Active ? DragAxis.Horizontal : DragAxis.None,
@@ -329,7 +330,7 @@ public sealed class ResponsiveMotionController : IDisposable
             move: MoveListSpaceSwipe,
             release: SettleListSpaceSwipe);
 
-        _workspaceView.TabListSwipeRegion.AddHandler(UIElement.PointerWheelChangedEvent, _listWheelHandler, true);
+        _panelBorder.AddHandler(UIElement.PointerWheelChangedEvent, _listWheelHandler, true);
 
         // 4. Both Horizontal & Vertical SpaceSwitcherStrips share the exact same continuous Space progress z
         foreach (var strip in new[] { _horizontalStrip, _verticalStrip })
@@ -619,7 +620,7 @@ public sealed class ResponsiveMotionController : IDisposable
         SetMinimizedTarget(Math.Clamp(_minimizedTarget + (float)(deltaY / dist), 0f, 1f));
     }
 
-    private void ResetScrollShrinkWithSpring()
+    public void ResetScrollShrinkWithSpring()
     {
         _scrollDirection = 0;
         _reverseScrollAccum = 0;
@@ -1494,7 +1495,7 @@ public sealed class ResponsiveMotionController : IDisposable
         _edgeGripDrag?.Dispose();
 
         _addressBar?.InputRegion.RemoveHandler(UIElement.PointerWheelChangedEvent, _addressWheelHandler);
-        _workspaceView?.TabListSwipeRegion.RemoveHandler(UIElement.PointerWheelChangedEvent, _listWheelHandler);
+        _panelBorder?.RemoveHandler(UIElement.PointerWheelChangedEvent, _listWheelHandler);
 
         foreach (var strip in new[] { _horizontalStrip, _verticalStrip })
         {

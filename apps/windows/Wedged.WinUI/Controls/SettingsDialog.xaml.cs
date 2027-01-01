@@ -1,6 +1,7 @@
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
+using Microsoft.UI.Xaml.Controls.Primitives;
 using Wedged.WinUI.Contracts;
 
 namespace Wedged.WinUI.Controls;
@@ -21,47 +22,22 @@ public sealed partial class SettingsDialog : ContentDialog
         _coreService = coreService;
         _platformServices = platformServices;
         InitializeComponent();
+        WedgedStrings.Localize(this, Refresh);
+    }
+
+    private void Refresh()
+    {
         Title = WedgedStrings.Settings;
-        CloseButtonText = WedgedStrings.Pick("完成", "Done");
+        CloseButtonText = WedgedStrings.Get("common.done");
         AutomationProperties.SetName(this, WedgedStrings.Settings);
-        Diagnostics.Header = WedgedStrings.Pick("同步与内存诊断", "Sync and memory diagnostics");
-        DeviceLabel.Text = WedgedStrings.Pick("设备 ID", "Device ID");
-        SyncLabel.Text = WedgedStrings.Pick("待同步操作", "Pending changes");
-        TabsLabel.Text = WedgedStrings.Pick("标签页状态", "Tab status");
-        RamLabel.Text = WedgedStrings.Pick("WebView2 内存", "WebView2 memory");
+        Diagnostics.Header = WedgedStrings.Get("settings.syncStatus");
+        DeviceLabel.Text = WedgedStrings.Get("settings.sync");
+        TabsLabel.Text = WedgedStrings.Get("tab.tabs");
+        RamLabel.Text = WedgedStrings.Get("devtools.memory");
+        DynamicSettingsHost.Children.Clear();
         BuildSettingsUi();
         PopulateDiagnostics();
     }
-
-    private static string SectionName(string section) => section switch
-    {
-        "Interface" => WedgedStrings.Pick("界面", "Appearance"),
-        "Address Bar" => WedgedStrings.Pick("地址栏", "Address bar"),
-        "Privacy & Shield" => WedgedStrings.Pick("隐私与防护", "Privacy and protection"),
-        "Memory Squeeze" => WedgedStrings.Pick("内存管理", "Memory management"),
-        "Search" => WedgedStrings.Pick("搜索", "Search"),
-        "Sync" or "Sync (E2EE Ready)" => WedgedStrings.Pick("同步", "Sync"),
-        _ => section
-    };
-
-    private static (string Title, string Description) Labels(SettingDescriptor setting) => setting.Key switch
-    {
-        AddressBarSettings.StyleKey => (WedgedStrings.Pick("地址栏样式", "Address bar style"),
-            WedgedStrings.Pick("单独显示，或合并到当前标签页。", "Show separately or merge into the active tab.")),
-        AddressBarSettings.PositionKey => (WedgedStrings.Pick("地址栏位置", "Address bar position"),
-            WedgedStrings.Pick("横向工具栏始终位于底部。", "The horizontal toolbar stays at the bottom.")),
-        "ux.sidebarCollapsible" => (WedgedStrings.Pick("允许收起侧边栏", "Allow sidebar collapse"), ""),
-        "adblock.enabled" => (WedgedStrings.Pick("拦截广告和跟踪器", "Block ads and trackers"), ""),
-        "memory.suspendAfterSeconds" => (WedgedStrings.Pick("挂起闲置标签页", "Suspend idle tabs"),
-            WedgedStrings.Pick("暂停后台标签页以节省内存。", "Pause background tabs to save memory.")),
-        "memory.disposeAfterSeconds" => (WedgedStrings.Pick("释放闲置标签页", "Unload idle tabs"),
-            WedgedStrings.Pick("释放内存并保留浏览历史。", "Free memory and keep navigation history.")),
-        "ux.searchEngine" => (WedgedStrings.Pick("搜索引擎网址", "Search engine URL"),
-            WedgedStrings.Pick("用 {query} 表示搜索词。", "Use {query} for the search terms.")),
-        "sync.enabled" => (WedgedStrings.Pick("启用同步", "Enable sync"),
-            WedgedStrings.Pick("配置中继服务器后即可同步。", "Sync when a relay is configured.")),
-        _ => (setting.Title, setting.Description)
-    };
 
     private void BuildSettingsUi()
     {
@@ -73,7 +49,7 @@ public sealed partial class SettingsDialog : ContentDialog
             var section = new StackPanel { Spacing = 6 };
             section.Children.Add(new TextBlock
             {
-                Text = SectionName(group.Key),
+                Text = group.Key,
                 FontWeight = Microsoft.UI.Text.FontWeights.SemiBold,
                 Margin = new Thickness(2, 0, 0, 2)
             });
@@ -84,7 +60,7 @@ public sealed partial class SettingsDialog : ContentDialog
 
     private Border CreateSettingRow(SettingDescriptor setting)
     {
-        var (title, description) = Labels(setting);
+        var (title, description) = (setting.Title, setting.Description);
         var labels = new StackPanel { Spacing = 2, VerticalAlignment = VerticalAlignment.Center };
         labels.Children.Add(new TextBlock
         {
@@ -104,13 +80,15 @@ public sealed partial class SettingsDialog : ContentDialog
         Control control = setting.Kind switch
         {
             SettingItemKind.Toggle => CreateToggleControl(setting),
+            SettingItemKind.Choice when setting.Key is "memory.suspendAfterSeconds" or "memory.disposeAfterSeconds"
+                => CreateDelaySlider(setting),
             SettingItemKind.Choice => CreateChoiceControl(setting),
             _ => CreateTextControl(setting)
         };
         AutomationProperties.SetName(control, title);
         control.VerticalAlignment = VerticalAlignment.Center;
         var row = new Grid { ColumnSpacing = 12, RowSpacing = 8 };
-        if (setting.Kind == SettingItemKind.Text)
+        if (control is TextBox or Slider)
         {
             row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
             row.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -145,30 +123,46 @@ public sealed partial class SettingsDialog : ContentDialog
         return toggle;
     }
 
+    private Slider CreateDelaySlider(SettingDescriptor setting)
+    {
+        var choices = setting.Choices;
+        var slider = new Slider
+        {
+            Minimum = 0,
+            Maximum = choices.Count - 1,
+            StepFrequency = 1,
+            TickFrequency = 1,
+            TickPlacement = TickPlacement.BottomRight,
+            SnapsTo = SliderSnapsTo.Ticks,
+            IsThumbToolTipEnabled = false,
+            Value = Math.Max(0, choices.ToList().IndexOf(setting.StringValue))
+        };
+        AutomationProperties.SetAutomationId(slider, setting.Key);
+        void Display(int index)
+        {
+            var label = setting.ChoiceLabels?.ElementAtOrDefault(index) ?? choices[index];
+            slider.Header = label;
+            AutomationProperties.SetItemStatus(slider, label);
+        }
+        Display((int)slider.Value);
+        slider.ValueChanged += (_, args) =>
+        {
+            var index = (int)args.NewValue;
+            Display(index);
+            _coreService.UpdateSetting(setting.Key, choices[index]);
+        };
+        return slider;
+    }
+
     private ComboBox CreateChoiceControl(SettingDescriptor setting)
     {
         var key = setting.Key;
         var combo = new ComboBox { MinWidth = 112, MaxWidth = 200 };
-        IReadOnlyList<string> choices = key switch
+        var selected = setting.StringValue;
+        for (var i = 0; i < setting.Choices.Count; i++)
         {
-            AddressBarSettings.StyleKey => new[] { AddressBarSettings.StyleIndependent, AddressBarSettings.StyleIntegrated },
-            AddressBarSettings.PositionKey => new[] { AddressBarSettings.PositionBottom, AddressBarSettings.PositionTop },
-            _ => setting.Choices
-        };
-        var selected = AddressBarSettings.NormalizeValue(key, setting.StringValue);
-        foreach (var raw in choices)
-        {
-            var label = key switch
-            {
-                AddressBarSettings.StyleKey => raw == AddressBarSettings.StyleIntegrated
-                    ? WedgedStrings.StyleMerged : WedgedStrings.StyleSeparate,
-                AddressBarSettings.PositionKey => raw == AddressBarSettings.PositionTop
-                    ? WedgedStrings.PositionTop : WedgedStrings.PositionBottom,
-                "memory.suspendAfterSeconds" or "memory.disposeAfterSeconds"
-                    when int.TryParse(raw, out var seconds) && seconds % 60 == 0 =>
-                    WedgedStrings.Pick($"{seconds / 60} 分钟", $"{seconds / 60} min"),
-                _ => raw
-            };
+            var raw = setting.Choices[i];
+            var label = setting.ChoiceLabels?.ElementAtOrDefault(i) ?? raw;
             var item = new ComboBoxItem { Content = label, Tag = raw };
             combo.Items.Add(item);
             if (raw == selected) combo.SelectedItem = item;
@@ -205,8 +199,8 @@ public sealed partial class SettingsDialog : ContentDialog
     private void PopulateDiagnostics()
     {
         var vm = _coreService.GetViewModel();
-        DeviceNodeText.Text = vm.DeviceNodeId;
-        SyncOpsText.Text = vm.SyncPendingOpCount.ToString("N0");
+        DeviceNodeText.Text = WedgedStrings.Format("settings.pending", "count", vm.SyncPendingOpCount.ToString("N0"))
+            .Replace("{device}", vm.DeviceNodeId);
 
         var active = 0;
         var suspended = 0;
@@ -221,12 +215,9 @@ public sealed partial class SettingsDialog : ContentDialog
             }
         }
 
-        MemoryTiersText.Text = WedgedStrings.Pick(
-            $"{active} 个活动 · {suspended} 个已挂起 · {disposed} 个已释放",
-            $"{active} active · {suspended} suspended · {disposed} unloaded");
-        PrivateRamText.Text = _platformServices is null
-            ? WedgedStrings.Pick("预览模式", "Preview mode")
-            : WedgedUiHelpers.FormatBytes(_platformServices.WebViewHost.GetEstimatedPrivateMemoryBytes());
+        MemoryTiersText.Text = $"{active} · {WedgedStrings.Get("tab.suspended")} {suspended} · {WedgedStrings.Get("tab.disposed")} {disposed}";
+        PrivateRamText.Text = _platformServices is null ? string.Empty :
+            WedgedUiHelpers.FormatBytes(_platformServices.WebViewHost.GetEstimatedPrivateMemoryBytes());
         SyncJsonText.Text = _coreService.GetSyncStatusJson();
     }
 }

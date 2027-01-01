@@ -18,11 +18,14 @@ public sealed partial class FindInPageBar : UserControl
     public FindInPageBar()
     {
         InitializeComponent();
-        QueryBox.PlaceholderText = WedgedStrings.FindInPage;
-        AutomationProperties.SetName(QueryBox, WedgedStrings.FindInPage);
-        Label(PreviousButton, WedgedStrings.Pick("上一个", "Previous match"));
-        Label(NextButton, WedgedStrings.Pick("下一个", "Next match"));
-        Label(DismissButton, WedgedStrings.Pick("关闭", "Close"));
+        WedgedStrings.Localize(this, () =>
+        {
+            QueryBox.PlaceholderText = WedgedStrings.FindInPage;
+            AutomationProperties.SetName(QueryBox, WedgedStrings.FindInPage);
+            Label(PreviousButton, WedgedStrings.Get("find.previous"));
+            Label(NextButton, WedgedStrings.Get("find.next"));
+            Label(DismissButton, WedgedStrings.Get("find.close"));
+        });
         PreviousButton.IsEnabled = NextButton.IsEnabled = false;
     }
 
@@ -54,7 +57,7 @@ public sealed partial class FindInPageBar : UserControl
     public void SetMatchCount(int count)
     {
         CountLabel.Text = Query.Length == 0 ? string.Empty :
-            WedgedStrings.Pick($"{count:N0} 项", count == 1 ? "1 match" : $"{count:N0} matches");
+            count == 0 ? WedgedStrings.Get("find.noMatches") : count.ToString("N0");
     }
 
     private void OnQueryChanged(object sender, TextChangedEventArgs e)

@@ -20,16 +20,16 @@ internal sealed class PwaService(IWedgedCoreService core, WebView2HostService ho
         return candidate is null ? null : await InstallPwaAsync(candidate);
     }
 
-    public Task<PwaAppInfo> InstallPwaAsync(PwaManifestCandidate candidate)
+    public async Task<PwaAppInfo> InstallPwaAsync(PwaManifestCandidate candidate)
     {
         if (App.CurrentApp.IsPrivateWindow)
-            throw new InvalidOperationException(Controls.WedgedStrings.Pick(
-                "隐私窗口不支持安装 Web App。", "Web apps cannot be installed in a private window."));
+            throw new InvalidOperationException(Controls.WedgedStrings.Get("pwa.unavailable"));
 
         // Check the execution alias before registering the app in Rust.
         var executable = AppPaths.Executable();
-        var icons = Directory.CreateDirectory(AppPaths.IconDirectory);
-        var app = core.PreparePwaInstall(candidate, icons.FullName);
+        var icons = Directory.CreateDirectory(host.CustomUserDataFolder is { } profile
+            ? Path.Combine(profile, "PwaIcons") : AppPaths.IconDirectory);
+        var app = await Task.Run(() => core.PreparePwaInstall(candidate, icons.FullName));
         VerifyFile(app.IconPath);
         // Page metadata can suggest a name already used by a different app.
         bool Taken(string path) => File.Exists(path) && !PwaShell.IsAppShortcut(path, app.Id, host.CustomUserDataFolder);
@@ -40,7 +40,7 @@ internal sealed class PwaService(IWedgedCoreService core, WebView2HostService ho
         VerifyFile(desktop);
         VerifyFile(programs);
         core.UpdatePwaShortcutPath(app.Id, programs);
-        return Task.FromResult(app with { ShortcutPath = programs });
+        return app with { ShortcutPath = programs };
     }
 
     private static void VerifyFile(string path)

@@ -5,7 +5,7 @@
 
     <!--
         07 — Windows 11 Fluent Design 2 Visual Standard:
-        - Mica for the panel (transparent over Window.SystemBackdrop in wide mode; crisp tonal/Acrylic sheet in narrow mode).
+        - Mica for the panel in both poses.
         - Acrylic for floating chrome (address bar when floating/editing, floating toolbar buttons, menus, caption island).
         - Standard Fluent list selection with left accent indicator bar (no custom colored glow/stroke cards).
         - Address bar is a rounded rectangle (CornerRadius = 8; 4 when merged into a tab row) in EVERY state — NEVER a capsule.
@@ -19,13 +19,6 @@
                 TintOpacity="0.76"
                 TintLuminosityOpacity="0.84"
                 FallbackColor="#F024272E" />
-            <!-- Narrow Mode Sliding Panel Sheet Acrylic (Sits above WebView2 while echoing Mica) -->
-            <AcrylicBrush
-                x:Key="WedgedPanelSheetAcrylicBrush"
-                TintColor="#1E2026"
-                TintOpacity="0.86"
-                TintLuminosityOpacity="0.90"
-                FallbackColor="#F61E2026" />
             <AcrylicBrush
                 x:Key="WedgedCapsuleAcrylicBrush"
                 TintColor="#24272E"
@@ -41,8 +34,8 @@
             <SolidColorBrush x:Key="WedgedControlPressedOverlayBrush" Color="#20FFFFFF" />
 
             <!-- Standard Fluent List Selection & Subtle Fills -->
-            <SolidColorBrush x:Key="WedgedRowSelectedBrush" Color="#16FFFFFF" />
-            <SolidColorBrush x:Key="WedgedMergedActiveRowFillBrush" Color="#FF282B34" />
+            <SolidColorBrush x:Key="WedgedRowSelectedBrush" Color="#15FFFFFF" />
+            <SolidColorBrush x:Key="WedgedMergedActiveRowFillBrush" Color="#18FFFFFF" />
             <SolidColorBrush x:Key="WedgedMergedActiveRowStrokeBrush" Color="#24FFFFFF" />
             <SolidColorBrush x:Key="WedgedPinnedTileFillBrush" Color="#10FFFFFF" />
             <SolidColorBrush x:Key="WedgedPinnedTileSelectedBrush" Color="#24FFFFFF" />
@@ -79,13 +72,6 @@
                 TintOpacity="0.78"
                 TintLuminosityOpacity="0.88"
                 FallbackColor="#F4F9FAFC" />
-            <!-- Narrow Mode Sliding Panel Sheet Acrylic -->
-            <AcrylicBrush
-                x:Key="WedgedPanelSheetAcrylicBrush"
-                TintColor="#F3F5F8"
-                TintOpacity="0.88"
-                TintLuminosityOpacity="0.92"
-                FallbackColor="#F8F3F5F8" />
             <AcrylicBrush
                 x:Key="WedgedCapsuleAcrylicBrush"
                 TintColor="#F9FAFC"
@@ -101,8 +87,8 @@
             <SolidColorBrush x:Key="WedgedControlPressedOverlayBrush" Color="#18000000" />
 
             <!-- Standard Fluent List Selection & Subtle Fills -->
-            <SolidColorBrush x:Key="WedgedRowSelectedBrush" Color="#11000000" />
-            <SolidColorBrush x:Key="WedgedMergedActiveRowFillBrush" Color="#FFFFFFFF" />
+            <SolidColorBrush x:Key="WedgedRowSelectedBrush" Color="#10000000" />
+            <SolidColorBrush x:Key="WedgedMergedActiveRowFillBrush" Color="#13000000" />
             <SolidColorBrush x:Key="WedgedMergedActiveRowStrokeBrush" Color="#1C000000" />
             <SolidColorBrush x:Key="WedgedPinnedTileFillBrush" Color="#0C000000" />
             <SolidColorBrush x:Key="WedgedPinnedTileSelectedBrush" Color="#1D000000" />

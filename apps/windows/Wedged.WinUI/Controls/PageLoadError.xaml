@@ -1,0 +1,12 @@
+<UserControl
+    x:Class="Wedged.WinUI.Controls.PageLoadError"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    Background="{ThemeResource WedgedPreviewCanvasBrush}"
+    Visibility="Collapsed">
+    <StackPanel Spacing="12" VerticalAlignment="Center" HorizontalAlignment="Center" Margin="32" MaxWidth="480">
+        <TextBlock x:Name="Heading" Style="{ThemeResource SubtitleTextBlockStyle}" TextWrapping="Wrap" />
+        <TextBlock x:Name="Message" TextWrapping="Wrap" IsTextSelectionEnabled="True" />
+        <Button x:Name="Retry" Style="{ThemeResource AccentButtonStyle}" Click="OnRetry" />
+    </StackPanel>
+</UserControl>

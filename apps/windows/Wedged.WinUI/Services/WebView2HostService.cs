@@ -31,6 +31,9 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         public bool IsComposing;
         public bool Closed;
         public int NavigationVersion;
+        public CoreWebView2WebErrorStatus LoadStatus;
+        public int IconVersion;
+        public string[]? IconUrls;
         public ChromeClearance? AppliedClearance;
         public Task<byte[]?>? Capture;
         public PwaManifestCandidate? Manifest;
@@ -63,6 +66,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
     public UIElement PersistentViewportHost => _viewport;
     public event Action<double, double>? ActiveViewportScrollChanged;
     public event Action<string, string?>? NewTabRequested;
+    internal event Action<CoreWebView2?, CoreWebView2WebErrorStatus>? LoadStatusChanged;
     public event Action<string, PwaManifestCandidate?>? PwaManifestDetected;
     internal Func<string, CoreWebView2, Task>? PrepareTabAsync { get; set; }
     internal event Action<string, CoreWebView2>? TabRemoved;
@@ -158,7 +162,9 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         return await CoreWebView2Environment.CreateWithOptionsAsync(null, UserDataFolder, new CoreWebView2EnvironmentOptions
         {
             AreBrowserExtensionsEnabled = true,
-            AdditionalBrowserArguments = "--disable-features=SpareRenderer,SpareRendererForSitePerProcess,BackForwardCache --remote-debugging-port=0"
+            ScrollBarStyle = CoreWebView2ScrollbarStyle.FluentOverlay,
+            AdditionalBrowserArguments = "--enable-features=FluentOverlayScrollbar " +
+                "--disable-features=SpareRenderer,SpareRendererForSitePerProcess,BackForwardCache --remote-debugging-port=0"
         });
     }
 
@@ -373,6 +379,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         if (!created && tab.Control != null) _viewport.Children.Add(tab.Control);
         if (previous?.Control != null) previous.Control.IsHitTestVisible = false;
         _active = tab;
+        LoadStatusChanged?.Invoke(tab.Page, tab.LoadStatus);
         try
         {
             Resize();
@@ -431,6 +438,7 @@ internal sealed partial class WebView2HostService : IWebViewHostService
         if (_active is not { } tab) return;
         _previewTimer.Stop();
         _active = null;
+        LoadStatusChanged?.Invoke(null, default);
         _viewport.ReleasePointerCaptures();
         Unmount(tab);
     }

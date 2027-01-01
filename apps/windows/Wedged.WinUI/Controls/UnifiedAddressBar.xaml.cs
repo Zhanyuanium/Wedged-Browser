@@ -65,10 +65,13 @@ public sealed partial class UnifiedAddressBar : UserControl
         _gestureVisual = ElementCompositionPreview.GetElementVisual(GestureRegion);
         ElementCompositionPreview.SetIsTranslationEnabled(Results, true);
         _resultsVisual = ElementCompositionPreview.GetElementVisual(Results);
-        OmniBarInput.PlaceholderText = WedgedStrings.SearchOrEnterAddress;
-        AutomationProperties.SetName(OmniBarInput, WedgedStrings.SearchOrEnterAddress);
-        AutomationProperties.SetName(ClearOrCancel, WedgedStrings.ClearOrCancel);
-        ToolTipService.SetToolTip(ClearOrCancel, WedgedStrings.ClearOrCancel);
+        WedgedStrings.Localize(this, () =>
+        {
+            OmniBarInput.PlaceholderText = WedgedStrings.SearchOrEnterAddress;
+            AutomationProperties.SetName(OmniBarInput, WedgedStrings.SearchOrEnterAddress);
+            AutomationProperties.SetName(ClearOrCancel, WedgedStrings.ClearOrCancel);
+            ToolTipService.SetToolTip(ClearOrCancel, WedgedStrings.ClearOrCancel);
+        });
         OmniBarInput.Loaded += (_, _) =>
         {
             // Keep the native IME/text template but reserve the single trailing
