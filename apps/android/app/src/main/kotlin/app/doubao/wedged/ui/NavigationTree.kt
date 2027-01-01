@@ -1,11 +1,14 @@
 package app.doubao.wedged.ui
 
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsHoveredAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.*
 import androidx.compose.foundation.shape.CircleShape
@@ -31,13 +34,15 @@ import androidx.compose.ui.input.pointer.isSecondaryPressed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.LayoutCoordinates
-import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntRect
@@ -45,11 +50,12 @@ import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.core.view.ViewCompat
 import app.doubao.wedged.core.*
+import app.doubao.wedged.core.Ui
 import app.doubao.wedged.motion.BrowserMotionController
 import app.doubao.wedged.motion.releaseVelocity
-import kotlinx.coroutines.flow.collectLatest
 import kotlin.math.abs
 import kotlin.math.roundToInt
+import kotlinx.coroutines.flow.collectLatest
 
 private const val PIN_GRID_COLUMNS = 4
 
@@ -102,8 +108,11 @@ internal fun BrowserSession.NavigationTree(
     Box(Modifier.fillMaxSize()) {
         val panelW = with(density) { rect.width.toDp() }
         val panelH = with(density) { rect.height.toDp() }
-        val radius = 28.dp * pose
-        val panelShape = if (stage.position == AddressBarPosition.Bottom) {
+        val radius = with(density) { (stage.barHeightPx / 2f + stage.gapPx).toDp() } * pose
+        val elevation = skin.elevation.dp
+        val panelShape = if (stage.wide && pose > 0f) {
+            RoundedCornerShape(radius)
+        } else if (stage.position == AddressBarPosition.Bottom) {
             RoundedCornerShape(topStart = radius, topEnd = radius)
         } else {
             RoundedCornerShape(bottomStart = radius, bottomEnd = radius)
@@ -116,7 +125,7 @@ internal fun BrowserSession.NavigationTree(
                     translationX = layout.panelRect.left + layout.panelTranslationX
                     translationY = layout.panelRect.top + layout.panelTranslationY
                     this.shape = panelShape
-                    shadowElevation = 14.dp.toPx() * layout.openProgress * pose
+                    shadowElevation = elevation.toPx() * layout.openProgress * pose
                 },
             shape = panelShape,
             color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -332,6 +341,7 @@ private fun BrowserSession.WideSidebarEdgeHandle(
     DisposableEffect(hostView) {
         onDispose { ViewCompat.setSystemGestureExclusionRects(hostView, emptyList()) }
     }
+    val handleLabel = Ui["a11y.resizeTabList"]
     val currentStage by rememberUpdatedState(stage)
     val currentCollapsible by rememberUpdatedState(sidebarCollapsible)
 
@@ -346,6 +356,7 @@ private fun BrowserSession.WideSidebarEdgeHandle(
                     translationX = geo.touchLeftPx
                     translationY = geo.topPx
                 }
+                .semantics { contentDescription = handleLabel }
                 .systemGestureExclusion()
                 .onGloballyPositioned { zones.sidebarHandle = it.boundsInRoot() }
                 .pointerInput(Unit) {
@@ -416,7 +427,7 @@ private fun BrowserSession.WideSidebarEdgeHandle(
                     .size(width = 4.dp, height = 46.dp)
                     .graphicsLayer { translationX = geo.indicatorStartInBoxPx }
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)),
+                    .background(skin.components.slider.color().copy(alpha = 0.55f)),
             )
         }
     }
@@ -534,7 +545,7 @@ private fun BrowserSession.SpacePaneContent(
     if (isCurrentSpace && isIntegrated) {
         // The root and the mask read the same lazy-list snapshot, without a
         // SideEffect publishing a frame-old offset on each scroll event.
-        val indent = (tree.getOrNull(activeTreeIndex)?.depth ?: 0).coerceIn(0, 5) * 14f * stage.density
+        val indent = (tree.getOrNull(activeTreeIndex)?.depth ?: 0).coerceIn(0, 5) * 16f * stage.density
         DisposableEffect(space.id, activeTreeIndex, activePinIndex, indent, rowHeight) {
             val bounds = {
                 val list = listBoundsInRoot
@@ -587,12 +598,12 @@ private fun BrowserSession.SpacePaneContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .onGloballyPositioned { region.pins = it.boundsInRoot() },
-            verticalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             pins.chunked(PIN_GRID_COLUMNS).forEach { rowPins ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     rowPins.forEach { pin ->
                         val isPinActive = pin.id == activeTabId
@@ -607,7 +618,7 @@ private fun BrowserSession.SpacePaneContent(
                                 .weight(1f)
                                 .height(44.dp)
                                 .onPlaced { anchor.coordinates = it }
-                                .clip(RoundedCornerShape(18.dp))
+                                .clip(MaterialTheme.shapes.large)
                                 .background(tileColor)
                                 .combinedClickable(
                                     onClick = { choose(pin.id) },
@@ -689,9 +700,9 @@ private fun BrowserSession.SpacePaneContent(
             LazyColumn(
                 state = listState,
                 verticalArrangement = if (!isTop) {
-                    Arrangement.spacedBy(3.dp, Alignment.Bottom)
+                    Arrangement.spacedBy(8.dp, Alignment.Bottom)
                 } else {
-                    Arrangement.spacedBy(3.dp, Alignment.Top)
+                    Arrangement.spacedBy(8.dp, Alignment.Top)
                 },
                 modifier = Modifier
                     .fillMaxSize()
@@ -711,9 +722,9 @@ private fun BrowserSession.SpacePaneContent(
                 if (emptyAddress) {
                     item(key = "__empty_address__") { Spacer(Modifier.height(with(density) { rowHeight.toDp() })) }
                 }
-                itemsIndexed(tree, key = { _, tab -> tab.id }) { _, tab ->
+                itemsIndexed(tree, key = { _, tab -> tab.id }) { index, tab ->
                     val isActive = activePinIndex < 0 && tab.id == activeTabId
-                    val indent = (tab.depth.coerceIn(0, 5) * 14).dp
+                    val indent = (tab.depth.coerceIn(0, 5) * 16).dp
                     if (isActive && isIntegrated) {
                         // Keep tree order and spacing. The same page-local row
                         // follows this slot continuously, including at both edges.
@@ -721,6 +732,7 @@ private fun BrowserSession.SpacePaneContent(
                     } else {
                         StandardTabTreeRow(
                             tab = tab,
+                            index = index, count = tree.size,
                             isActive = isActive,
                             displayTitle = tab.displayTitle(formatDisplayAddress(tab.url, localLabel(tab))),
                             insecure = isInsecureWebUrl(tab.url, localLabel(tab) != null),
@@ -743,7 +755,7 @@ private fun BrowserSession.SpacePaneContent(
             }
             if (showAddress && isIntegrated && activeTreeIndex >= 0) {
                 val tab = tree.getOrNull(activeTreeIndex)
-                val indent = ((tab?.depth ?: 0).coerceIn(0, 5) * 14).dp
+                val indent = ((tab?.depth ?: 0).coerceIn(0, 5) * 16).dp
                 Box(
                     Modifier.fillMaxWidth()
                         .padding(start = indent)
@@ -803,6 +815,7 @@ private class MenuAnchor {
 @Composable
 private fun StandardTabTreeRow(
     tab: TabNode,
+    index: Int, count: Int,
     isActive: Boolean,
     displayTitle: String,
     insecure: Boolean,
@@ -814,13 +827,25 @@ private fun StandardTabTreeRow(
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
+    val pressed by interactionSource.collectIsPressedAsState()
+    val corners = skin.corners
+    val shapeSpec = MaterialTheme.motionScheme.fastSpatialSpec<androidx.compose.ui.unit.Dp>()
+    @Composable fun corner(end: Boolean) = animateDpAsState(when {
+        pressed -> corners.pressed
+        isActive || end -> corners.row
+        else -> corners.joint
+    }.dp, shapeSpec).value
+    val top = corner(index == 0)
+    val bottom = corner(index == count - 1)
+    val scale by animateFloatAsState(if (pressed) skin.pressScale else 1f,
+        MaterialTheme.motionScheme.fastSpatialSpec())
     val showClose = closeAlwaysVisible || hovered
     val anchor = remember { MenuAnchor() }
 
     val containerColor = when {
         isActive -> MaterialTheme.colorScheme.secondaryContainer
         hovered -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
-        else -> MaterialTheme.colorScheme.surfaceContainerLow
+        else -> skin.components.row.color()
     }
     val contentColor = if (isActive) {
         MaterialTheme.colorScheme.onSecondaryContainer
@@ -833,7 +858,8 @@ private fun StandardTabTreeRow(
             .fillMaxWidth()
             .height(44.dp)
             .onPlaced { anchor.coordinates = it }
-            .clip(RoundedCornerShape(18.dp))
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(RoundedCornerShape(top, top, bottom, bottom))
             .background(containerColor)
             .hoverable(interactionSource)
             .combinedClickable(
@@ -847,9 +873,9 @@ private fun StandardTabTreeRow(
             .secondaryClick {
                 onContextMenu(anchor.bounds())
             }
-            .padding(start = 12.dp, end = 4.dp),
+            .padding(start = 8.dp, end = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         SiteBadge(
             title = displayTitle,
@@ -870,7 +896,7 @@ private fun StandardTabTreeRow(
         Box(
             modifier = Modifier
                 .size(36.dp)
-                .clip(RoundedCornerShape(14.dp))
+                .clip(MaterialTheme.shapes.small)
                 .graphicsLayer { alpha = if (showClose) 1f else 0f }
                 .then(
                     if (showClose) Modifier.clickable(onClick = onClose) else Modifier,
@@ -879,7 +905,7 @@ private fun StandardTabTreeRow(
         ) {
             Icon(
                 imageVector = WedgedIcons.Close,
-                contentDescription = "关闭标签页",
+                contentDescription = Ui.format("a11y.closeTab", "title" to displayTitle),
                 tint = contentColor.copy(alpha = 0.72f),
                 modifier = Modifier.size(16.dp),
             )
@@ -900,9 +926,8 @@ private fun BrowserSession.MergedAddressRow(tab: TabNode?, region: SpaceZones) {
             }
             .combinedClickable(onClick = ::edit, onLongClick = pageMenu)
             .secondaryClick { pageMenu() },
-        shape = RoundedCornerShape(20.dp),
+        shape = RoundedCornerShape(50),
         color = MaterialTheme.colorScheme.surfaceContainerHighest,
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)),
     ) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val width = constraints.maxWidth.toFloat()
@@ -921,20 +946,20 @@ private fun NewTabTreeRow(onClick: () -> Unit) {
         modifier = Modifier
             .fillMaxWidth()
             .height(44.dp)
-            .clip(RoundedCornerShape(18.dp))
+            .clip(MaterialTheme.shapes.large)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Icon(
             imageVector = WedgedIcons.Add,
-            contentDescription = "新建标签页",
+            contentDescription = Ui["tab.new"],
             tint = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.size(20.dp),
         )
         Text(
-            text = "新建标签页",
+            text = Ui["tab.new"],
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,

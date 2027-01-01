@@ -1,3 +1,4 @@
+import { text as ui } from "./ui.js";
 import { byId, report } from "./ui.js";
 import { elements } from "./elements.js";
 import { consolePanel } from "./console.js";
@@ -76,18 +77,18 @@ function disconnected() {
   }
   pending.clear();
   scripts.reset();
-  state("offline", "Reconnect");
+  state("offline", ui("common.retry"));
   if (retries < 3) retryTimer = setTimeout(connect, 400 * 2 ** retries++);
 }
 
 function connect() {
   clearTimeout(retryTimer);
-  state("connecting", "Connecting");
+  state("connecting", ui("common.loading"));
   socket = new WebSocket("ws://" + endpoint);
   socket.addEventListener("message", receive);
   socket.addEventListener("close", disconnected);
   socket.addEventListener("open", () => {
-    state("live", "Live");
+    state("live", ui("common.enabled"));
     stableTimer = setTimeout(() => { retries = 0; }, 5000);
     logs.reset();
     requests.reset();

@@ -15,6 +15,18 @@ internal class RustWedgedEngineClient private constructor(private val engine: We
         }
     }
 
+    override fun setLocale(tag: String): String =
+        engine.setLocale(tag)
+    override fun getUiStrings(): ByteArray =
+        engine.getUiStrings()
+    override fun getChromeMenus(context: ByteArray): ByteArray =
+        engine.getChromeMenus(context)
+    override fun resolveSiteFavicon(url: String, urls: ByteArray, root: String): ByteArray =
+        engine.resolveSiteFavicon(url, urls, root)
+    override fun getCachedFavicon(url: String, root: String): ByteArray =
+        engine.getCachedFavicon(url, root)
+    override fun cacheFaviconBytes(url: String, image: ByteArray, source: String?, root: String): ByteArray =
+        engine.cacheFaviconBytes(url, image, source, root)
     override fun coreVersion() = wedgedCoreVersion()
     override fun getViewModel() = engine.getViewModel()
     override fun createSpace(name: String, iconGlyph: String, accentHex: String) =

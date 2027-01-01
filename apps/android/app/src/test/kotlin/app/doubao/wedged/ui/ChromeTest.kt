@@ -51,11 +51,11 @@ class ChromeTest {
         val url = "https://single-d75764d9-657e-4a10-b96c-5b0f74123456.local.androidplatform.net/document"
         val tab = tabWithAddress(url).copy(title = url.removePrefix("https://"))
         val short = formatDisplayAddress(url, null)
-        assertEquals("本地文件", short)
-        assertEquals("本地文件", tab.displayTitle(short))
+        assertEquals(Ui["file.openLocal"], short)
+        assertEquals(Ui["file.openLocal"], tab.displayTitle(short))
         assertEquals("report.html", tab.displayTitle(formatDisplayAddress(url, file)))
         assertEquals("demo.html", formatDisplayAddress(url, "demo.html"))
-        assertEquals("本地文件", formatDisplayAddress("https://local.androidplatform.net/", null))
+        assertEquals(Ui["file.openLocal"], formatDisplayAddress("https://local.androidplatform.net/", null))
         assertEquals("my page.html", formatDisplayAddress("https://app.local.androidplatform.net/my%20page.html?q", null))
         assertFalse(isInternalLocalVirtualHost("notlocal.androidplatform.net"))
     }
@@ -103,7 +103,7 @@ class ChromeTest {
             val rowHeight = stage.mergedRowHeightPx
             val topAddress = position == AddressBarPosition.Top
             val first = if (topAddress) stage.safeTopPx else panel.top + 26f
-            val last = if (topAddress) panel.bottom - 26f - rowHeight else stage.toolbarTopY - 10f - rowHeight
+            val last = if (topAddress) panel.bottom - 26f - rowHeight else stage.toolbarTopY - 8f - rowHeight
             for (rowTop in listOf(first, last)) {
                 val row = BoxRect(
                     panel.left + stage.outerPadPx, rowTop, panel.width - 2f * stage.outerPadPx, rowHeight,
@@ -198,7 +198,7 @@ class ChromeTest {
             assertEquals(37f * stage.pullSign, pulled.panelTranslationY - rest.panelTranslationY, 0.001f)
             if (stage.wide) {
                 assertEquals(420f, rest.toolbar.more.right - rest.toolbar.back.left, 0f)
-                assertEquals(440f, open.panelRect.width, 0f)
+                assertEquals(420f + 2 * stage.gapPx, open.panelRect.width, 0f)
                 assertEquals(width / 2f, open.panelRect.centerX, 0f)
             }
             if (position == AddressBarPosition.Top) {
@@ -227,8 +227,8 @@ class ChromeTest {
                 assertEquals(handover.verticalStrip.left, handover.horizontalStrip.left, 0.001f)
                 assertEquals(handover.verticalStrip.width, handover.horizontalStrip.width, 0.001f)
                 val horizontal = stage.frame(open = open).toolbar
-                assertEquals(horizontal.back.right + 6f, horizontal.horizontalStrip.left, 0.001f)
-                assertEquals(horizontal.more.left - 6f, horizontal.horizontalStrip.right, 0.001f)
+                assertEquals(horizontal.back.right + stage.gapPx, horizontal.horizontalStrip.left, 0.001f)
+                assertEquals(horizontal.more.left - stage.gapPx, horizontal.horizontalStrip.right, 0.001f)
             }
             val closed = stage.frame().toolbar
             assertEquals(closed.back, stage.frame(morph = 1f).toolbar.back)
@@ -292,7 +292,7 @@ class ChromeTest {
         for (position in AddressBarPosition.entries) for (inset in listOf(0f, 10f, 24f, 36f)) {
             val stage = narrow.copy(position = position, bottom = inset)
             val toolbar = stage.frame().toolbar
-            val margin = maxOf(14f, inset)
+            val margin = maxOf(16f, inset)
             assertEquals(margin, toolbar.back.left, 0f)
             assertEquals(margin, stage.width - toolbar.more.right, 0f)
             assertEquals(margin, stage.height - toolbar.more.bottom, 0f)
@@ -319,7 +319,7 @@ class ChromeTest {
             val stage = narrow.copy(width = 2992f, height = 1224f, density = 3f,
                 safeLeftInsetPx = left, safeRightInsetPx = 130f - left)
             val open = stage.frame(open = 1f)
-            assertEquals(30f + left, open.panelContentStartPaddingPx, 0f)
+            assertEquals(stage.gapPx + left, open.panelContentStartPaddingPx, 0f)
             assertEquals(852f + left, open.webStartInsetPx, 0f)
             assertEquals(852 + left.toInt(), stage.pageStart(1f, 0f, true))
             val rightCss = if (left == 0f) 44 else 0
@@ -362,12 +362,12 @@ class ChromeTest {
                     style = style, top = 28f, bottom = 24f)
                 val low = stage.frame(open = 1f).panelRect
                 val high = stage.frame(open = stage.highAnchor).panelRect
-                val controls = if (position == AddressBarPosition.Top) 28f else 24f + 56f
+                val controls = if (position == AddressBarPosition.Top) 28f else 24f + 54f
                 val address = if (style == AddressBarStyle.Integrated) 56f + 15f else 54f
-                assertTrue(low.height - controls - 26f - address - 52f >= 3 * 44f + 6f)
+                assertTrue(low.height - controls - 26f - address - 52f >= 3 * 44f + 16f)
                 if (height > 900f) assertEquals(height * 0.4f, low.height, 0.001f)
                 assertTrue(high.height >= low.height)
-                if (position == AddressBarPosition.Top) assertEquals(height - 80f, high.bottom, 0.001f)
+                if (position == AddressBarPosition.Top) assertEquals(height - 78f, high.bottom, 0.001f)
                 else assertEquals(28f, high.top, 0.001f)
                 val mid = stage.frame(open = (1f + stage.highAnchor) / 2f).panelRect
                 assertEquals((low.height + high.height) / 2f, mid.height, 0.001f)
@@ -583,11 +583,6 @@ class ChromeTest {
         assertEquals(0f to 24f, computeEdgeDissolveDepths(0f, 80f, 24f))
         assertEquals(24f to 0f, computeEdgeDissolveDepths(120f, 0f, 24f))
 
-        // Settings descriptor synthesis when running against pre-07 core settings list
-        val merged = mergeAddressBarSettingDescriptors(emptyList(), AddressBarStyle.Integrated, AddressBarPosition.Top)
-        assertEquals(2, merged.size)
-        assertEquals("integrated", merged.first { it.key == ADDRESS_BAR_STYLE_KEY }.stringValue)
-        assertEquals("top", merged.first { it.key == ADDRESS_BAR_POSITION_KEY }.stringValue)
     }
 
     @Test fun arrivingPillCanBeRegrabbedBeforeTheFlightFinishes() {
@@ -706,7 +701,7 @@ class ChromeTest {
                 listOf("acquire", "closePopup", "acquire", "closeDevTools", "acquire"),
                 actions,
             )
-            assertEquals(SURFACE_EXHAUSTED_MESSAGE, session.error)
+            assertEquals(surfaceExhaustedMessage, session.error)
         } finally {
             scope.cancel()
         }
@@ -835,6 +830,8 @@ private fun emptyViewModel() = BrowserViewModel(
 
 private class FakeCoreService(initial: BrowserViewModel) : CoreService {
     override val viewModel: StateFlow<BrowserViewModel> = MutableStateFlow(initial)
+    override suspend fun setLocale(tag: String) = Unit
+    override suspend fun chromeMenus(context: ChromeContext): ChromeMenus = error("unused")
     override suspend fun coreVersion() = "test"
     override suspend fun getViewModel() = viewModel.value
     override suspend fun createSpace(name: String, iconGlyph: String, accentHex: String) = viewModel.value
@@ -880,7 +877,6 @@ private class FakeCoreService(initial: BrowserViewModel) : CoreService {
 private class FakeWebViewHost(private val onAcquire: suspend (SurfaceOwner) -> WebViewLease?) : WebViewHost {
     override suspend fun acquire(owner: SurfaceOwner) = onAcquire(owner)
     override fun restoreTab(lease: WebViewLease) = Unit
-    override suspend fun manifestLink(lease: WebViewLease, pageUrl: String): String? = null
     override val leases: StateFlow<List<WebViewLease>> = MutableStateFlow(emptyList())
     override suspend fun release(lease: WebViewLease) = Unit
     override fun currentLease(slot: Int): WebViewLease? = null

@@ -18,6 +18,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import app.doubao.wedged.core.PlatformServices
+import app.doubao.wedged.core.Ui
 import app.doubao.wedged.devtools.AndroidDevToolsService
 import app.doubao.wedged.localfiles.*
 import app.doubao.wedged.motion.BrowserMotionController
@@ -105,7 +106,7 @@ class MainActivity : ComponentActivity() {
                     throw cancelled
                 } catch (error: Throwable) {
                     Log.e("Wedged", "Startup failed", error)
-                    failure = "Could not open Wedged (${error.javaClass.simpleName})"
+                    failure = Ui["error.webView"].ifEmpty { error.javaClass.simpleName }
                 }
             }
             val ready = services

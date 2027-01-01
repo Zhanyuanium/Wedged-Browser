@@ -15,7 +15,6 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.displayCutout
@@ -29,8 +28,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.Modifier
@@ -42,6 +39,11 @@ import app.doubao.wedged.MainActivity
 import app.doubao.wedged.R
 import app.doubao.wedged.WedgedApplication
 import app.doubao.wedged.core.*
+import app.doubao.wedged.core.Ui
+import app.doubao.wedged.ui.BrowserTheme
+import app.doubao.wedged.ui.DialogBlur
+import app.doubao.wedged.ui.color
+import app.doubao.wedged.ui.skin
 import java.util.UUID
 import kotlin.math.ceil
 import kotlinx.coroutines.*
@@ -204,12 +206,7 @@ class PwaStandaloneActivity : ComponentActivity() {
                     bind = { view ->
                         register(host, view, app, origin)
                         setContent {
-                            val colors = if (isSystemInDarkTheme()) {
-                                dynamicDarkColorScheme(this@PwaStandaloneActivity)
-                            } else {
-                                dynamicLightColorScheme(this@PwaStandaloneActivity)
-                            }
-                            MaterialTheme(colorScheme = colors) {
+                            BrowserTheme((application as WedgedApplication).skins.active) {
                                 Surface(Modifier.fillMaxSize()) {
                                     val bars = WindowInsets.systemBars.union(WindowInsets.displayCutout)
                                     val density = LocalDensity.current
@@ -221,16 +218,21 @@ class PwaStandaloneActivity : ComponentActivity() {
                                     val horizontalCutout = WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
                                     host.Viewport(view, Modifier.fillMaxSize().windowInsetsPadding(horizontalCutout)) {}
                                     if (ask.value) AlertDialog(
+                                        shape = MaterialTheme.shapes.extraLarge,
+                                        containerColor = skin.components.dialog.color(),
                                         onDismissRequest = { completePermission(false) },
-                                        text = { Text("允许 $origin 在前台发送通知？") },
+                                        text = {
+                                            DialogBlur()
+                                            Text(Ui.format("permission.notifications", "origin" to origin))
+                                        },
                                         confirmButton = {
                                             TextButton(onClick = {
                                                 ask.value = false
                                                 permission.launch(Manifest.permission.POST_NOTIFICATIONS)
-                                            }) { Text("允许") }
+                                            }) { Text(Ui["common.allow"]) }
                                         },
                                         dismissButton = {
-                                            TextButton(onClick = { completePermission(false) }) { Text("拒绝") }
+                                            TextButton(onClick = { completePermission(false) }) { Text(Ui["common.deny"]) }
                                         },
                                     )
                                 }

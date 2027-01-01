@@ -11,6 +11,7 @@ import android.webkit.WebResourceResponse
 import androidx.compose.runtime.mutableStateMapOf
 import app.doubao.wedged.core.GetHandler
 import app.doubao.wedged.core.SurfaceRole
+import app.doubao.wedged.core.Ui
 import app.doubao.wedged.core.WebViewHost
 import app.doubao.wedged.core.WebViewLease
 import java.io.File
@@ -50,7 +51,7 @@ internal class AndroidLocalDocuments(context: Context) {
 
     suspend fun prepare(source: DocumentSource): LocalDocument = withContext(Dispatchers.IO) {
         when (source) {
-            is DocumentSource.Text -> LocalDocument(source, "分享的文本", DocumentType("text/plain", "UTF-8"))
+            is DocumentSource.Text -> LocalDocument(source, Ui["page.share"], DocumentType("text/plain", "UTF-8"))
             is DocumentSource.Location -> {
                 if (source.uri.startsWith("content:", true)) {
                     val uri = Uri.parse(source.uri).normalizeScheme()
@@ -60,7 +61,7 @@ internal class AndroidLocalDocuments(context: Context) {
                             if (it.moveToFirst()) it.getString(0) else null
                         }
                     }.getOrNull()?.takeIf { it.isNotBlank() }
-                        ?: uri.lastPathSegment?.substringAfter('/')?.takeIf { it.isNotBlank() } ?: "本地文件"
+                        ?: uri.lastPathSegment?.substringAfter('/')?.takeIf { it.isNotBlank() } ?: Ui["file.openLocal"]
                     val mime = runCatching { resolver.getType(uri) }.getOrNull()
                     LocalDocument(source, name.filterNot(Char::isISOControl).take(255), documentType(name, mime, source.mime))
                 } else {

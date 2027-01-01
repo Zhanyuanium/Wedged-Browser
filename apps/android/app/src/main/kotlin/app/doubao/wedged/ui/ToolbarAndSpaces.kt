@@ -17,11 +17,14 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import app.doubao.wedged.core.*
+import app.doubao.wedged.core.Ui
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -47,8 +50,8 @@ internal fun BrowserSession.ToolbarAndSpaces(
     } else {
         MaterialTheme.colorScheme.surfaceContainerHigh
     }
-    val elevationPx = with(density) { (if (flatInsideSidebar) 0.dp else 4.dp).toPx() }
-    val btnShape = RoundedCornerShape(22.dp)
+    val elevationPx = with(density) { (if (flatInsideSidebar) 0.dp else skin.elevation.dp).toPx() }
+    val btnShape = RoundedCornerShape(50)
     val btnSizeDp = with(density) { stage.barHeightPx.toDp() }
 
     // 1. Back button (tap -> Back; long-press or right-click -> Forward + History menu; Doc 07 §3)
@@ -84,7 +87,7 @@ internal fun BrowserSession.ToolbarAndSpaces(
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = WedgedIcons.ArrowBack,
-                    contentDescription = "返回",
+                    contentDescription = Ui["nav.back"],
                     tint = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.size(20.dp),
                 )
@@ -119,7 +122,7 @@ internal fun BrowserSession.ToolbarAndSpaces(
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = WedgedIcons.ArrowForward,
-                    contentDescription = "前进",
+                    contentDescription = Ui["nav.forward"],
                     tint = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.size(20.dp),
                 )
@@ -172,7 +175,7 @@ internal fun BrowserSession.ToolbarAndSpaces(
             Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 Icon(
                     imageVector = WedgedIcons.MoreHoriz,
-                    contentDescription = "更多",
+                    contentDescription = Ui["menu.more"],
                     tint = MaterialTheme.colorScheme.onSurface,
                     modifier = Modifier.size(22.dp),
                 )
@@ -274,11 +277,13 @@ private fun BrowserSession.SpaceStripBar(
 
     val wDp = with(density) { bounds.width.toDp() }
     val hDp = with(density) { bounds.height.toDp() }
-    val stripShape = RoundedCornerShape(22.dp)
+    val stripShape = RoundedCornerShape(50)
+    val switcher = Ui["a11y.spaceSwitcher"]
 
     Surface(
         modifier = Modifier
             .requiredSize(wDp, hDp)
+            .semantics { contentDescription = switcher }
             .graphicsLayer {
                 translationX = bounds.left
                 translationY = bounds.top
@@ -304,15 +309,15 @@ private fun BrowserSession.SpaceStripBar(
         ) {
             // Vary the lens in draw, without measuring the strip or text on each drag sample.
             Canvas(Modifier.matchParentSize()) {
-                val width = if (vertical) size.width - 6.dp.toPx() else lensSpan
-                val height = if (vertical) lensSpan else size.height - 6.dp.toPx()
+                val width = if (vertical) size.width else lensSpan
+                val height = if (vertical) lensSpan else size.height - 8.dp.toPx()
                 val x = if (vertical) size.width / 2f else lensCenter
                 val y = if (vertical) lensCenter else size.height / 2f
                 drawRoundRect(
                     color = lensColors[continuousIdx.roundToInt()],
                     topLeft = Offset(x - width / 2f, y - height / 2f),
                     size = Size(width, height),
-                    cornerRadius = CornerRadius(18.dp.toPx()),
+                    cornerRadius = CornerRadius(minOf(width, height) / 2f),
                 )
             }
 
@@ -366,7 +371,7 @@ private fun BrowserSession.SpaceStripBar(
                     ) {
                         Icon(
                             imageVector = WedgedIcons.Add,
-                            contentDescription = "新建空间",
+                            contentDescription = Ui["space.new"],
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp),
                         )
@@ -426,7 +431,7 @@ private fun BrowserSession.SpaceStripBar(
                     ) {
                         Icon(
                             imageVector = WedgedIcons.Add,
-                            contentDescription = "新建空间",
+                            contentDescription = Ui["space.new"],
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp),
                         )
@@ -441,7 +446,7 @@ private fun BrowserSession.SpaceStripBar(
 private fun Modifier.railHover(): Modifier {
     val interactions = remember { MutableInteractionSource() }
     val hovered by interactions.collectIsHoveredAsState()
-    return clip(RoundedCornerShape(18.dp)).hoverable(interactions).then(
+    return clip(MaterialTheme.shapes.large).hoverable(interactions).then(
         if (hovered) Modifier.background(MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f)) else Modifier,
     )
 }

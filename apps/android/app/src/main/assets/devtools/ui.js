@@ -1,3 +1,11 @@
+import catalog from "./locale.js";
+
+export const text = key => catalog.strings[key];
+document.documentElement.lang = catalog.locale;
+for (const node of document.querySelectorAll("[data-text]")) node.textContent = text(node.dataset.text);
+for (const node of document.querySelectorAll("[data-label]")) node.setAttribute("aria-label", text(node.dataset.label));
+for (const node of document.querySelectorAll("[data-placeholder]")) node.placeholder = text(node.dataset.placeholder);
+
 export const byId = id => document.getElementById(id);
 
 export function el(tag, text, className) {
@@ -18,7 +26,7 @@ export function icon(id) {
 export function detail(panel, title, close) {
   const heading = el("div", null, "heading");
   const dismiss = el("button");
-  dismiss.setAttribute("aria-label", "Close details");
+  dismiss.setAttribute("aria-label", text("common.close"));
   dismiss.append(icon("close"));
   dismiss.onclick = close;
   heading.append(el("strong", title), dismiss);

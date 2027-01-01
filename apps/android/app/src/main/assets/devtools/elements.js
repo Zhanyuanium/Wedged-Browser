@@ -1,3 +1,4 @@
+import { text as ui } from "./ui.js";
 import { byId, detail, el, group, icon, pairs, report } from "./ui.js";
 
 const highlightConfig = {
@@ -105,7 +106,7 @@ export function elements(call, on) {
   function draw() {
     dirty.clear();
     if (!root || byId("elements").hidden) return;
-    tree.replaceChildren(visible && !visible.size ? el("p", "No matching nodes", "empty") : branch(root));
+    tree.replaceChildren(visible && !visible.size ? el("p", ui("find.noMatches"), "empty") : branch(root));
   }
 
   function updateBranches() {
@@ -167,14 +168,14 @@ export function elements(call, on) {
     const attrs = attributes(node);
     if (attrs.length) styles.append(group("Attributes", pairs(attrs)));
     if (node.nodeType === 1) {
-      const computed = el("div", "Loading…");
+      const computed = el("div", ui("common.loading"));
       styles.append(group("Computed styles", computed));
       call("CSS.getComputedStyleForNode", { nodeId }).then(({ computedStyle }) => {
         computed.replaceChildren(pairs(computedStyle.map(({ name, value }) => [name, value])));
         if (computed.isConnected) styles.scrollTop = scroll;
       }).catch(error => { computed.textContent = error.message; });
     }
-    const html = el("pre", "Loading…");
+    const html = el("pre", ui("common.loading"));
     styles.append(group("OuterHTML", html));
     call("DOM.getOuterHTML", { nodeId }).then(({ outerHTML }) => {
       html.textContent = outerHTML;

@@ -1,0 +1,27 @@
+{
+  "version": 1,
+  "id": "sea",
+  "name": "Sea",
+  "light": {
+    "primary": "#006965", "onPrimary": "#FFFFFF",
+    "accent": "#ACF4E7", "onAccent": "#003733",
+    "surface": "#EDF7F5", "card": "#FFFFFF",
+    "raised": "#DFF3F0", "highest": "#D0E9E5",
+    "text": "#162423", "muted": "#445856"
+  },
+  "dark": {
+    "primary": "#84D9D0", "onPrimary": "#003633",
+    "accent": "#004F4B", "onAccent": "#B1F7ED",
+    "surface": "#0B1514", "card": "#142321",
+    "raised": "#1C302D", "highest": "#27403D",
+    "text": "#EBFFFB", "muted": "#AACAC5"
+  },
+  "corners": { "joint": 4, "small": 10, "row": 20, "panel": 28, "pressed": 12 },
+  "components": { "button": "Primary", "choice": "Accent", "menu": "Raised" },
+  "titleWeight": 700,
+  "addressWeight": 500,
+  "elevation": 3,
+  "dialogBlur": 16,
+  "expressiveMotion": true,
+  "pressScale": 0.97
+}

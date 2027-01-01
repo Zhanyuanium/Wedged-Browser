@@ -2,7 +2,6 @@ package app.doubao.wedged.webview
 
 import android.content.Context
 import android.content.MutableContextWrapper
-import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Looper
@@ -42,14 +41,18 @@ import app.doubao.wedged.core.DownloadService
 import app.doubao.wedged.core.GetHandler
 import app.doubao.wedged.core.HistoryItem
 import app.doubao.wedged.core.Navigation
+import app.doubao.wedged.core.PwaService
 import app.doubao.wedged.core.ScriptMessage
 import app.doubao.wedged.core.ScrollDelta
 import app.doubao.wedged.core.SurfaceOwner
 import app.doubao.wedged.core.SurfaceRole
 import app.doubao.wedged.core.TabMemoryTier
+import app.doubao.wedged.core.Ui
 import app.doubao.wedged.core.WebViewHost
 import app.doubao.wedged.core.WebViewLease
 import app.doubao.wedged.devtools.AndroidDevToolsService
+import app.doubao.wedged.ffi.SiteIcons
+import app.doubao.wedged.ui.PageError
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -59,11 +62,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.suspendCancellableCoroutine
-import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.json.Json
-import kotlin.coroutines.resume
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 
 /** A tab uses its profile's extension background even when the tab is already mounted. */
 internal fun touchLeaseWithExtensions(pool: SurfacePool<*>, lease: WebViewLease) {
@@ -93,6 +93,8 @@ class AndroidWebViewHost private constructor(
             instance ?: AndroidWebViewHost(context.applicationContext, coreForProfile).also { instance = it }
     }
 
+    internal lateinit var icons: SiteIcons
+    internal lateinit var pwa: PwaService
     var downloadService: DownloadService? = null
     private val pool = SurfacePool<BrowserSurface>()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate +
@@ -143,7 +145,7 @@ class AndroidWebViewHost private constructor(
                 val view = old?.view ?: createView(owner)
                 BrowserSurface(
                     token, view, core, scope, missing.value,
-                    downloadService = downloadService,
+                    downloadService = downloadService, icons = icons, pwa = pwa,
                     valid = { pool.isCurrent(token) },
                     gone = { renderProcessGone(token) },
                     refreshPreview = { pool.get(token)?.let { storage.capturePreview(it) } },
@@ -168,12 +170,6 @@ class AndroidWebViewHost private constructor(
         val view = NestedScrollWebView(MutableContextWrapper(base))
         try {
             WebViewCompat.setProfile(view, owner.profile)
-            if (owner.role == SurfaceRole.Tab && WebViewFeature.JS_INJECTION_IN_FRAME_AND_WORLD !in missing.value) {
-                view.pageBackground.install(view)
-            }
-            val nightMode = context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
-            val background = if (nightMode == Configuration.UI_MODE_NIGHT_YES) 0xFF141318 else 0xFFFCF8FD
-            view.setBackgroundColor(background.toInt())
             view.settings.apply {
                 allowFileAccess = false
                 allowContentAccess = false
@@ -266,21 +262,7 @@ class AndroidWebViewHost private constructor(
         surface(lease)?.restoreTab()
     }
 
-    override suspend fun manifestLink(lease: WebViewLease, pageUrl: String): String? =
-        withContext(Dispatchers.Main.immediate) {
-            val view = surface(lease)?.view ?: return@withContext null
-            if (view.url != pageUrl) return@withContext null
-            withTimeoutOrNull(1500) {
-                suspendCancellableCoroutine<String?> { result ->
-                    view.evaluateJavascript("document.querySelector('link[rel~=manifest i]')?.href") { raw ->
-                        val link = if (isCurrent(lease) && view.url == pageUrl && raw != null) {
-                            runCatching { Json.decodeFromString<String?>(raw) }.getOrNull()
-                        } else null
-                        result.resume(link)
-                    }
-                }
-            }
-        }
+    override fun manifest(lease: WebViewLease) = surface(lease)?.manifest
 
     override fun navigate(lease: WebViewLease, action: Navigation) {
         surface(lease)?.navigate(action)
@@ -324,9 +306,6 @@ class AndroidWebViewHost private constructor(
         return checkpoints.previews.get(owner)
     }
 
-    override fun observePageBackground(lease: WebViewLease, onChange: (Int?) -> Unit): AutoCloseable? =
-        surface(lease)?.view?.pageBackground?.observe(onChange)
-
     override fun registerGet(lease: WebViewLease, origin: Uri, handler: GetHandler): AutoCloseable {
         val page = checkNotNull(surface(lease))
         return page.bindings.track(page.requests.register(origin, handler))
@@ -366,6 +345,16 @@ class AndroidWebViewHost private constructor(
             }
         }
         val page = lease?.let(::surface)
+        if (page?.owner?.role == SurfaceRole.DevTools) {
+            val locale = Ui.locale
+            var previous by remember(page) { mutableStateOf(locale) }
+            LaunchedEffect(locale) {
+                if (locale != previous) {
+                    previous = locale
+                    page.view.reload()
+                }
+            }
+        }
         var attaching by remember(lease) { mutableStateOf(false) }
         val surfaceColorArgb = MaterialTheme.colorScheme.surface.toArgb()
         Box(modifier.nestedScroll(connection)) {
@@ -377,6 +366,9 @@ class AndroidWebViewHost private constructor(
                 } else if (page.showingPreviewMask) {
                     Box(Modifier.matchParentSize().background(MaterialTheme.colorScheme.surface))
                 }
+            }
+            page?.errorKey?.let { key ->
+                PageError(key) { page.navigate(Navigation.Reload) }
             }
             if (page != null && attaching) {
                 LaunchedEffect(page) {

@@ -1,6 +1,8 @@
 package app.doubao.wedged.devtools
 
 import android.content.res.AssetManager
+import app.doubao.wedged.core.Ui
+import kotlinx.serialization.json.Json
 import android.webkit.MimeTypeMap
 import android.webkit.WebResourceResponse
 import androidx.webkit.WebViewAssetLoader
@@ -49,6 +51,9 @@ internal class InspectorAssets(
 
     fun asset(path: String): InputStream {
         require(relativePath("/$path") == path && path.matches(Regex("[a-zA-Z0-9_./@+-]+")))
+        if (path == "locale.js") {
+            return ("export default " + Json.encodeToString(Ui.catalog)).byteInputStream()
+        }
         val file = File(dir, path)
         if (assets == null && file.isFile) return file.inputStream()
         bundled(path)?.let { return it }

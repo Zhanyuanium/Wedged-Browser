@@ -1,3 +1,4 @@
+import { text as ui } from "./ui.js";
 import { byId, el, icon, report } from "./ui.js";
 
 function describe(remote) {
@@ -29,7 +30,7 @@ function severity(type) {
 }
 
 export async function loadProperties(call, objectId, list) {
-  list.textContent = "Loading…";
+  list.textContent = ui("common.loading");
   try {
     const { result, exceptionDetails } = await call("Runtime.getProperties", { objectId, ownProperties: true });
     if (exceptionDetails) throw new Error(exception(exceptionDetails));
@@ -40,7 +41,7 @@ export async function loadProperties(call, objectId, list) {
         property.value ? remoteValue(call, property.value) : "(accessor)");
       list.append(row);
     }
-    if (!result.length) list.textContent = "No own properties";
+    if (!result.length) list.textContent = "{}";
   } catch (error) {
     list.textContent = error.message;
   }
