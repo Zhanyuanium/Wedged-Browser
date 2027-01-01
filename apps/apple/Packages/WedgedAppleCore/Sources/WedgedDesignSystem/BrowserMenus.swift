@@ -68,6 +68,48 @@ public struct TabMenu: ViewModifier {
     }
 }
 
+private extension SettingDescriptor {
+    func choiceLabel(at index: Int) -> String {
+        if let choiceLabels, choiceLabels.indices.contains(index) { return choiceLabels[index] }
+        return choices[index]
+    }
+}
+
+private struct MemoryDelaySlider: View {
+    let setting: SettingDescriptor
+    let commit: (String) -> Void
+    @State private var draft: Int?
+
+    var body: some View {
+        let selected = setting.choices.firstIndex(of: setting.stringValue)
+        let index = draft ?? selected
+        let label = index.map(setting.choiceLabel) ?? setting.stringValue
+        VStack(alignment: .leading) {
+            LabeledContent(setting.title, value: label)
+            Slider(
+                value: Binding(
+                    get: { Double(index ?? 0) },
+                    set: { value in
+                        let step = Int(value.rounded())
+                        if draft != nil { draft = step }
+                        else { commit(setting.choices[step]) } // Keyboard or accessibility adjustment
+                    }),
+                in: 0...Double(setting.choices.count - 1), step: 1,
+                onEditingChanged: { editing in
+                    if editing { draft = selected ?? 0 }
+                    else {
+                        if let draft, draft != selected { commit(setting.choices[draft]) }
+                        draft = nil
+                    }
+                }
+            )
+            .accessibilityLabel(setting.title)
+            .accessibilityValue(label)
+            .accessibilityIdentifier(setting.key)
+        }
+    }
+}
+
 public struct BrowserSettings: View {
     private let store: BrowserStore
     private let send: (BrowserCommand) -> Void
@@ -100,6 +142,10 @@ public struct BrowserSettings: View {
                                     set: {
                                         send(.updateSetting(key: setting.key, value: String($0)))
                                     }))
+                        case .choice where SettingDescriptor.isMemoryDelay(setting.key):
+                            MemoryDelaySlider(setting: setting) { value in
+                                send(.updateSetting(key: setting.key, value: value))
+                            }
                         case .choice:
                             Picker(
                                 setting.title,
@@ -110,9 +156,7 @@ public struct BrowserSettings: View {
                                     })
                             ) {
                                 ForEach(setting.choices.indices, id: \.self) { i in
-                                    let value = setting.choices[i]
-                                    let labels = setting.choiceLabels ?? []
-                                    Text(labels.indices.contains(i) ? labels[i] : value).tag(value)
+                                    Text(setting.choiceLabel(at: i)).tag(setting.choices[i])
                                 }
                             }
                         case .text:

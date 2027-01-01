@@ -193,7 +193,7 @@
         return artifact
       }.value
       let route = URL(string: "wedged://pwa/" + identity)!
-      guard Launcher.resolve(route)?.absoluteString == app.startUrl else { throw URLError(.badURL) }
+      guard Launcher.resolve(route)?.start.absoluteString == app.startUrl else { throw URLError(.badURL) }
       try await browser.store.send(.updatePwaShortcutPath(id: identity, path: artifact.path))
       guard browser.store.model?.pwaApps.first(where: { $0.id == identity })?.shortcutPath == artifact.path
       else { throw CocoaError(.fileWriteUnknown) }

@@ -145,7 +145,9 @@ final class WedgedMacApp: NSObject, NSApplicationDelegate, UNUserNotificationCen
         openBrowser(URL.web(input?.value))
         return
       }
-      if let start = Launcher.resolve(url) { open(start: start, standalone: true) }
+      if let app = Launcher.resolve(url) {
+        open(start: app.start, standalone: true).window?.title = app.name
+      }
     #endif
   }
 

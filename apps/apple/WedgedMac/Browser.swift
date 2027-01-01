@@ -7,16 +7,29 @@ import WedgedMotion
 
 final class Stage: NSView {
   override var isFlipped: Bool { true }
+  // Keep the corner independent of WebKit's and SwiftUI's tracking areas.
+  // Neither the activation area nor the exit boundary moves with the island.
+  static let corner = CGRect(x: 0, y: 0, width: 210, height: 36)
   private var tracking: NSTrackingArea?
   override func updateTrackingAreas() {
     super.updateTrackingAreas()
-    if let tracking { removeTrackingArea(tracking) }
+    guard tracking == nil else { return }
     let area = NSTrackingArea(
-      rect: .zero,
-      options: [.activeInKeyWindow, .mouseMoved, .mouseEnteredAndExited, .inVisibleRect],
-      owner: self)
+      rect: .zero, options: [.activeAlways, .mouseMoved, .mouseEnteredAndExited, .inVisibleRect], owner: self)
+    let corner = NSTrackingArea(
+      rect: Self.corner, options: [.activeAlways, .mouseEnteredAndExited], owner: self)
     addTrackingArea(area)
+    addTrackingArea(corner)
     tracking = area
+  }
+
+  override func mouseEntered(with event: NSEvent) {
+    (window as? BrowserWindow)?.browser?.input.hover(at: convert(event.locationInWindow, from: nil))
+  }
+
+  override func mouseExited(with event: NSEvent) {
+    let point = event.trackingArea === tracking ? nil : convert(event.locationInWindow, from: nil)
+    (window as? BrowserWindow)?.browser?.input.hover(at: point)
   }
 }
 
@@ -103,13 +116,19 @@ final class Browser: NSWindowController, NSWindowDelegate {
     }
     stage.addSubview(lights)
     if standalone {
+      appControls.distribution = .fill
+      appControls.spacing = 4
       appName.lineBreakMode = .byTruncatingTail
+      appName.setContentHuggingPriority(.defaultLow, for: .horizontal)
       appName.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
       appControls.addArrangedSubview(appName)
       for (symbol, action) in [("chevron.backward", #selector(appBack)), ("arrow.clockwise", #selector(appReload))] {
         let button = NSButton(image: NSImage(systemSymbolName: symbol, accessibilityDescription: nil)!,
                               target: self, action: action)
         button.isBordered = false
+        button.imagePosition = .imageOnly
+        button.contentTintColor = .labelColor
+        button.heightAnchor.constraint(equalToConstant: 32).isActive = true
         button.widthAnchor.constraint(equalToConstant: 36).isActive = true
         appControls.addArrangedSubview(button)
       }
@@ -190,7 +209,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
     lights.frame = CGRect(x: r.midX - size.width / 2, y: r.midY - size.height / 2,
                           width: size.width, height: size.height)
     lights.isHidden = !c.islandVisible
-    lights.alphaValue = 1 - c.ui.layout.minimized
+    lights.alphaValue = c.ui.layout.permanentControls ? 1 - c.ui.layout.minimized : 1
     if standalone {
       let frame = c.ui.layout.windowIsland
       let x = c.ui.layout.islandHandle.maxX + 8
@@ -226,7 +245,11 @@ final class Browser: NSWindowController, NSWindowDelegate {
   }
 
   func windowDidResize(_ notification: Notification) { layout() }
-  func windowDidResignKey(_ notification: Notification) { if ready { input.finish() } }
+  func windowDidResignKey(_ notification: Notification) {
+    guard ready else { return }
+    input.finish()
+    if c.controls { c.controls = false }
+  }
   func windowWillClose(_ notification: Notification) {
     WedgedMacApp.shared?.willClose(self)
   }
@@ -262,7 +285,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
         try await ensureActiveTab()
         refresh()
         switch command {
-        case .updateSetting(let key, _) where AddressPreference(rawValue: key) != nil:
+        case .updateSetting(let key, _) where AddressPreference(rawValue: key) != nil || SettingDescriptor.isMemoryDelay(key):
           try await store.getSettings()
           placeLights()
           clearance()

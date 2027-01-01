@@ -29,7 +29,7 @@ extension BrowserController: PanelActions {
             }
             guard store === self.store, !isBackground else { return }
             switch command {
-            case .updateSetting(let key, _) where AddressPreference(rawValue: key) != nil:
+            case .updateSetting(let key, _) where AddressPreference(rawValue: key) != nil || SettingDescriptor.isMemoryDelay(key):
                 break
             case .refresh, .setAdblockEnabled, .toggleSiteAllowlist, .updateSetting:
                 if !store.sidebarCollapsible { sidebar = true }

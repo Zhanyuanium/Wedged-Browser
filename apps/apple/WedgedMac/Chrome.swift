@@ -262,7 +262,11 @@ private struct WindowIsland: View {
     let expanded = g.permanentControls && frame.width > 84
     if c.islandVisible {
       if !c.sidebar {
-        Capsule().fill(.clear).glassEffect(.regular, in: .capsule)
+        // The AppKit siblings use the window appearance for their labels.
+        // Keep their contrast independent of the page underneath the glass.
+        Capsule()
+          .fill(Color(nsColor: .windowBackgroundColor).opacity(g.permanentControls ? 0 : 0.8))
+          .glassEffect(.regular, in: .capsule)
           .frame(width: frame.width, height: frame.height)
           .position(x: frame.midX, y: frame.midY)
       }

@@ -22,10 +22,10 @@ final class BrowserWindow: NSWindow {
   private var revealTime: TimeInterval?
 
   private struct IslandPress {
-    let origin: CGPoint
+    var origin: CGPoint
     let button: NSButton?
     let event: NSEvent?
-    let pulling: Bool
+    let pullStart: CGFloat?
     var moved = false
   }
 
@@ -34,34 +34,53 @@ final class BrowserWindow: NSWindow {
     wake()
   }
 
+  private func canPullIsland(at point: CGPoint) -> Bool {
+    // The minimized address capsule owns its hit area even at the top edge.
+    Stage.corner.contains(point) && !c.focused && !c.sidebar && !c.controls
+      && !c.ui.layout.permanentControls && !c.pill(at: point)
+  }
+
   func beginIsland(_ point: CGPoint, event: NSEvent? = nil) -> Bool {
-    let pulling = event == nil && zone(point, touch: true) == .corner && !c.draggable(point)
-    guard pulling || c.draggable(point) else { return false }
+    let onIsland = c.draggable(point)
+    let pulling = !onIsland && canPullIsland(at: point)
+    guard pulling || onIsland else { return false }
+    if pulling { revealTime = nil }
     hide?.cancel()
     hide = nil
     let button = c.islandSettled && !pulling ? browser.islandButton(at: point) : nil
-    islandPress = IslandPress(origin: point, button: button, event: event, pulling: pulling)
+    islandPress = IslandPress(origin: point, button: button, event: event,
+                              pullStart: pulling ? (c.ui.reveal ?? 0) : nil)
     button?.highlight(true)
     return true
   }
 
   func dragIsland(_ point: CGPoint) {
     guard var press = islandPress, let window = browser.window else { return }
+    var dy = point.y - press.origin.y
+    if let start = press.pullStart {
+      // Follow the finger to the resting position. Only travel beyond it
+      // moves the window, with no second press or jump at the handoff.
+      let travel = c.ui.layout.windowIsland.height + 2 * PanelLayout.unit
+      if !press.moved {
+        c.ui.reveal = min(1, max(0, start + dy / travel))
+        browser.placeLights()
+        guard c.ui.reveal == 1 else { return }
+        press.origin.x = point.x
+      }
+      dy -= (1 - start) * travel
+    }
     let dx = point.x - press.origin.x
-    let dy = point.y - press.origin.y - (press.pulling ? 16 : 0)
-    if press.pulling && !press.moved && dy < 0 { return }
-    guard press.moved || press.pulling || hypot(dx, dy) >= 3 else { return }
+    guard press.moved || press.pullStart != nil || hypot(dx, dy) >= 3 else { return }
     press.button?.highlight(false)
     press.moved = true
     islandPress = press
-    if let down = press.event {
+    if let down = press.event, down.subtype != .touch, press.pullStart == nil {
       // AppKit owns the rest of the mouse sequence, including snapping.
       islandPress = nil
       window.isMovable = true
       window.performDrag(with: down)
       window.isMovable = false
     } else {
-      if press.pulling && !c.controls { reveal() }
       // Direct contacts are reported relative to the moving window.
       let origin = window.frame.origin
       window.setFrameOrigin(CGPoint(x: origin.x + dx, y: origin.y - dy))
@@ -72,8 +91,13 @@ final class BrowserWindow: NSWindow {
     guard let press = islandPress else { return }
     islandPress = nil
     press.button?.highlight(false)
-    if press.event == nil && c.controls { reveal(3) }
-    guard let point, !press.moved, !press.pulling, c.islandSettled, c.draggable(point) else { return }
+    if press.pullStart != nil {
+      c.controls = (c.ui.reveal ?? 0) >= 0.35
+      if c.controls { reveal(3) }
+      return
+    }
+    if c.controls && (press.event == nil || press.event?.subtype == .touch) { reveal(3) }
+    guard let point, !press.moved, c.islandSettled, c.draggable(point) else { return }
     if let button = press.button, browser.islandButton(at: point) === button {
       button.performClick(nil)
     } else if press.button == nil && press.event?.clickCount == 2 {
@@ -152,9 +176,7 @@ final class BrowserWindow: NSWindow {
 
   private func zone(_ p: CGPoint, touch: Bool = false) -> Mode? {
     guard !c.focused else { return nil }
-    // Standalone windows still need their traffic lights. A minimized top
-    // capsule takes precedence wherever it overlaps the reveal area.
-    if touch && !c.sidebar && !c.ui.layout.permanentControls && p.x < 210 && p.y < 36 && !c.pill(at: p) { return .corner }
+    if touch && canPullIsland(at: p) { return .corner }
     guard !c.standalone else { return nil }
     if c.wide && browser.store.sidebarCollapsible {
       let grip = c.divider
@@ -307,7 +329,8 @@ final class BrowserWindow: NSWindow {
     TouchProbe.shared?.log("\(path) state=changed zone=\(mode)", point)
     switch mode {
     case .corner:
-      if point.y - start.y > 16 && !c.controls { reveal() }
+      if islandPress == nil { _ = beginIsland(start) }
+      dragIsland(point)
     case .divider: resize(to: point)
     case .pane: c.paneHeight = min(0.95, max(0.3, 1 - point.y / c.bounds.height))
     default:
@@ -331,6 +354,28 @@ final class BrowserWindow: NSWindow {
     c.ui.dragSidebar(by: delta)
     browser.placeLights()
     wake()
+  }
+
+  func hover(at point: CGPoint?) {
+    guard islandPress == nil else { return }
+    if let point, !c.focused, c.bounds.contains(point) {
+      let g = c.ui.layout
+      let corner = Stage.corner.contains(point)
+      if g.permanentControls {
+        if corner && g.minimized > 0 { browser.handle(.restore) }
+        return
+      }
+      // Keep the route from the edge to the settled buttons live even
+      // while the capsule is still above the pointer.
+      var target = g.windowIsland
+      if !c.sidebar { target.origin.y = 2 * PanelLayout.unit }
+      let near = target.insetBy(dx: -PanelLayout.unit, dy: -PanelLayout.unit).contains(point)
+      if corner || (near && (c.sidebar || c.controls)) {
+        reveal()
+        return
+      }
+    }
+    if c.controls && hide == nil { reveal(0.32) }
   }
 
   func receive(_ e: NSEvent) -> Bool {
@@ -357,28 +402,35 @@ final class BrowserWindow: NSWindow {
       }
       return false
     }
+    let p = browser.stage.convert(e.locationInWindow, from: nil)
     switch e.type {
     case .mouseMoved, .leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown, .otherMouseDown:
       if e.subtype == .touch {
         c.ui.touch = true
+        // Some devices deliver only the compatibility mouse stream.
+        // Never run a second drag alongside a captured direct contact.
+        switch e.type {
+        case .leftMouseDown where islandPress == nil:
+          if beginIsland(p, event: e) { return true }
+          if c.controls { c.controls = false }
+        case .leftMouseDragged where islandPress?.event != nil:
+          dragIsland(p)
+          return true
+        case .leftMouseUp where islandPress?.event != nil:
+          endIsland(p)
+          return true
+        default: break
+        }
         return islandPress != nil
       }
       if e.type != .leftMouseUp { c.ui.touch = false }
     default: break
     }
-    let p = browser.stage.convert(e.locationInWindow, from: nil)
     switch e.type {
-    case .mouseMoved, .mouseExited:
-      let g = c.ui.layout
-      let corner = p.y < 14 && p.x < 210
-      if e.type == .mouseMoved && !c.focused && g.permanentControls {
-        if corner && g.minimized > 0 { browser.handle(.restore) }
-      } else if e.type == .mouseMoved && !c.focused &&
-          (corner || g.windowIsland.insetBy(dx: -8, dy: -8).contains(p)) {
-        reveal()
-      } else if c.controls && hide == nil {
-        reveal(0.32)
-      }
+    case .mouseMoved:
+      hover(at: p)
+    case .rightMouseDown, .otherMouseDown:
+      if c.controls && !c.draggable(p) { c.controls = false }
     case .leftMouseDown:
       if source == .touch { return false }
       c.ui.suppressAddressTap = false
@@ -537,7 +589,6 @@ final class BrowserWindow: NSWindow {
       c.drawer.end(stageVelocityY: velocity, travel: travel, at: now)
       wake()
     }
-    if mode == .corner && c.controls { reveal(3) }
     if c.resizing {
       c.collapsed = !c.ui.releaseSidebar()
       wake()

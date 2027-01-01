@@ -221,6 +221,34 @@
             XCTFail("Rotation did not settle")
         }
 
+        func testMemoryDelaySliders() {
+            continueAfterFailure = false
+            XCUIDevice.shared.orientation = .portrait
+            app.launchEnvironment["WEDGED_DB_PATH"] = ":memory:"
+            app.launch()
+            let more = app.buttons["More"].firstMatch
+            XCTAssertTrue(more.waitForExistence(timeout: 10))
+            func settings() {
+                more.tap()
+                app.buttons["Settings"].firstMatch.tap()
+            }
+            settings()
+            let suspend = app.sliders["memory.suspendAfterSeconds"]
+            let dispose = app.sliders["memory.disposeAfterSeconds"]
+            XCTAssertTrue(suspend.waitForExistence(timeout: 5))
+            XCTAssertEqual(suspend.value as? String, "5 minutes")
+            XCTAssertEqual(dispose.value as? String, "30 minutes")
+            suspend.adjust(toNormalizedSliderPosition: 0)
+            dispose.adjust(toNormalizedSliderPosition: 1)
+            app.buttons["Done"].firstMatch.tap()
+            settings()
+            XCTAssertEqual(suspend.value as? String, "1 minute")
+            XCTAssertEqual(dispose.value as? String, "2 hours")
+            suspend.adjust(toNormalizedSliderPosition: 0.67)
+            XCTAssertEqual(suspend.value as? String, "15 minutes")
+            capture("memory-delays")
+        }
+
         func testFloatingToolbarMargins() async throws {
             guard UIDevice.current.userInterfaceIdiom == .phone else { return }
             continueAfterFailure = false

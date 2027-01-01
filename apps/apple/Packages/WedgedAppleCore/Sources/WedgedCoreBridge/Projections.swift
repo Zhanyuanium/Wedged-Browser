@@ -187,6 +187,10 @@ public struct OmniBarSuggestion: Codable, Sendable, Equatable, Identifiable {
 }
 
 public struct SettingDescriptor: Codable, Sendable, Equatable {
+    public static func isMemoryDelay(_ key: String) -> Bool {
+        key == "memory.suspendAfterSeconds" || key == "memory.disposeAfterSeconds"
+    }
+
     public let key: String
     public let section: String
     public let title: String

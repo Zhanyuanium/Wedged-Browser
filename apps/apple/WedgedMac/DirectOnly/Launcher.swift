@@ -66,7 +66,7 @@
       }
     }
 
-    static func resolve(_ route: URL) -> URL? {
+    static func resolve(_ route: URL) -> (start: URL, name: String)? {
       let id = route.lastPathComponent
       guard route.scheme == "wedged", route.host == "pwa", !id.isEmpty,
         let path = UserDefaults.standard.url(forKey: "launcher." + id),
@@ -74,7 +74,7 @@
         let start = URL.web(bundle.object(forInfoDictionaryKey: "WedgedStart") as? String),
         UUID(uuidString: id) != nil
       else { return nil }
-      return start
+      return (start, path.deletingPathExtension().lastPathComponent)
     }
 
     static func install(app: PwaAppInfo, hostID: String, output: URL? = nil) throws -> URL {

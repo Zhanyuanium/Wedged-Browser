@@ -107,6 +107,58 @@
       }
     }
 
+    private static func verifyIsland(_ browser: Browser) async {
+      guard let window = browser.window else { check(false, "island window"); return }
+      let c = browser.c
+      let groups = browser.stage.subviews.compactMap { $0 as? NSStackView }
+      guard let lights = groups.first else { check(false, "island traffic lights"); return }
+      func move(_ x: CGFloat, _ y: CGFloat) {
+        let event = NSEvent.mouseEvent(
+          with: .mouseMoved, location: browser.stage.convert(CGPoint(x: x, y: y), to: nil),
+          modifierFlags: [], timestamp: CACurrentMediaTime(), windowNumber: window.windowNumber,
+          context: nil, eventNumber: 0, clickCount: 0, pressure: 0)!
+        window.sendEvent(event)
+      }
+      let name = browser.standalone ? "PWA" : "browser"
+      check(!c.islandVisible && lights.isHidden, "\(name) hidden at rest")
+      move(50, 25)
+      move(50, 42)
+      try? await Task.sleep(for: .milliseconds(550))
+      let frame = c.ui.layout.windowIsland
+      check(c.islandSettled && !lights.isHidden && lights.alphaValue == 1 && frame.contains(lights.frame)
+        && c.draggable(CGPoint(x: frame.midX, y: frame.midY)), "\(name) hover through reveal")
+      if browser.standalone {
+        guard let controls = groups.dropFirst().first else { check(false, "PWA controls"); return }
+        controls.layoutSubtreeIfNeeded()
+        let buttons = controls.arrangedSubviews.compactMap { $0 as? NSButton }
+        check(!controls.isHidden && frame.contains(controls.frame)
+          && (controls.arrangedSubviews.first as? NSTextField)?.stringValue == window.title
+          && buttons.count == 2 && buttons.allSatisfy {
+            !$0.isHidden && $0.image != nil && $0.bounds.width > 0 && frame.contains($0.convert($0.bounds, to: browser.stage))
+          }, "PWA name, Back and Reload inside capsule")
+      }
+      move(510, 300)
+      await wait { !c.islandVisible }
+      check(lights.isHidden, "\(name) withdraws on leave")
+      let edge = CGPoint(x: 45, y: 7)
+      let input = browser.input
+      let origin = window.frame.origin
+      check(input.beginIsland(edge), "\(name) corner capture")
+      input.dragIsland(CGPoint(x: 45, y: 19))
+      input.endIsland(CGPoint(x: 45, y: 19))
+      await wait { !c.islandVisible }
+      check(lights.isHidden && c.ui.reveal == 0, "\(name) short pull retracts")
+      input.changeTouch(.stage, from: edge, to: CGPoint(x: 45, y: 37))
+      check(c.ui.reveal == 0.5 && window.frame.origin == origin, "\(name) follows corner pull")
+      input.changeTouch(.stage, from: edge, to: CGPoint(x: 45, y: 79))
+      input.endTouch(.stage)
+      check(c.islandSettled && abs(window.frame.minY - origin.y + 12) < 1, "\(name) same contact carries window")
+      window.setFrameOrigin(origin)
+      await wait { !c.controls }
+      await wait { !c.islandVisible }
+      check(lights.isHidden, "\(name) touch timeout")
+    }
+
     private static func verifyTouch(_ browser: Browser, window: NSWindow, mouse: (NSEvent.EventType, CGPoint) -> Void) async {
       let c = browser.c
       // Exercise the shared drag path with stage coordinates. Hardware delivery
@@ -166,17 +218,6 @@
       check(!c.drawer.open, "touch closes via top panel handle")
       browser.send(.updateSetting(key: "address_bar.position", value: "bottom"))
       await wait { !c.ui.top }
-      let corner = CGPoint(x: 45, y: 7)
-      sample(corner, 1, 25, .stage)
-      check(c.controls, "touch island pull")
-      input.endTouch(.stage)
-      c.controls = false
-      c.standalone = true
-      sample(corner, 0, 28, .stage)
-      check(c.controls, "standalone window retains touch island")
-      input.endTouch(.stage)
-      c.standalone = false
-      c.controls = false
       window.setContentSize(.init(width: 1100, height: 740))
       c.collapsed = true
       browser.layout()
@@ -329,15 +370,21 @@
       browser.toggleSidebar()
       check(buttons.isHidden, "hidden island")
       await wait { !c.ui.moving }
+      await verifyIsland(browser)
+      if let app = WedgedMacApp.shared {
+        let pwa = app.open(standalone: true)
+        pwa.window?.title = "Test App"
+        await wait { pwa.pool.current?.web.isLoading == false && !pwa.c.ui.moving }
+        await verifyIsland(pwa)
+        pwa.window?.close()
+        window.makeKeyAndOrderFront(nil)
+      }
       let wideRest = c.ui.layout
       check(wideRest.more.maxX - wideRest.back.minX <= 420, "bounded closed group")
       browser.input.setDrawer(true)
       await wait { !c.drawer.flying && c.drawer.open }
       check(c.ui.lifted && c.ui.layout.list.width <= 420 && c.ui.layout.back == wideRest.back,
             "lift while wide without moving Back")
-      c.controls = true
-      await wait { c.islandSettled }
-      check(!buttons.isHidden && c.ui.layout.windowIsland.contains(buttons.frame), "revealed island")
       browser.toggleSidebar()
       await wait { !c.ui.moving }
       func lightPixels() -> [NSRect] {
