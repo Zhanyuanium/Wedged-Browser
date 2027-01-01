@@ -25,9 +25,7 @@ public sealed class RustCoreBridge : IWedgedCoreService
     private readonly Dictionary<string, LocalFileTabOverlay> _localFileTabs = new();
     private readonly Dictionary<string, NavigationHistorySnapshot> _localFileSnapshots = new();
     private readonly List<NavigationHistoryEntry> _localFileHistory = [];
-    private string? _uiPrefsPath;
-    private string _fallbackAddressBarStyle = AddressBarSettings.StyleIndependent;
-    private string _fallbackAddressBarPosition = AddressBarSettings.PositionBottom;
+    private readonly string? _faviconDirectory;
 
     public RustCoreBridge(string? dbPath = null, string? deviceNodeId = null)
     {
@@ -37,36 +35,30 @@ public sealed class RustCoreBridge : IWedgedCoreService
         {
             dbPath = Path.GetFullPath(dbPath);
             Directory.CreateDirectory(Path.GetDirectoryName(dbPath)!);
-            _uiPrefsPath = dbPath + ".ui-prefs";
-            try
-            {
-                if (File.Exists(_uiPrefsPath) && File.ReadAllLines(_uiPrefsPath) is [var style, var position])
-                {
-                    _fallbackAddressBarStyle = AddressBarSettings.NormalizeValue(AddressBarSettings.StyleKey, style);
-                    _fallbackAddressBarPosition = AddressBarSettings.NormalizeValue(AddressBarSettings.PositionKey, position);
-                }
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
-                Trace.TraceWarning("Cannot read UI preferences. {0}", ex.Message);
-            }
+            _faviconDirectory = Path.Combine(Path.GetDirectoryName(dbPath)!, "Favicons");
         }
         _engine = WedgedEngine.Open(dbPath, deviceNodeId);
+        SetLocale(System.Globalization.CultureInfo.CurrentUICulture.Name);
     }
 
-    public static IWedgedCoreService CreateDefaultOrFallback(string? dbPath = null)
+    internal void SetLocale(string locale)
     {
-        try
-        {
-            return new RustCoreBridge(dbPath);
-        }
-        catch (Exception ex) when (ex.GetBaseException() is DllNotFoundException
-            or EntryPointNotFoundException or BadImageFormatException)
-        {
-            Trace.TraceWarning("Unable to load wedged_ffi.dll. Using temporary in-memory storage. {0}", ex);
-            return new InMemoryFallbackCoreService();
-        }
+        _engine.SetLocale(locale);
+        Controls.WedgedStrings.Update(Read(_engine.GetUiStrings(), Json.UiStrings).Strings);
     }
+
+    public ChromeMenus GetChromeMenus(ChromeContext context) =>
+        Read(_engine.GetChromeMenus(JsonSerializer.SerializeToUtf8Bytes(context, Json.ChromeContext)), Json.ChromeMenus);
+
+    public string? ReadFavicon(string url) => _faviconDirectory == null ? null :
+        Read(_engine.GetCachedFavicon(url, _faviconDirectory), Json.FaviconResult).Path;
+
+    public string? ResolveFavicon(string url, string[] candidates) => _faviconDirectory == null ? null :
+        Read(_engine.ResolveSiteFavicon(url, JsonSerializer.SerializeToUtf8Bytes(candidates, Json.StringArray),
+            _faviconDirectory), Json.FaviconResult).Path;
+
+    public string? SaveFavicon(string url, byte[] bytes, string? source) => _faviconDirectory == null ? null :
+        Read(_engine.CacheFaviconBytes(url, bytes, source, _faviconDirectory), Json.FaviconResult).Path;
 
     public event Action<BrowserViewModel>? StateChanged;
 
@@ -443,108 +435,12 @@ public sealed class RustCoreBridge : IWedgedCoreService
             .ToList();
     }
 
-    public IReadOnlyList<SettingDescriptor> GetSettings()
-    {
-        var list = Read(_engine.GetSettings(), Json.IReadOnlyListSettingDescriptor);
-        var hasStyle = false;
-        var hasPos = false;
-        for (var i = 0; i < list.Count; i++)
-        {
-            if (string.Equals(list[i].Key, AddressBarSettings.StyleKey, StringComparison.Ordinal))
-            {
-                hasStyle = true;
-            }
-            else if (string.Equals(list[i].Key, AddressBarSettings.PositionKey, StringComparison.Ordinal))
-            {
-                hasPos = true;
-            }
-        }
+    public IReadOnlyList<SettingDescriptor> GetSettings() =>
+        Read(_engine.GetSettings(), Json.IReadOnlyListSettingDescriptor)
+            .Where(setting => setting.Platforms is null || setting.Platforms.Contains("windows")).ToArray();
 
-        if (hasStyle && hasPos)
-        {
-            lock (_localGate) _uiPrefsPath = null;
-            return list;
-        }
-
-        string styleVal;
-        string posVal;
-        lock (_localGate)
-        {
-            styleVal = _fallbackAddressBarStyle;
-            posVal = _fallbackAddressBarPosition;
-        }
-
-        var augmented = new List<SettingDescriptor>(list.Count + 2);
-        if (!hasStyle)
-        {
-            augmented.Add(new SettingDescriptor(
-                AddressBarSettings.StyleKey,
-                "Interface",
-                "Address bar style",
-                "Keep the address bar separate or merge it into the active tab row.",
-                SettingItemKind.Choice,
-                false,
-                styleVal,
-                new[] { AddressBarSettings.StyleIndependent, AddressBarSettings.StyleIntegrated }));
-        }
-        if (!hasPos)
-        {
-            augmented.Add(new SettingDescriptor(
-                AddressBarSettings.PositionKey,
-                "Interface",
-                "Address bar position",
-                "Place the address bar at the bottom or top while keeping the horizontal toolbar at the bottom.",
-                SettingItemKind.Choice,
-                false,
-                posVal,
-                new[] { AddressBarSettings.PositionBottom, AddressBarSettings.PositionTop }));
-        }
-        augmented.AddRange(list);
-        return augmented;
-    }
-
-    public BrowserViewModel UpdateSetting(string key, string value)
-    {
-        var normalized = AddressBarSettings.NormalizeValue(key, value);
-        var isAddressPref = string.Equals(key, AddressBarSettings.StyleKey, StringComparison.Ordinal) ||
-                            string.Equals(key, AddressBarSettings.PositionKey, StringComparison.Ordinal);
-        if (isAddressPref)
-        {
-            lock (_localGate)
-            {
-                if (string.Equals(key, AddressBarSettings.StyleKey, StringComparison.Ordinal))
-                {
-                    _fallbackAddressBarStyle = normalized;
-                }
-                else
-                {
-                    _fallbackAddressBarPosition = normalized;
-                }
-                if (_uiPrefsPath is not null)
-                {
-                    try
-                    {
-                        File.WriteAllLines(_uiPrefsPath, new[] { _fallbackAddressBarStyle, _fallbackAddressBarPosition });
-                    }
-                    catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-                    {
-                        Trace.TraceWarning("Cannot save UI preferences. {0}", ex.Message);
-                    }
-                }
-            }
-        }
-
-        try
-        {
-            return Publish(_engine.UpdateSetting(key, normalized));
-        }
-        catch (WedgedFfiException.Core) when (isAddressPref)
-        {
-            var projected = GetViewModel();
-            StateChanged?.Invoke(projected);
-            return projected;
-        }
-    }
+    public BrowserViewModel UpdateSetting(string key, string value) =>
+        Publish(_engine.UpdateSetting(key, AddressBarSettings.NormalizeValue(key, value)));
 
     public IReadOnlyList<ContextMenuItem> GetTabContextMenu(string tabId) =>
         Read(_engine.GetTabContextMenu(tabId), Json.IReadOnlyListContextMenuItem);
@@ -573,8 +469,13 @@ public sealed class RustCoreBridge : IWedgedCoreService
         PublishRecord(_engine.RegisterLocalProject(folderPath, entryRelativePath), Json.LocalProjectInfo);
 
     public PwaAppInfo PreparePwaInstall(PwaManifestCandidate candidate, string iconsRootDir) =>
-        PublishRecord(_engine.PreparePwaInstall(JsonSerializer.SerializeToUtf8Bytes(candidate, Json.PwaManifestCandidate),
-            iconsRootDir), Json.PwaAppInfo);
+        Read(_engine.PreparePwaInstallForPlatform(JsonSerializer.SerializeToUtf8Bytes(
+            candidate with
+            {
+                Icons = candidate.Icons ?? [],
+                IconUrls = candidate.IconUrls ?? [],
+                FaviconCacheDir = _faviconDirectory
+            }, Json.PwaManifestCandidate), iconsRootDir, "windows"), Json.PwaAppInfo);
 
     public BrowserViewModel UpdatePwaShortcutPath(string pwaId, string shortcutPath) =>
         Publish(_engine.UpdatePwaShortcutPath(pwaId, shortcutPath));

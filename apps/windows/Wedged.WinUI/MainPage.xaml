@@ -65,6 +65,7 @@
                     <Grid>
                         <controls:ParallaxViewportStage x:Name="ParallaxStage" />
                         <Grid x:Name="ViewportHostSlot">
+                            <controls:PageLoadError x:Name="PageError" />
                             <Image
                                 x:Name="IncomingPreview"
                                 HorizontalAlignment="Left"
@@ -96,7 +97,7 @@
                                                     FontSize="11"
                                                     FontWeight="SemiBold"
                                                     Foreground="{ThemeResource WedgedSecondaryTextBrush}"
-                                                    Text="Personal" />
+                                                     />
                                             </Border>
                                         </StackPanel>
 
@@ -105,7 +106,6 @@
                                             FontSize="26"
                                             FontWeight="SemiBold"
                                             Foreground="{ThemeResource WedgedPrimaryTextBrush}"
-                                            Text="Example Domain"
                                             TextWrapping="Wrap" />
 
                                         <TextBlock
@@ -114,52 +114,10 @@
                                             FontSize="13"
                                             Foreground="{ThemeResource WedgedSecondaryTextBrush}"
                                             IsTextSelectionEnabled="True"
-                                            Text="https://example.com"
                                             TextWrapping="Wrap" />
                                     </StackPanel>
 
-                                    <Border
-                                        Padding="18,16"
-                                        Background="{ThemeResource WedgedPreviewCardBrush}"
-                                        BorderBrush="{ThemeResource WedgedHairlineBrush}"
-                                        BorderThickness="1"
-                                        CornerRadius="8">
-                                        <StackPanel Spacing="8">
-                                            <TextBlock
-                                                FontSize="14"
-                                                FontWeight="SemiBold"
-                                                Foreground="{ThemeResource WedgedPrimaryTextBrush}"
-                                                Text="Wedged · Windows 11 Fluent Design Shell" />
-                                            <TextBlock
-                                                FontSize="13"
-                                                Foreground="{ThemeResource WedgedSecondaryTextBrush}"
-                                                Text="One Panel across wide and narrow widths, Mica panel surface, Acrylic floating controls, rounded-rectangle address bar, continuous horizontal-to-vertical toolbar transformation, and split Page / More menus."
-                                                TextWrapping="Wrap" />
-                                        </StackPanel>
-                                    </Border>
-
-                                    <Border
-                                        Height="420"
-                                        Padding="18,16"
-                                        Background="{ThemeResource WedgedPreviewCardBrush}"
-                                        BorderBrush="{ThemeResource WedgedHairlineBrush}"
-                                        BorderThickness="1"
-                                        CornerRadius="8">
-                                        <StackPanel VerticalAlignment="Center" Spacing="6">
-                                            <TextBlock
-                                                HorizontalAlignment="Center"
-                                                FontSize="13"
-                                                FontWeight="SemiBold"
-                                                Text="Scrollable Webpage Surface" />
-                                            <TextBlock
-                                                HorizontalAlignment="Center"
-                                                FontSize="12"
-                                                Foreground="{ThemeResource WedgedTertiaryTextBrush}"
-                                                Text="With the sidebar closed, scroll to minimize the address bar while keeping the same short address."
-                                                TextAlignment="Center"
-                                                TextWrapping="Wrap" />
-                                        </StackPanel>
-                                    </Border>
+                                    <TextBlock x:Name="PreviewError" TextWrapping="Wrap" />
                                 </StackPanel>
                             </ScrollViewer>
                         </Grid>
@@ -354,7 +312,7 @@
         <!-- ================================================================== -->
         <Canvas x:Name="ChromeStageCanvas">
 
-            <!-- THE SINGLE UNIFIED PANEL (Mica when docked, Fluent Sheet Acrylic when lifted) -->
+            <!-- THE SINGLE UNIFIED PANEL (Mica in both poses) -->
             <Border
                 x:Name="BrowserPanel"
                 Padding="0"
@@ -362,15 +320,18 @@
                 Background="Transparent"
                 UseLayoutRounding="False">
                 <Grid>
-                    <Border x:Name="PanelSheet" Background="{ThemeResource WedgedPanelSheetAcrylicBrush}"
+                    <SystemBackdropElement x:Name="PanelBackdrop" IsHitTestVisible="False">
+                        <SystemBackdropElement.SystemBackdrop>
+                            <MicaBackdrop Kind="BaseAlt" />
+                        </SystemBackdropElement.SystemBackdrop>
+                    </SystemBackdropElement>
+                    <Border x:Name="PanelSheet" Background="Transparent"
                             BorderBrush="{ThemeResource WedgedViewportFrameStrokeBrush}"
                             BorderThickness="1" IsHitTestVisible="False" />
-                    <Border x:Name="DockDivider" BorderBrush="{ThemeResource WedgedViewportFrameStrokeBrush}"
-                            BorderThickness="0,0,1,0" IsHitTestVisible="False" />
                     <!-- Vertical Toolbar Partition Zone inside the continuous sidebar surface (07 §3) -->
                     <Border
                         x:Name="VerticalColumnSurface"
-                        Width="76"
+                        Width="80"
                         Margin="0"
                         HorizontalAlignment="Left"
                         VerticalAlignment="Stretch"

@@ -1,10 +1,10 @@
 <UserControl
     x:Class="Wedged.WinUI.Controls.CapsuleFace"
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:icons="using:Wedged.WinUI.Controls"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch" UseLayoutRounding="False">
     <Grid x:Name="Shell" CornerRadius="8">
-        <!-- Keep the list occluded underneath the animated chrome. -->
         <Border x:Name="Selected" BackgroundSizing="OuterBorderEdge" Background="{ThemeResource WedgedMergedActiveRowFillBrush}"
                 BorderBrush="{ThemeResource WedgedMergedActiveRowStrokeBrush}" BorderThickness="1" CornerRadius="4" />
         <Border x:Name="Floating" BackgroundSizing="OuterBorderEdge" Background="{ThemeResource WedgedFloatingAcrylicBrush}"
@@ -16,11 +16,12 @@
                 <Border x:Name="Indicator" Width="3" Height="16" CornerRadius="1.5"
                         Background="{ThemeResource AccentFillColorDefaultBrush}" />
                 <Grid x:Name="Site" Width="18" Height="18" Canvas.Left="12">
-                    <Border x:Name="Badge" CornerRadius="4">
-                        <TextBlock x:Name="Initial" HorizontalAlignment="Center" VerticalAlignment="Center"
-                                   FontSize="10" FontWeight="SemiBold" />
-                    </Border>
-                    <Image x:Name="Favicon" Width="16" Height="16" ImageFailed="OnFaviconFailed" />
+                    <icons:SiteIconView x:Name="Favicon" Width="18" Height="18">
+                        <Border x:Name="Badge" CornerRadius="4">
+                            <TextBlock x:Name="Initial" HorizontalAlignment="Center" VerticalAlignment="Center"
+                                       FontSize="10" FontWeight="SemiBold" />
+                        </Border>
+                    </icons:SiteIconView>
                     <FontIcon x:Name="Warning" FontFamily="Segoe Fluent Icons" FontSize="16" Glyph="&#xE7BA;"
                               Foreground="{ThemeResource WedgedInsecureTextBrush}" />
                     <FontIcon x:Name="Plus" FontFamily="Segoe Fluent Icons" FontSize="16" Glyph="&#xE710;" />

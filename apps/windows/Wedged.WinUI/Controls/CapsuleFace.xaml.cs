@@ -27,8 +27,13 @@ public sealed partial class CapsuleFace : UserControl
         InitializeComponent();
         Address.TextTrimming = TextTrimming.CharacterEllipsis;
         Address.UseLayoutRounding = false;
-        Label(CloseTab, WedgedStrings.CloseTab);
-        AutomationProperties.SetName(Warning, WedgedStrings.Pick("连接不安全", "Not secure"));
+        WedgedStrings.Localize(this, () =>
+        {
+            Label(CloseTab, WedgedStrings.CloseTab);
+            AutomationProperties.SetName(Warning, WedgedStrings.Get("address.notSecure"));
+            _bound = false;
+            Bind(_tab, _accent);
+        });
         Loaded += (_, _) => _clip ??= ResponsiveMotionController.ApplyHardwareRoundedClip(Shell, (float)Shell.CornerRadius.TopLeft);
         Unloaded += (_, _) =>
         {
@@ -67,24 +72,16 @@ public sealed partial class CapsuleFace : UserControl
 
         Initial.Text = item?.Monogram ?? string.Empty;
         Badge.Background = item?.MonogramBadgeBackground;
-        Badge.Visibility = item is { IsInsecure: false, HasFavicon: false } ? Visibility.Visible : Visibility.Collapsed;
+        Badge.Visibility = item is { IsInsecure: false } ? Visibility.Visible : Visibility.Collapsed;
         Warning.Visibility = insecure ? Visibility.Visible : Visibility.Collapsed;
         Plus.Visibility = tab is null ? Visibility.Visible : Visibility.Collapsed;
-        Favicon.Visibility = item?.HasFavicon == true ? Visibility.Visible : Visibility.Collapsed;
-        Favicon.Source = item?.FaviconSource;
+        Favicon.Url = insecure ? null : tab?.Url;
         ReloadIcon.Glyph = item?.ReloadGlyph ?? "\uE72C";
-        Label(Reload, tab?.IsLoading == true ? WedgedStrings.Pick("停止", "Stop") : WedgedStrings.Reload);
+        Label(Reload, tab?.IsLoading == true ? WedgedStrings.Get("nav.stop") : WedgedStrings.Reload);
     }
 
     private void UpdateAddressBrush() => Address.Foreground = WedgedUiHelpers.IsInsecureWebUrl(_tab?.Url)
         ? Warning.Foreground : PageTitle.Foreground;
-
-    private void OnFaviconFailed(object sender, ExceptionRoutedEventArgs e)
-    {
-        if (Favicon.Source is null || Warning.Visibility == Visibility.Visible) return;
-        Favicon.Visibility = Visibility.Collapsed;
-        Badge.Visibility = Visibility.Visible;
-    }
 
     internal void Place(in AddressBarLayoutFrame frame, double left, double visibleWidth,
         bool active, ChromeInputMode inputMode, bool overList, float? embeddedBlend = null)
@@ -110,8 +107,8 @@ public sealed partial class CapsuleFace : UserControl
         var floatingOpacity = 1 - Math.Max(embedded, row);
         Floating.Opacity = floatingOpacity;
         Docked.Opacity = embedded * (1 - row);
-        // Reveal the acrylic backdrop only in the last tenth of the transition.
-        Selected.Opacity = overList ? Math.Clamp((1 - floatingOpacity) / 0.1, 0, 1) : 0;
+        // The scrolling mask cuts out the docked row before this translucent fill.
+        Selected.Opacity = overList ? row : 0;
         var middle = h / 2;
         Canvas.SetTop(Indicator, middle - 8);
         Canvas.SetTop(Site, middle - 9);
@@ -122,7 +119,7 @@ public sealed partial class CapsuleFace : UserControl
         PageTitle.Opacity = row * textFade;
 
         // Trim in text coordinates before scaling so the last glyph is always whole.
-        var scale = 1 - (1 - OnePanelGeometry.MiniScale) * mini - (1 - 11.5 / 14) * row;
+        var scale = 1 - (1 - OnePanelGeometry.MiniScale) * mini;
         var inset = double.Lerp(42, 10, mini);
         var leading = double.Lerp(inset, 38, row);
         var trailing = double.Lerp(inset, 80, row);

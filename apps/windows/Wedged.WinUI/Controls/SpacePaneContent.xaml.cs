@@ -95,15 +95,16 @@ public sealed partial class SpacePaneContent : UserControl
     public event Action? LayoutGeometryChanged;
     public event Action? ScrollPositionChanged;
 
-    public FrameworkElement TabListSwipeAreaElement => TabListSwipeArea;
-    public FrameworkElement ScrollClipElement => TabsScrollViewer;
-    internal FrameworkElement PinRegion => PinnedSection;
 
     public SpacePaneContent()
     {
         InitializeComponent();
-        NewTabLabel.Text = WedgedStrings.NewTab;
-        AutomationProperties.SetName(NewTabActionButton, WedgedStrings.NewTab);
+        WedgedStrings.Localize(this, () =>
+        {
+            NewTabLabel.Text = WedgedStrings.NewTab;
+            AutomationProperties.SetName(NewTabActionButton, WedgedStrings.NewTab);
+        });
+
         PinnedTabsRepeater.Layout = _pins;
         TreeTabsRepeater.Layout = _rows;
         TreeTabsRepeater.ElementPrepared += OnRowPrepared;
@@ -214,7 +215,7 @@ public sealed partial class SpacePaneContent : UserControl
         {
             var topAligned = _position == AddressBarPosition.Top;
             var count = _space?.PinnedTabs.Count ?? 0;
-            var pinHeight = count == 0 ? 0 : _pins.RowTop((count + 3) / 4) - 6 + 8;
+            var pinHeight = count == 0 ? 0 : _pins.RowTop((count + 3) / 4);
             var activeSlot = PinnedActiveSlot.Visibility == Visibility.Visible ? 52 + 8 : 0;
             double At(double top, double bottom)
             {
@@ -504,12 +505,6 @@ public sealed partial class SpacePaneContent : UserControl
         }
     }
 
-    public void CollectPassthroughElements(List<FrameworkElement> unclipped, List<FrameworkElement> clipped)
-    {
-        if (PinnedSection.Visibility == Visibility.Visible) unclipped.Add(PinnedSection);
-        clipped.Add(TabListSwipeArea);
-    }
-
     public bool TryGetActiveRowDockedBounds(UIElement relativeTo, out Rect rect)
     {
         rect = default;
@@ -614,7 +609,7 @@ internal sealed partial class SpacePaneLayout(bool pinned) : VirtualizingLayout
 {
     private readonly List<UIElement> _visible = [];
     private readonly int _columns = pinned ? 4 : 1;
-    private readonly double _gap = pinned ? 6 : 3;
+    private const double _gap = OnePanelGeometry.UnitDip;
     private readonly double _height = pinned ? 42 : 38;
     private double _viewportWidth = 256;
     private double _viewportHeight = 720;

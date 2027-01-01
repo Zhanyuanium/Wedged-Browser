@@ -1,3 +1,5 @@
+using Windows.Foundation;
+using Windows.Graphics;
 using System.Numerics;
 using Microsoft.UI.Composition;
 using Microsoft.UI.Input;
@@ -17,9 +19,17 @@ namespace Wedged.WinUI.Controls;
 /// </summary>
 public sealed partial class WindowCaptionOverlay : UserControl
 {
-    public const double TopAddressBarRightClearanceDip = 144.0;
-    private const float HiddenSlideOffsetY = -22f;
-    private const double TouchSwipeRevealThresholdDip = 16.0;
+    private const double RevealDistance = 16;
+    private const double DragThreshold = 5;
+    private bool _inline;
+    private float _visibility;
+    private bool _dragging;
+    private Point _start;
+    private Button? _pressed;
+    private bool _fromEdge;
+    private bool _pwa;
+    private bool _settled;
+    internal event Action? EdgeReached;
     private const int PointerLeaveGraceMs = 320;
     private const int TouchRevealAutoHideMs = 3000;
 
@@ -41,10 +51,51 @@ public sealed partial class WindowCaptionOverlay : UserControl
     private UIElement? _root;
     private uint? _touchId;
     private uint? _pillContact;
-    private double _touchStartY;
-    private double _leftClearance;
+    internal void ConfigureApp(string name, WebView2 view)
+    {
+        _pwa = true;
+        AppControls.Visibility = Visibility.Visible;
+        AppName.Text = name;
+        Back.IsEnabled = false;
+        Back.Click += (_, _) => { if (view.CanGoBack) view.GoBack(); };
+        Reload.Click += (_, _) => view.CoreWebView2?.Reload();
+        view.CoreWebView2Initialized += (_, args) =>
+        {
+            if (args.Exception == null)
+                view.CoreWebView2.HistoryChanged += (_, _) => Back.IsEnabled = view.CanGoBack;
+        };
+        SizeChanged += (_, _) => SizeAppIsland();
+    }
 
-    public bool IsRevealed => _isRevealed;
+    private void SizeAppIsland()
+    {
+        var width = Math.Clamp(ActualWidth - 32, 200, OnePanelGeometry.IslandWidth + 180);
+        CaptionPillBorder.Width = TopRightHoverSensor.Width = width;
+        AppName.Width = Math.Max(0, width - 246);
+    }
+
+    internal void Place(OnePanelGeometryFrame frame)
+    {
+        if (frame.InlineCaption != _inline)
+        {
+            _inline = frame.InlineCaption;
+            _hideTimer.Stop();
+            CompositionTarget.Rendering -= OnRevealFrame;
+            _revealSpring = default;
+            _isRevealed = false;
+            if (IslandReveal != 0)
+            {
+                IslandReveal = 0;
+                DispatcherQueue.TryEnqueue(() => IslandRevealChanged?.Invoke(0));
+            }
+        }
+        var width = frame.CaptionWidth;
+        if (CaptionPillBorder.Width != width) CaptionPillBorder.Width = width;
+        TopRightHoverSensor.Width = _inline ? OnePanelGeometry.InlineWidth : OnePanelGeometry.IslandWidth;
+        Handle.Visibility = width > OnePanelGeometry.InlineWidth + 30 ? Visibility.Visible : Visibility.Collapsed;
+        _visibility = _inline ? frame.CaptionVisibility : IslandReveal;
+        ApplyVisibility();
+    }
 
     public WindowCaptionOverlay()
     {
@@ -52,11 +103,15 @@ public sealed partial class WindowCaptionOverlay : UserControl
         _rootMovedHandler = OnRootMoved;
         _rootReleasedHandler = OnRootReleased;
         InitializeComponent();
-        TopRightHoverSensor.Width = TopAddressBarRightClearanceDip;
-        AutomationProperties.SetName(CaptionPillBorder, WedgedStrings.Pick("窗口控件", "Window controls"));
-        Label(MinimizeButton, WedgedStrings.Pick("最小化", "Minimize"));
-        Label(CloseButton, WedgedStrings.Pick("关闭", "Close"));
-
+        TopRightHoverSensor.Width = OnePanelGeometry.IslandWidth;
+        WedgedStrings.Localize(this, () =>
+        {
+            Label(MinimizeButton, WedgedStrings.Get("window.minimize"));
+            Label(CloseButton, WedgedStrings.Get("window.close"));
+            Label(Back, WedgedStrings.Back);
+            Label(Reload, WedgedStrings.Reload);
+            UpdateMaximizeRestoreVisual();
+        });
         _hideTimer.Tick += OnHideTimerTick;
         Loaded += OnLoaded;
         Unloaded += OnUnloaded;
@@ -64,12 +119,14 @@ public sealed partial class WindowCaptionOverlay : UserControl
 
     public void AttachWindow(Window? hostWindow)
     {
+        if (_hook != null) DetachSnap();
         DetachWindowEvents();
         _hostWindow = hostWindow;
         _appWindow = hostWindow?.AppWindow;
 
         if (_appWindow is not null)
         {
+            if (_root != null) AttachSnap();
             _appWindow.Changed += OnAppWindowChanged;
             UpdateMaximizeRestoreVisual();
         }
@@ -87,14 +144,6 @@ public sealed partial class WindowCaptionOverlay : UserControl
         }
     }
 
-    /// <summary>
-    /// Exclude the sidebar's native caption area from top-edge touch gestures.
-    /// </summary>
-    public void UpdateSidebarClearance(double leftClearanceDip)
-    {
-        _leftClearance = Math.Max(0, leftClearanceDip);
-    }
-
     private void OnLoaded(object sender, RoutedEventArgs e)
     {
         ElementCompositionPreview.SetIsTranslationEnabled(CaptionPillBorder, true);
@@ -103,13 +152,9 @@ public sealed partial class WindowCaptionOverlay : UserControl
         _pillClip?.Dispose();
         _pillClip = ResponsiveMotionController.ApplyHardwareRoundedClip(CaptionPillBorder, 8f);
 
-        // Start completely hidden & slid up at rest
-        _pillVisual.Properties.InsertVector3("Translation", new Vector3(0f, HiddenSlideOffsetY, 0f));
-
-        CaptionPillBorder.Opacity = 1.0; // Let Composition Visual.Opacity drive smooth 120Hz fades
-        _pillVisual.Opacity = 0f;
-        CaptionPillBorder.IsHitTestVisible = false;
-        SetTabStops(false);
+        CaptionPillBorder.Opacity = 1;
+        if (_pwa) SizeAppIsland();
+        ApplyVisibility();
         _root = XamlRoot.Content;
         _root.AddHandler(PointerPressedEvent, _rootPressedHandler, true);
         _root.AddHandler(PointerMovedEvent, _rootMovedHandler, true);
@@ -129,6 +174,7 @@ public sealed partial class WindowCaptionOverlay : UserControl
         _revealSpring = default;
         IslandReveal = 0;
         IslandRevealChanged?.Invoke(0);
+        DetachSnap();
         DetachWindowEvents();
         _pillClip?.Dispose();
         _pillClip = null;
@@ -170,7 +216,7 @@ public sealed partial class WindowCaptionOverlay : UserControl
 
         MaximizeIcon.Glyph = isMaximized ? "\uE923" : "\uE922";
         Label(MaximizeButton, isMaximized
-            ? WedgedStrings.Pick("还原", "Restore") : WedgedStrings.Pick("最大化", "Maximize"));
+            ? WedgedStrings.Get("window.restore") : WedgedStrings.Get("window.maximize"));
     }
 
     private static void Label(Button button, string label)
@@ -182,6 +228,7 @@ public sealed partial class WindowCaptionOverlay : UserControl
     private void OnHotzonePointerEntered(object sender, PointerRoutedEventArgs e)
     {
         if (e.Pointer.PointerDeviceType != PointerDeviceType.Mouse) return;
+        if (_inline) { EdgeReached?.Invoke(); return; }
         _isPointerInSensor = true;
         _hideTimer.Stop();
         SetRevealed(true);
@@ -212,65 +259,104 @@ public sealed partial class WindowCaptionOverlay : UserControl
         ScheduleHideIfOutside(PointerLeaveGraceMs);
     }
 
-    private bool IsPillPress(PointerRoutedEventArgs e)
+    private void OnRootPressed(object sender, PointerRoutedEventArgs e)
     {
-        // During the reveal slide the routed target can precede the next
-        // coordinate sample. Honor a button hit even on that frame.
+        if (_appWindow == null || _pillContact != null) return;
+        var point = e.GetCurrentPoint(_root);
+        if (!point.Properties.IsPrimary || !point.Properties.IsLeftButtonPressed) return;
+        _pressed = null;
         for (var node = e.OriginalSource as DependencyObject; node != null && node != _root;
              node = VisualTreeHelper.GetParent(node))
         {
-            if (node == CaptionPillBorder) return true;
-        }
-        var local = e.GetCurrentPoint(CaptionPillBorder).Position;
-        return local.X >= 0 && local.X < CaptionPillBorder.ActualWidth &&
-               local.Y >= 0 && local.Y < CaptionPillBorder.ActualHeight;
-    }
-
-    // Observe routed input instead of covering the top address bar with a touch strip.
-    private void OnRootPressed(object sender, PointerRoutedEventArgs e)
-    {
-        var touch = e.Pointer.PointerDeviceType is PointerDeviceType.Touch or PointerDeviceType.Pen;
-        if (CaptionPillBorder.IsHitTestVisible && IsPillPress(e))
-        {
-            if (touch)
-            {
-                _pillContact = e.Pointer.PointerId;
-                _hideTimer.Stop();
-            }
+            if (node is Button button) _pressed = button;
+            if (node != CaptionPillBorder) continue;
+            _pillContact = e.Pointer.PointerId;
+            _hideTimer.Stop();
+            _start = point.Position;
+            if (_pressed == null) CaptionPillBorder.CapturePointer(e.Pointer);
             return;
         }
-
+        _pressed = null;
         DismissIfRevealed();
-        var rootWidth = _root?.ActualSize.X ?? ActualWidth;
-        var p = e.GetCurrentPoint(_root).Position;
-        if (touch && p.Y <= 18 && p.X >= rootWidth - 220 && p.X >= _leftClearance)
+        if (!_inline && e.Pointer.PointerDeviceType != PointerDeviceType.Mouse &&
+            point.Position.Y <= 16 && point.Position.X >= ActualWidth - TopRightHoverSensor.Width)
         {
             _touchId = e.Pointer.PointerId;
-            _touchStartY = p.Y;
+            _start = point.Position;
+            TopRightHoverSensor.CapturePointer(e.Pointer);
         }
     }
 
     private void OnRootMoved(object sender, PointerRoutedEventArgs e)
     {
-        if (_touchId != e.Pointer.PointerId || !e.Pointer.IsInContact ||
-            e.GetCurrentPoint(_root).Position.Y - _touchStartY < TouchSwipeRevealThresholdDip) return;
-        _touchId = null;
-        SetRevealed(true);
-        ScheduleHideIfOutside(TouchRevealAutoHideMs);
+        if (_appWindow == null || !e.Pointer.IsInContact) return;
+        var id = e.Pointer.PointerId;
+        if (id != _touchId && id != _pillContact) return;
+        var p = e.GetCurrentPoint(_root).Position;
+        if (id == _touchId)
+        {
+            if (p.Y - _start.Y < RevealDistance) return;
+            _touchId = null;
+            _pillContact = id;
+            _fromEdge = true;
+            _start = p;
+            SetRevealed(true);
+            return;
+        }
+
+        var dx = p.X - _start.X;
+        var dy = p.Y - _start.Y;
+        if (!_dragging)
+        {
+            if (Math.Max(Math.Abs(dx), Math.Abs(dy)) < (_fromEdge ? RevealDistance : DragThreshold)) return;
+            _dragging = true;
+            _pressed?.ReleasePointerCapture(e.Pointer);
+            _pressed = null;
+            if (!_fromEdge) CaptionPillBorder.CapturePointer(e.Pointer);
+            if (_appWindow.Presenter is OverlappedPresenter { State: OverlappedPresenterState.Maximized } presenter)
+            {
+                presenter.Restore();
+                _start = new Point(_appWindow.Size.Width / XamlRoot.RasterizationScale - 80, 32);
+            }
+        }
+        var scale = XamlRoot.RasterizationScale;
+        var current = _appWindow.Position;
+        var destination = new PointInt32(current.X + (int)Math.Round(dx * scale), current.Y + (int)Math.Round(dy * scale));
+        _appWindow.Move(destination);
+        e.Handled = true;
     }
 
     private void OnRootReleased(object sender, PointerRoutedEventArgs e)
     {
         if (e.Pointer.PointerId == _touchId) _touchId = null;
-        if (e.Pointer.PointerId == _pillContact)
-        {
-            _pillContact = null;
-            if (_isRevealed) ScheduleHideIfOutside(TouchRevealAutoHideMs);
-        }
+        if (e.Pointer.PointerId == _pillContact) FinishDrag();
     }
 
-    private void SetTabStops(bool enabled) =>
-        MinimizeButton.IsTabStop = MaximizeButton.IsTabStop = CloseButton.IsTabStop = enabled;
+    private void FinishDrag()
+    {
+        _pressed = null;
+        _dragging = _fromEdge = false;
+        _pillContact = null;
+        if (_isRevealed) ScheduleHideIfOutside(TouchRevealAutoHideMs);
+    }
+
+    private void OnHandleDoubleTapped(object sender, DoubleTappedRoutedEventArgs e)
+    {
+        if (_settled)
+            OnMaximizeRestoreClick(sender, e);
+    }
+
+    private void OnSystemMenu(object sender, RightTappedRoutedEventArgs e)
+    {
+        if (!_settled) return;
+        var p = e.GetPosition(_root);
+        var scale = XamlRoot.RasterizationScale;
+        var screen = new ScreenPoint((int)(p.X * scale), (int)(p.Y * scale));
+        ClientToScreen(_hwnd, ref screen);
+        var command = TrackPopupMenu(GetSystemMenu(_hwnd, false), 0x102, screen.X, screen.Y, 0, _hwnd, 0);
+        if (command != 0) PostMessageW(_hwnd, 0x112, command, 0);
+        e.Handled = true;
+    }
 
     private void ScheduleHideIfOutside(int delayMs)
     {
@@ -295,6 +381,7 @@ public sealed partial class WindowCaptionOverlay : UserControl
 
     private void SetRevealed(bool revealed)
     {
+        if (_inline) return;
         if (_isRevealed == revealed && _pillVisual is not null)
         {
             return;
@@ -313,17 +400,25 @@ public sealed partial class WindowCaptionOverlay : UserControl
         if (!_revealSpring.Active) CompositionTarget.Rendering -= OnRevealFrame;
         if (_pillVisual is null) return;
 
-        // Slide the island into exactly the horizontal space yielded this frame.
-        var hidden = 1 - IslandReveal;
-        _pillVisual.Properties.InsertVector3("Translation", new Vector3(130 * hidden, HiddenSlideOffsetY * hidden, 0));
-        _pillVisual.Opacity = IslandReveal;
-        var interactive = _isRevealed && IslandReveal > 0.5f;
-        if (CaptionPillBorder.IsHitTestVisible != interactive)
-        {
-            CaptionPillBorder.IsHitTestVisible = interactive;
-            SetTabStops(interactive);
-        }
+        _visibility = IslandReveal;
+        ApplyVisibility();
         IslandRevealChanged?.Invoke(IslandReveal);
+    }
+
+    private void ApplyVisibility()
+    {
+        if (_pillVisual == null) return;
+        var hidden = 1 - _visibility;
+        _pillVisual.Properties.InsertVector3("Translation",
+            new Vector3(((float)CaptionPillBorder.Width + 8) * hidden, -22 * hidden, 0));
+        _pillVisual.Opacity = _visibility;
+        _settled = _visibility == 1 && (_inline || !_revealSpring.Active);
+        if (CaptionPillBorder.IsHitTestVisible != _settled)
+        {
+            CaptionPillBorder.IsHitTestVisible = _settled;
+            UpdateSnapRegion(null, EventArgs.Empty);
+        }
+        MinimizeButton.IsTabStop = MaximizeButton.IsTabStop = CloseButton.IsTabStop = _settled;
     }
 
     private void OnMinimizeClick(object sender, RoutedEventArgs e)

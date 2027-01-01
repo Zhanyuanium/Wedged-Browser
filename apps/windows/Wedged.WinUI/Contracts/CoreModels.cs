@@ -167,7 +167,9 @@ public sealed record SettingDescriptor(
     SettingItemKind Kind,
     bool BoolValue,
     string StringValue,
-    IReadOnlyList<string> Choices
+    IReadOnlyList<string> Choices,
+    string[]? ChoiceLabels = null,
+    string[]? Platforms = null
 );
 
 public sealed record ContextMenuItem(
@@ -250,9 +252,26 @@ public sealed record PwaManifestCandidate(
     string Scope,
     string? ThemeColor,
     string? IconUrl,
-    byte[]? IconPngBytes
+    byte[]? IconPngBytes,
+    SiteIcon[]? Icons = null,
+    string[]? IconUrls = null,
+    string? FaviconCacheDir = null
 );
 
+public sealed record SiteIcon(string Src, string? Sizes, string? Type);
+public sealed record FaviconResult(string? Path);
+public sealed record UiStrings(Dictionary<string, string> Strings);
+public sealed record ChromeContext(string Platform, bool Wide, bool SidebarOpen, bool LiftedOpen,
+    bool SidebarCollapsible, bool IsPrivate, bool HasTab, bool IsPinned, bool HasUrl, bool CanShare,
+    bool CanInstallPwa, bool CanDevtools, bool CanOpenFile, bool DirectDist, bool HasExtensions, bool HasPwaApps);
+public sealed record ChromeMenus(ChromeEntry[] PageMenu, ChromeEntry[] MoreMenu);
+public sealed record ChromeEntry(string Id, string Label, bool Enabled, bool Visible, bool IsSeparator, ChromeEntry[] Children);
+
+[JsonSerializable(typeof(FaviconResult))]
+[JsonSerializable(typeof(UiStrings))]
+[JsonSerializable(typeof(ChromeContext))]
+[JsonSerializable(typeof(ChromeMenus))]
+[JsonSerializable(typeof(string[]))]
 [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase, WriteIndented = false)]
 [JsonSerializable(typeof(BrowserViewModel))]
 [JsonSerializable(typeof(NavigationHistorySnapshot))]
