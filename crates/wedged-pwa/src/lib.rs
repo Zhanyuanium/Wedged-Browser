@@ -1,4 +1,5 @@
 //! Local project mapping and platform PWA installation metadata.
+pub mod favicon;
 mod icon;
 mod manifest;
 pub use icon::synthesize_ico;
@@ -147,25 +148,22 @@ pub fn prepare_pwa_install_for_platform(
     let start = web_url(&candidate.start_url)?;
     let id = pwa_id(start.as_str())?;
     let scope = manifest::scope_for(&start, &start, Some(&candidate.scope))?;
-    let input = candidate.icon_png_bytes.as_deref();
     let theme = candidate.theme_color.as_deref();
-    let (suffix, bytes) = match platform {
-        Platform::Windows => ("ico", synthesize_ico(input, &candidate.name, theme)?),
-        Platform::MacOs => {
-            let source = icon::source_image(input, &candidate.name, theme)?;
-            ("icns", icon::icns(&source)?)
-        }
-        Platform::Android | Platform::Ios => {
-            let source = icon::source_image(input, &candidate.name, theme)?;
-            if platform == Platform::Android {
-                ("android.png", icon::png(&source, 512)?)
-            } else {
-                ("ios.png", icon::png(&source, 1024)?)
-            }
-        }
-    };
+    let source = favicon::for_install(candidate, &start)
+        .unwrap_or_else(|| icon::monogram(&candidate.name, theme));
     let root = icons_root_dir.as_ref();
     fs::create_dir_all(root)?;
+    let (suffix, bytes) = match platform {
+        Platform::Windows => ("ico", icon::ico(&source)?),
+        Platform::MacOs => {
+            // Keep the existing bundle path and expose the largest PNG alongside it.
+            let (icns, png) = icon::icns(&source)?;
+            fs::write(root.join(format!("{id}.macos.png")), png)?;
+            ("icns", icns)
+        }
+        Platform::Android => ("android.png", icon::png(&source, 512)?),
+        Platform::Ios => ("ios.png", icon::png(&source, 1024)?),
+    };
     let path = root.join(format!("{id}.{suffix}"));
     fs::write(&path, bytes)?;
     Ok(PwaAppInfo {

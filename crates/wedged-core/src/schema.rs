@@ -1,5 +1,5 @@
 //! Wire models matching the native shell's camelCase records and numeric enums.
-use crate::model::Model;
+use crate::{i18n::Locale, model::Model};
 use serde::{Deserialize, Serialize};
 
 macro_rules! numeric_enum {
@@ -117,6 +117,10 @@ pub struct SettingDescriptor {
     pub bool_value: bool,
     pub string_value: String,
     pub choices: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub choice_labels: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub platforms: Vec<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -199,6 +203,7 @@ pub const DISPOSE: &str = "memory.disposeAfterSeconds";
 pub const SEARCH: &str = "ux.searchEngine";
 pub const ADDRESS_BAR_STYLE: &str = "address_bar.style";
 pub const ADDRESS_BAR_POSITION: &str = "address_bar.position";
+pub const ANDROID_SKIN: &str = "ux.androidSkin";
 
 pub(crate) fn defaults() -> std::collections::BTreeMap<String, String> {
     [
@@ -208,6 +213,7 @@ pub(crate) fn defaults() -> std::collections::BTreeMap<String, String> {
         ("ux.sidebarCollapsible", "true"),
         (ADDRESS_BAR_STYLE, "independent"),
         (ADDRESS_BAR_POSITION, "bottom"),
+        (ANDROID_SKIN, "m3_expressive"),
         (SEARCH, "https://www.bing.com/search?q={query}"),
         ("sync.enabled", "false"),
     ]
@@ -228,95 +234,95 @@ pub(crate) fn valid_setting(key: &str, value: &str) -> bool {
         }
         ADDRESS_BAR_STYLE => matches!(value, "independent" | "integrated"),
         ADDRESS_BAR_POSITION => matches!(value, "bottom" | "top"),
+        ANDROID_SKIN => {
+            let id = value.strip_prefix("custom:").unwrap_or(value);
+            id.starts_with(|c: char| c.is_ascii_alphanumeric())
+                && id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+                && !id.ends_with('.')
+                && !id.contains("..")
+        }
         _ => !key.trim().is_empty(),
     }
 }
 
 pub fn settings(model: &Model) -> Vec<SettingDescriptor> {
+    localized_settings(model, Locale::En)
+}
+
+pub(crate) fn localized_settings(model: &Model, locale: Locale) -> Vec<SettingDescriptor> {
     use SettingItemKind::*;
-    let descriptor =
-        |key: &str, section: &str, title: &str, description: &str, kind, choices: &[&str]| {
-            let value = model.settings[key].clone();
-            SettingDescriptor {
-                key: key.into(),
-                section: section.into(),
-                title: title.into(),
-                description: description.into(),
-                kind,
-                bool_value: value == "true",
-                string_value: value,
-                choices: choices.iter().map(|s| s.to_string()).collect(),
-            }
-        };
+    let descriptor = |key: &str, section: &str, kind, choices: &[&str]| {
+        let value = model.settings[key].clone();
+        SettingDescriptor {
+            key: key.into(),
+            section: locale.text(section).into(),
+            title: locale.text(&format!("{key}.title")).into(),
+            description: locale.text(&format!("{key}.description")).into(),
+            choice_labels: choices
+                .iter()
+                .map(|v| locale.text(&format!("choice.{v}")).into())
+                .collect(),
+            platforms: if key == ANDROID_SKIN {
+                vec!["android".into()]
+            } else {
+                vec![]
+            },
+            kind,
+            bool_value: value == "true",
+            string_value: value,
+            choices: choices.iter().map(|s| s.to_string()).collect(),
+        }
+    };
     vec![
-        descriptor(
-            "adblock.enabled",
-            "Privacy & Shield",
-            "Block ads and trackers",
-            "Filter requests before loading.",
-            Toggle,
-            &[],
-        ),
+        descriptor("adblock.enabled", "settings.privacy", Toggle, &[]),
         descriptor(
             SUSPEND,
-            "Memory Squeeze",
-            "Suspend after (seconds)",
-            "Pause idle background tabs.",
+            "settings.memory",
             Choice,
             &["60", "300", "900", "1800"],
         ),
         descriptor(
             DISPOSE,
-            "Memory Squeeze",
-            "Dispose after (seconds)",
-            "Save navigation history and release suspended tabs.",
+            "settings.memory",
             Choice,
             &["900", "1800", "3600", "7200"],
         ),
-        descriptor(
-            "ux.sidebarCollapsible",
-            "Interface",
-            "Collapsible sidebar",
-            "Allow the sidebar to collapse.",
-            Toggle,
-            &[],
-        ),
+        descriptor("ux.sidebarCollapsible", "settings.interface", Toggle, &[]),
         descriptor(
             ADDRESS_BAR_STYLE,
-            "Address Bar",
-            "Address bar style",
-            "Keep the address bar independent or integrate it into the active tab row.",
+            "settings.addressBar",
             Choice,
             &["independent", "integrated"],
         ),
         descriptor(
             ADDRESS_BAR_POSITION,
-            "Address Bar",
-            "Address bar position",
-            "Dock the address bar at the bottom or top of the panel and viewport.",
+            "settings.addressBar",
             Choice,
             &["bottom", "top"],
         ),
+        descriptor(SEARCH, "settings.search", Text, &[]),
+        descriptor("sync.enabled", "settings.sync", Toggle, &[]),
         descriptor(
-            SEARCH,
-            "Search",
-            "Search URL",
-            "Use {query} for the encoded search terms.",
-            Text,
-            &[],
-        ),
-        descriptor(
-            "sync.enabled",
-            "Sync",
-            "Enable sync",
-            "Allow synchronization when a relay is configured.",
-            Toggle,
-            &[],
+            ANDROID_SKIN,
+            "settings.interface",
+            Choice,
+            &["m3_expressive", "hyper_style"],
         ),
     ]
 }
 
 pub fn tab_context_menu(model: &Model, tab_id: &str) -> Vec<ContextMenuItem> {
+    localized_tab_menu(model, tab_id, Locale::En, "")
+}
+
+pub(crate) fn localized_tab_menu(
+    model: &Model,
+    tab_id: &str,
+    locale: Locale,
+    initial_space: &str,
+) -> Vec<ContextMenuItem> {
     let Some(tab) = model.tabs.get(tab_id) else {
         return vec![];
     };
@@ -330,28 +336,34 @@ pub fn tab_context_menu(model: &Model, tab_id: &str) -> Vec<ContextMenuItem> {
     let mut pin = item(
         "tab.pin",
         if tab.is_pinned {
-            "Unpin Tab"
+            locale.text("tab.unpin")
         } else {
-            "Pin Tab"
+            locale.text("tab.pin")
         },
         Some("Ctrl+Shift+P"),
     );
     pin.is_checked = tab.is_pinned;
-    let mut suspend = item("tab.suspend", "Suspend Tab Now", None);
+    let mut suspend = item("tab.suspend", locale.text("tab.suspend"), None);
     suspend.is_enabled = !tab.is_audible
         && model.active_tab_id.as_deref() != Some(tab_id)
         && tab.memory_tier == TabMemoryTier::Active;
-    let mut dest = item("tab.move", "Move to Space", None);
+    let mut dest = item("tab.move", locale.text("tab.move"), None);
     dest.children = model
         .ordered_spaces()
         .into_iter()
         .filter(|s| s.id != tab.space_id)
-        .map(|s| item(&format!("tab.move:{}", s.id), &s.name, None))
+        .map(|s| {
+            item(
+                &format!("tab.move:{}", s.id),
+                locale.space_name(&s.id, &s.name, initial_space),
+                None,
+            )
+        })
         .collect();
     dest.is_enabled = !dest.children.is_empty();
     vec![
         pin,
-        item("tab.duplicate", "Duplicate Tab", None),
+        item("tab.duplicate", locale.text("tab.duplicate"), None),
         suspend,
         dest,
         ContextMenuItem {
@@ -359,7 +371,7 @@ pub fn tab_context_menu(model: &Model, tab_id: &str) -> Vec<ContextMenuItem> {
             is_separator: true,
             ..Default::default()
         },
-        item("tab.devtools", "Inspect in Split DevTools", Some("F12")),
-        item("tab.close", "Close Tab", Some("Ctrl+W")),
+        item("tab.devtools", locale.text("tab.devtools"), Some("F12")),
+        item("tab.close", locale.text("tab.close"), Some("Ctrl+W")),
     ]
 }

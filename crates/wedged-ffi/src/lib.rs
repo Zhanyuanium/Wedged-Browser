@@ -71,13 +71,18 @@ impl Drop for WedgedEngine {
 }
 
 impl WedgedEngine {
+    fn ensure_open(&self) -> Result<()> {
+        if self.shutdown.requested.load(Ordering::Acquire) {
+            return Err(WedgedFfiError::Stopped);
+        }
+        Ok(())
+    }
+
     fn call<T: Send + 'static>(
         &self,
         f: impl FnOnce(&mut Profile) -> Result<T> + Send + 'static,
     ) -> Result<T> {
-        if self.shutdown.requested.load(Ordering::Acquire) {
-            return Err(WedgedFfiError::Stopped);
-        }
+        self.ensure_open()?;
         let (tx, rx) = mpsc::sync_channel(1);
         self.jobs
             .send(Some(Box::new(move |profile| {
@@ -155,6 +160,27 @@ impl WedgedEngine {
 
     pub fn get_view_model(&self) -> Result<Vec<u8>> {
         self.view(|p| Ok(p.core.get_view_model()?))
+    }
+
+    pub fn set_locale(&self, locale: String) -> Result<String> {
+        let locale = wedged_core::i18n::Locale::normalize(&locale);
+        self.call(move |p| {
+            p.core.set_locale(locale)?;
+            Ok(locale.code().into())
+        })
+    }
+
+    pub fn get_ui_strings(&self) -> Result<Vec<u8>> {
+        self.call(|p| {
+            let locale = p.core.locale()?;
+            json(serde_json::json!({"locale":locale.code(),"strings":locale.strings()}))
+        })
+    }
+
+    pub fn get_chrome_menus(&self, context_json: Vec<u8>) -> Result<Vec<u8>> {
+        let mut context: wedged_core::menus::ChromeContext = serde_json::from_slice(&context_json)?;
+        context.direct_dist &= cfg!(feature = "direct-dist");
+        self.call(move |p| json(wedged_core::menus::chrome_menus(p.core.locale()?, context)))
     }
 
     pub fn create_space(
@@ -403,6 +429,46 @@ impl WedgedEngine {
         })
     }
 
+    /// Run network and image work on the caller's worker, outside the profile queue.
+    pub fn resolve_site_favicon(
+        &self,
+        page_url: String,
+        candidate_urls_json: Vec<u8>,
+        cache_root_dir: String,
+    ) -> Result<Vec<u8>> {
+        self.ensure_open()?;
+        let urls: Vec<String> = serde_json::from_slice(&candidate_urls_json)?;
+        json(wedged_pwa::favicon::resolve(
+            &page_url,
+            &urls,
+            cache_root_dir.as_ref(),
+        )?)
+    }
+
+    pub fn get_cached_favicon(&self, page_url: String, cache_root_dir: String) -> Result<Vec<u8>> {
+        self.ensure_open()?;
+        json(wedged_pwa::favicon::get_cached(
+            &page_url,
+            cache_root_dir.as_ref(),
+        )?)
+    }
+
+    pub fn cache_favicon_bytes(
+        &self,
+        page_url: String,
+        image_bytes: Vec<u8>,
+        source_url: Option<String>,
+        cache_root_dir: String,
+    ) -> Result<Vec<u8>> {
+        self.ensure_open()?;
+        json(wedged_pwa::favicon::cache_bytes(
+            &page_url,
+            &image_bytes,
+            source_url,
+            cache_root_dir.as_ref(),
+        )?)
+    }
+
     pub fn parse_pwa_manifest(&self, manifest_json: String, page_url: String) -> Result<Vec<u8>> {
         self.call(move |_| json(wedged_pwa::parse_manifest(&page_url, &manifest_json)?))
     }
@@ -429,12 +495,13 @@ impl WedgedEngine {
             "ios" => Platform::Ios,
             _ => return Err(WedgedFfiError::Invalid("unknown PWA platform".into())),
         };
+        self.ensure_open()?;
+        let app = wedged_pwa::prepare_pwa_install_for_platform(
+            &serde_json::from_slice(&candidate_json)?,
+            icons_root_dir,
+            platform,
+        )?;
         self.call(move |p| {
-            let app = wedged_pwa::prepare_pwa_install_for_platform(
-                &serde_json::from_slice(&candidate_json)?,
-                icons_root_dir,
-                platform,
-            )?;
             // Windows artifact names use the start URL hash. The OpLog requires
             // a UUIDv7 record key, stable across installs of the same app.
             let existing = p

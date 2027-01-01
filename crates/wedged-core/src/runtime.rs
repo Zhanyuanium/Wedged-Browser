@@ -10,6 +10,28 @@ use std::{
 struct State {
     model: Model,
     store: Store,
+    locale: i18n::Locale,
+    initial_space: String,
+}
+
+impl State {
+    fn snapshot(&self) -> BrowserViewModel {
+        let mut vm = view(&self.model);
+        for space in &mut vm.spaces {
+            if space.id == self.initial_space {
+                space.name = self
+                    .locale
+                    .space_name(&space.id, &space.name, &self.initial_space)
+                    .into();
+            }
+            for tab in space.pinned_tabs.iter_mut().chain(&mut space.tree_tabs) {
+                if sync::is_blank_url(&tab.url) && sync::is_blank_url(&tab.title) {
+                    tab.title = self.locale.text("tab.new").into();
+                }
+            }
+        }
+        vm
+    }
 }
 
 /// Share one runtime per profile via Arc. Commands are serialized, including
@@ -27,9 +49,25 @@ impl CoreRuntime {
     pub fn open(path: impl AsRef<Path>) -> Result<Self> {
         let (store, model) = Store::open(path.as_ref())?;
         let empty = model.spaces.is_empty();
-        let runtime = Self(Mutex::new(State { model, store }));
+        // The bootstrap space is the first row, including tombstones. Reordering
+        // spaces or creating another "Personal" must not change its identity.
+        let initial_space = store
+            .conn
+            .query_row("SELECT id FROM spaces ORDER BY rowid LIMIT 1", [], |r| {
+                r.get(0)
+            })
+            .optional()?
+            .unwrap_or_default();
+        let locale = i18n::Locale::En;
+        let runtime = Self(Mutex::new(State {
+            model,
+            store,
+            locale,
+            initial_space,
+        }));
         if empty {
-            runtime.create_space("Personal", "\u{e774}", "#4CC2FF")?;
+            let vm = runtime.create_space(locale.text("space.personal"), "\u{e774}", "#4CC2FF")?;
+            runtime.lock()?.initial_space = vm.active_space_id;
         }
         Ok(runtime)
     }
@@ -40,8 +78,17 @@ impl CoreRuntime {
         self.0.lock().map_err(|_| CoreError::Poisoned)
     }
 
+    pub fn set_locale(&self, locale: i18n::Locale) -> Result<()> {
+        self.lock()?.locale = locale;
+        Ok(())
+    }
+
+    pub fn locale(&self) -> Result<i18n::Locale> {
+        Ok(self.lock()?.locale)
+    }
+
     pub fn get_view_model(&self) -> Result<BrowserViewModel> {
-        Ok(view(&self.lock()?.model))
+        Ok(self.lock()?.snapshot())
     }
     pub fn dispatch(&self, action: Action) -> Result<BrowserViewModel> {
         self.dispatch_event(Event {
@@ -55,7 +102,7 @@ impl CoreRuntime {
         let effects = update(&mut next, event);
         state.store.commit(effects, now())?;
         state.model = next;
-        Ok(view(&state.model))
+        Ok(state.snapshot())
     }
 
     pub fn create_space(
@@ -242,7 +289,8 @@ impl CoreRuntime {
     }
 
     pub fn get_settings(&self) -> Result<Vec<SettingDescriptor>> {
-        Ok(settings(&self.lock()?.model))
+        let state = self.lock()?;
+        Ok(localized_settings(&state.model, state.locale))
     }
     pub fn get_setting(&self, key: &str) -> Result<Option<String>> {
         Ok(self.lock()?.model.setting(key).map(String::from))
@@ -254,11 +302,17 @@ impl CoreRuntime {
         })
     }
     pub fn get_tab_context_menu(&self, id: &str) -> Result<Vec<ContextMenuItem>> {
-        Ok(tab_context_menu(&self.lock()?.model, id))
+        let state = self.lock()?;
+        Ok(localized_tab_menu(
+            &state.model,
+            id,
+            state.locale,
+            &state.initial_space,
+        ))
     }
     pub fn query_omni_bar(&self, query: &str, limit: usize) -> Result<Vec<OmniBarSuggestion>> {
         let state = self.lock()?;
-        omnibar::query(&state.store.conn, &state.model, query, limit)
+        omnibar::query(&state.store.conn, &state.model, query, limit, state.locale)
     }
     pub fn add_bookmark(&self, title: &str, url: &str) -> Result<String> {
         let id = new_id();
