@@ -41,9 +41,13 @@ public sealed partial class MainPage : Page
     private bool ShouldAvoidBottomChrome => !_motion.IsSidebarDockedOpen;
     private double _devToolsPaneSize = 360.0;
     private bool _platformInitialized;
-    private bool? _lastEmbeddedFlatToolbar;
+    private int _lastToolbarSurfaceMode = -1;
+    private bool? _lastLiftedPanelShadow;
+    private bool? _lastCanGoBackVisual;
     private double _windowRadius;
     private readonly ThemeShadow _sheetShadow = new();
+    private readonly ThemeShadow _floatingControlShadow = new();
+    private readonly ThemeShadow _dockedControlShadow = new();
     private readonly Microsoft.UI.Composition.Visual _stageVisual;
     private double _viewportLeft = -1;
     private readonly InputSystemCursor _resizeCursor = InputSystemCursor.Create(InputSystemCursorShape.SizeWestEast);
@@ -372,33 +376,79 @@ public sealed partial class MainPage : Page
         WindowCaptionOverlayControl.Place(frame);
         var radius = double.Lerp(_windowRadius, OnePanelGeometry.ControlRadius + OnePanelGeometry.UnitDip, frame.PanelPose);
         if (BrowserPanel.CornerRadius.TopLeft != radius)
-            BrowserPanel.CornerRadius = PanelSheet.CornerRadius = PanelBackdrop.CornerRadius = new CornerRadius(radius);
-        var shadow = frame.PanelPose > 0 ? _sheetShadow : null;
-        if (BrowserPanel.Shadow != shadow) BrowserPanel.Shadow = shadow;
+        {
+            BrowserPanel.CornerRadius = PanelSheet.CornerRadius = new CornerRadius(radius);
+            VerticalColumnSurface.CornerRadius = new CornerRadius(radius, 0, 0, radius);
+        }
+
+        var isLiftedPose = frame.PanelPose > 0.01f;
+        if (_lastLiftedPanelShadow != isLiftedPose)
+        {
+            _lastLiftedPanelShadow = isLiftedPose;
+            PanelSheet.Shadow = isLiftedPose ? _sheetShadow : null;
+            PanelSheet.Translation = isLiftedPose ? new System.Numerics.Vector3(0, 0, 28) : System.Numerics.Vector3.Zero;
+            PanelSheet.BorderThickness = isLiftedPose ? new Thickness(1) : new Thickness(0, 0, 1, 0);
+            PanelSheet.BorderBrush = isLiftedPose
+                ? WedgedUiHelpers.TryGetThemeBrush("WedgedFloatingStrokeBrush", Color.FromArgb(48, 255, 255, 255), ActualTheme)
+                : WedgedUiHelpers.TryGetThemeBrush("WedgedViewportFrameStrokeBrush", Color.FromArgb(34, 255, 255, 255), ActualTheme);
+        }
+
         if (!_gripHovered) SidebarEdgeGripPill.Opacity = targetLeft < 12 ? 0.28 : 0;
 
-        // Toolbar button surface adapts smoothly between panel-embedded flat and floating Acrylic
-        if (_lastEmbeddedFlatToolbar != frame.IsEmbeddedFlat)
+        // Toolbar buttons transition smoothly across Floating Acrylic (0), Docked Horizontal (1), and Vertical Rail (2)
+        var toolbarMode = frame.VerticalStripOpacity > 0.5f ? 2 : (frame.IsEmbeddedFlat ? 1 : 0);
+        if (_lastToolbarSurfaceMode != toolbarMode)
         {
-            _lastEmbeddedFlatToolbar = frame.IsEmbeddedFlat;
-            var bg = frame.IsEmbeddedFlat
-                ? WedgedUiHelpers.TryGetThemeBrush("WedgedPanelDockedRestFillBrush", Color.FromArgb(18, 255, 255, 255))
-                : WedgedUiHelpers.TryGetThemeBrush("WedgedFloatingAcrylicBrush", Color.FromArgb(228, 36, 39, 46));
-            var stroke = frame.IsEmbeddedFlat
-                ? WedgedUiHelpers.TryGetThemeBrush("WedgedPanelDockedStrokeBrush", Color.FromArgb(24, 255, 255, 255))
-                : WedgedUiHelpers.TryGetThemeBrush("WedgedFloatingStrokeBrush", Color.FromArgb(38, 255, 255, 255));
+            ApplyToolbarButtonsSurfaceMode(toolbarMode);
+        }
+    }
 
-            foreach (var btn in new[] { BackButton, ForwardButton, MoreButton })
+    private void ApplyToolbarButtonsSurfaceMode(int mode)
+    {
+        _lastToolbarSurfaceMode = mode;
+        var (bgKey, strokeKey, shadow, z) = mode switch
+        {
+            2 => ("WedgedRailButtonFillBrush", "WedgedRailButtonStrokeBrush", (ThemeShadow?)null, 0f),
+            1 => ("WedgedPanelDockedRestFillBrush", "WedgedPanelDockedStrokeBrush", (ThemeShadow?)_dockedControlShadow, 4f),
+            _ => ("WedgedFloatingAcrylicBrush", "WedgedFloatingStrokeBrush", (ThemeShadow?)_floatingControlShadow, 14f),
+        };
+
+        var bg = WedgedUiHelpers.TryGetThemeBrush(bgKey, Color.FromArgb(24, 255, 255, 255), ActualTheme);
+        var stroke = WedgedUiHelpers.TryGetThemeBrush(strokeKey, Color.FromArgb(38, 255, 255, 255), ActualTheme);
+
+        foreach (var btn in new[] { BackButton, ForwardButton, MoreButton })
+        {
+            btn.Background = bg;
+            btn.BorderBrush = stroke;
+            if (VisualTreeHelper.GetChildrenCount(btn) == 0)
             {
-                btn.Background = bg;
-                btn.BorderBrush = stroke;
+                btn.ApplyTemplate();
+            }
+            if (VisualTreeHelper.GetChildrenCount(btn) > 0 &&
+                VisualTreeHelper.GetChild(btn, 0) is FrameworkElement root &&
+                root.FindName("BaseSurface") is Border surface)
+            {
+                surface.Shadow = shadow;
+                surface.Translation = new System.Numerics.Vector3(0f, 0f, z);
             }
         }
     }
 
+    private void UpdateBackButtonVisualState(bool canGoBack)
+    {
+        if (_lastCanGoBackVisual == canGoBack) return;
+        _lastCanGoBackVisual = canGoBack;
+        BackButtonIcon.Foreground = canGoBack
+            ? WedgedUiHelpers.TryGetThemeBrush("WedgedPrimaryTextBrush", Color.FromArgb(255, 245, 246, 248), ActualTheme)
+            : WedgedUiHelpers.TryGetThemeBrush("WedgedDisabledIconBrush", Color.FromArgb(92, 255, 255, 255), ActualTheme);
+    }
+
     private void OnActualThemeChanged(FrameworkElement sender, object args)
     {
-        _lastEmbeddedFlatToolbar = null;
+        _lastToolbarSurfaceMode = -1;
+        _lastLiftedPanelShadow = null;
+        _lastCanGoBackVisual = null;
+        UpdateBackButtonVisualState(FindActiveTab(_currentViewModel)?.CanGoBack == true);
         _motion.EvaluateAndApplyFrame();
     }
 
@@ -546,8 +596,8 @@ public sealed partial class MainPage : Page
         var accent = WedgedUiHelpers.ParseHexColor(activeSpace?.AccentHex, Color.FromArgb(255, 59, 130, 246));
         AddressBar.BindSwipeSequence(activeSpace, vm.ActiveTabId, accent);
 
-        // Keep Back enabled for history via right-click or long press.
-        _motion.SetCanGoBack(activeTab?.CanGoBack == true);
+        // Keep Back shell opaque and interactive for history via right-click or long press; dim only the glyph when disabled.
+        UpdateBackButtonVisualState(activeTab?.CanGoBack == true);
         _motion.SetCanGoForward(activeTab?.CanGoForward == true);
 
         PreviewSpaceText.Text = activeSpace?.Name ?? "Wedged";

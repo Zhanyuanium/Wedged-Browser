@@ -20,8 +20,9 @@ public sealed partial class UnifiedAddressBar : UserControl
     private const double Gap = 8;
     private readonly List<OmniBarDisplayItem> _items = [];
     private readonly List<TabNodeSnapshot?> _sequence = [];
-    private readonly TextBlock _measure = new() { FontSize = 14 };
     private float _addressTextWidth;
+    private float _evenShadowZ = 14f;
+    private float _oddShadowZ = 14f;
     private readonly Microsoft.UI.Composition.Visual _resultsVisual;
     private readonly Microsoft.UI.Composition.Visual _gestureVisual;
     private Func<string, IReadOnlyList<OmniBarSuggestion>>? _queryProvider;
@@ -81,6 +82,13 @@ public sealed partial class UnifiedAddressBar : UserControl
                 root.FindName("DeleteButton") is Button delete)
                 delete.MaxWidth = 0;
         };
+        Loaded += (_, _) =>
+        {
+            if (RemeasureActiveAddressWidth())
+            {
+                SuggestionsChanged?.Invoke();
+            }
+        };
         Unloaded += (_, _) =>
         {
             DetachPane();
@@ -136,14 +144,20 @@ public sealed partial class UnifiedAddressBar : UserControl
         _sequence.Add(null);
         ActiveIndex = FindSwipeIndex(activeId);
         if (ActiveIndex < 0) ActiveIndex = _sequence.Count - 1;
+        RemeasureActiveAddressWidth();
+    }
+
+    private bool RemeasureActiveAddressWidth()
+    {
+        if (_sequence.Count == 0 || (uint)ActiveIndex >= (uint)_sequence.Count) return false;
         var text = CapsuleFace.DisplayAddress(_sequence[ActiveIndex]);
-        if (_measure.Text != text)
-        {
-            _measure.Text = text;
-            _measure.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-            _addressTextWidth = (float)Math.Ceiling(_measure.DesiredSize.Width);
-            AutomationProperties.SetName(GestureRegion, text);
-        }
+        AddressMeasureText.Text = text;
+        AddressMeasureText.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var measured = (float)Math.Ceiling(AddressMeasureText.DesiredSize.Width);
+        AutomationProperties.SetName(GestureRegion, text);
+        if (Math.Abs(measured - _addressTextWidth) < 0.5f) return false;
+        _addressTextWidth = measured;
+        return true;
     }
 
     internal TabNodeSnapshot? SwipeTabAt(int index) =>
@@ -209,13 +223,14 @@ public sealed partial class UnifiedAddressBar : UserControl
         if (Math.Abs(nearest - x) < 0.001)
         {
             FaceAt(nearest + 1).Visibility = Visibility.Collapsed;
-            PlaceFace(nearest, nearest, inputMode, embeddedBlend, overList);
+            ShadowAt(nearest + 1).Visibility = Visibility.Collapsed;
+            PlaceFace(nearest, nearest, inputMode, embeddedBlend, overList, upwards);
         }
         else
         {
             var first = (int)Math.Floor(x);
-            PlaceFace(first, x, inputMode, embeddedBlend, overList);
-            PlaceFace(first + 1, x, inputMode, embeddedBlend, overList);
+            PlaceFace(first, x, inputMode, embeddedBlend, overList, upwards);
+            PlaceFace(first + 1, x, inputMode, embeddedBlend, overList, upwards);
         }
 
         var edit = Math.Clamp(frame.EditBlend, 0, 1);
@@ -230,24 +245,56 @@ public sealed partial class UnifiedAddressBar : UserControl
     }
 
     private CapsuleFace FaceAt(int index) => (index & 1) == 0 ? EvenFace : OddFace;
+    private Border ShadowAt(int index) => (index & 1) == 0 ? EvenShadow : OddShadow;
 
-    private void PlaceFace(int index, double x, ChromeInputMode mode, float embeddedBlend, bool overList)
+    private void PlaceFace(int index, double x, ChromeInputMode mode, float embeddedBlend, bool overList, double topOffset)
     {
         var face = FaceAt(index);
+        var shadow = ShadowAt(index);
         var w = Math.Max(0, _frame.SlotBounds.Width);
+        var h = Math.Max(0, _frame.SlotBounds.Height);
         var d = index - x;
         var a = Math.Clamp(d * (w + Gap), 0, w);
         var b = Math.Clamp(d * (w + Gap) + w, 0, w);
         var vw = Math.Max(0, b - a);
-        if (index >= _sequence.Count || vw <= 0 || _frame.SlotBounds.Height <= 0)
+        if (index >= _sequence.Count || vw <= 0 || h <= 0)
         {
             face.Visibility = Visibility.Collapsed;
+            shadow.Visibility = Visibility.Collapsed;
             return;
         }
         face.Bind(_sequence[index], _accent);
         face.Place(_frame, a, vw, _frame.IsVisible && !IsOpen && index == ActiveIndex && d == 0,
             mode, overList, embeddedBlend);
         face.Visibility = Visibility.Visible;
+
+        if (!_frame.IsVisible)
+        {
+            shadow.Visibility = Visibility.Collapsed;
+            return;
+        }
+
+        Canvas.SetLeft(shadow, a);
+        Canvas.SetTop(shadow, topOffset);
+        if (shadow.Width != vw) shadow.Width = vw;
+        if (shadow.Height != h) shadow.Height = h;
+        var cr = new CornerRadius(face.AppliedCornerRadius);
+        if (shadow.CornerRadius != cr) shadow.CornerRadius = cr;
+
+        var targetZ = _frame.EditBlend > 0.5f
+            ? 20f
+            : (embeddedBlend > 0.5f || _frame.MergedRowBlend > 0.5f)
+                ? 6f
+                : _frame.MinimizedBlend > 0.5f ? 10f : 14f;
+        ref var cachedZ = ref ((index & 1) == 0 ? ref _evenShadowZ : ref _oddShadowZ);
+        if (Math.Abs(cachedZ - targetZ) > 0.1f)
+        {
+            cachedZ = targetZ;
+            shadow.Translation = new Vector3(0f, 0f, targetZ);
+        }
+
+        shadow.Opacity = Math.Clamp(vw / Math.Max(1.0, h) - 0.1, 0.0, 1.0);
+        shadow.Visibility = Visibility.Visible;
     }
 
     private void PositionResults()

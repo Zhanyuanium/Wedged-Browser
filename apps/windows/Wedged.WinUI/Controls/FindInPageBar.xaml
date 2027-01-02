@@ -6,7 +6,10 @@
     AutomationProperties.AutomationId="FindInPageBar" PreviewKeyDown="OnPreviewKey">
     <Grid Background="{ThemeResource WedgedFloatingAcrylicBrush}" CornerRadius="8"
           BorderBrush="{ThemeResource WedgedFloatingStrokeBrush}" BorderThickness="1"
-          Padding="6" ColumnSpacing="4">
+          Padding="6" ColumnSpacing="4" Translation="0,0,16">
+        <Grid.Shadow>
+            <ThemeShadow />
+        </Grid.Shadow>
         <Grid.ColumnDefinitions>
             <ColumnDefinition Width="*" />
             <ColumnDefinition Width="Auto" />

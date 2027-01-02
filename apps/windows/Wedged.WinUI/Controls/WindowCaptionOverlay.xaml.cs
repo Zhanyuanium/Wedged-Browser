@@ -42,7 +42,6 @@ public sealed partial class WindowCaptionOverlay : UserControl
     private Spring _revealSpring;
     public float IslandReveal { get; private set; }
     public event Action<float>? IslandRevealChanged;
-    private HardwareRoundedClipHandle? _pillClip;
 
     private readonly DispatcherTimer _hideTimer = new();
     private bool _isRevealed;
@@ -149,9 +148,6 @@ public sealed partial class WindowCaptionOverlay : UserControl
         ElementCompositionPreview.SetIsTranslationEnabled(CaptionPillBorder, true);
         _pillVisual = ElementCompositionPreview.GetElementVisual(CaptionPillBorder);
 
-        _pillClip?.Dispose();
-        _pillClip = ResponsiveMotionController.ApplyHardwareRoundedClip(CaptionPillBorder, 8f);
-
         CaptionPillBorder.Opacity = 1;
         if (_pwa) SizeAppIsland();
         ApplyVisibility();
@@ -176,8 +172,6 @@ public sealed partial class WindowCaptionOverlay : UserControl
         IslandRevealChanged?.Invoke(0);
         DetachSnap();
         DetachWindowEvents();
-        _pillClip?.Dispose();
-        _pillClip = null;
         _root?.RemoveHandler(PointerPressedEvent, _rootPressedHandler);
         _root?.RemoveHandler(PointerMovedEvent, _rootMovedHandler);
         _root?.RemoveHandler(PointerReleasedEvent, _rootReleasedHandler);
@@ -409,8 +403,8 @@ public sealed partial class WindowCaptionOverlay : UserControl
     {
         if (_pillVisual == null) return;
         var hidden = 1 - _visibility;
-        _pillVisual.Properties.InsertVector3("Translation",
-            new Vector3(((float)CaptionPillBorder.Width + 8) * hidden, -22 * hidden, 0));
+        var dy = _inline ? 0f : -66f * hidden;
+        _pillVisual.Properties.InsertVector3("Translation", new Vector3(0f, dy, 0f));
         _pillVisual.Opacity = _visibility;
         _settled = _visibility == 1 && (_inline || !_revealSpring.Active);
         if (CaptionPillBorder.IsHitTestVisible != _settled)

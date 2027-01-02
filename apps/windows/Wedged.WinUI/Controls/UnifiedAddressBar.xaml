@@ -8,10 +8,26 @@
         <Border x:Name="ScrimBackdrop" Background="{ThemeResource WedgedScrimBrush}"
                 Visibility="Collapsed" PointerPressed="OnScrimPointerPressed" />
         <Canvas>
-            <Border x:Name="Results" Visibility="Collapsed"
-                    Background="{ThemeResource WedgedFloatingAcrylicBrush}" CornerRadius="8"
-                    BorderBrush="{ThemeResource WedgedFloatingStrokeBrush}" BorderThickness="1">
-                <Grid>
+            <TextBlock x:Name="AddressMeasureText"
+                       FontSize="14"
+                       TextWrapping="NoWrap"
+                       UseLayoutRounding="False"
+                       Opacity="0"
+                       IsHitTestVisible="False" />
+
+            <Grid x:Name="Results" Visibility="Collapsed">
+                <Border x:Name="ResultsSurface"
+                        Background="{ThemeResource WedgedFloatingAcrylicBrush}"
+                        BorderBrush="{ThemeResource WedgedFloatingStrokeBrush}"
+                        BorderThickness="1"
+                        CornerRadius="8"
+                        IsHitTestVisible="False"
+                        Translation="0,0,24">
+                    <Border.Shadow>
+                        <ThemeShadow />
+                    </Border.Shadow>
+                </Border>
+                <Grid CornerRadius="8">
                     <ListView
                         x:Name="SuggestionsList"
                         Background="Transparent"
@@ -74,11 +90,31 @@
                     </ListView>
                     <Grid x:Name="SuggestionEdges" IsHitTestVisible="False" />
                 </Grid>
-            </Border>
+            </Grid>
 
             <Canvas x:Name="GestureRegion" Canvas.Left="0" Canvas.Top="0" Background="Transparent" UseLayoutRounding="False"
                     AutomationProperties.AutomationId="OmniBarTrigger" IsHoldingEnabled="True"
                     Tapped="OnTappedAddress" Holding="OnHoldingAddress" RightTapped="OnRightTappedAddress">
+                <Border x:Name="EvenShadow"
+                        Background="#02808080"
+                        CornerRadius="8"
+                        IsHitTestVisible="False"
+                        Translation="0,0,14"
+                        Visibility="Collapsed">
+                    <Border.Shadow>
+                        <ThemeShadow />
+                    </Border.Shadow>
+                </Border>
+                <Border x:Name="OddShadow"
+                        Background="#02808080"
+                        CornerRadius="8"
+                        IsHitTestVisible="False"
+                        Translation="0,0,14"
+                        Visibility="Collapsed">
+                    <Border.Shadow>
+                        <ThemeShadow />
+                    </Border.Shadow>
+                </Border>
                 <Canvas x:Name="Slot" UseLayoutRounding="False">
                     <Canvas.Clip>
                         <RectangleGeometry x:Name="SlotClip" />

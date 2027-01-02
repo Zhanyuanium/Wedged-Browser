@@ -1,5 +1,6 @@
 using System.Numerics;
 using Microsoft.UI.Composition;
+using Microsoft.UI.Dispatching;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Hosting;
@@ -23,8 +24,9 @@ public sealed class ResponsiveMotionController : IDisposable
     private const float MinSidebarWidthDip = 200f;
     private const float MaxSidebarWidthDip = 460f;
     private const float CollapseThresholdDip = 130f;
-    private const float ScrollShrinkFullDistanceDip = 96f;
-    private const float ScrollExpandFullDistanceDip = 72f;
+    private const float ScrollShrinkFullDistanceDip = 80f;
+    private const float ScrollExpandFullDistanceDip = 64f;
+    private static readonly TimeSpan ScrollSettleIdleDelay = TimeSpan.FromMilliseconds(140);
 
     private readonly PointerEventHandler _addressWheelHandler;
     private readonly PointerEventHandler _listWheelHandler;
@@ -59,7 +61,6 @@ public sealed class ResponsiveMotionController : IDisposable
     private bool _isWide = true;
     private bool _widePanelCollapsed;
     private bool _sidebarCollapsible = true;
-    private bool _canGoBack;
     private bool _stageMeasured;
     private bool _liftedPanelOpen;
     private float _panelPoseVal;
@@ -95,6 +96,7 @@ public sealed class ResponsiveMotionController : IDisposable
     private Spring _minimizedSpring;
     private int _scrollDirection;
     private double _reverseScrollAccum;
+    private DispatcherQueueTimer? _scrollSettleTimer;
 
     private float _rowHandoverDyVal;
     private Spring _rowHandoverDySpring;
@@ -240,6 +242,12 @@ public sealed class ResponsiveMotionController : IDisposable
         _moreVisual = ElementCompositionPreview.GetElementVisual(moreButton);
         _horizontalStripVisual = ElementCompositionPreview.GetElementVisual(horizontalStrip);
         _verticalStripVisual = ElementCompositionPreview.GetElementVisual(verticalStrip);
+
+        _scrollSettleTimer?.Stop();
+        _scrollSettleTimer = stageRoot.DispatcherQueue.CreateTimer();
+        _scrollSettleTimer.Interval = ScrollSettleIdleDelay;
+        _scrollSettleTimer.IsRepeating = false;
+        _scrollSettleTimer.Tick += OnScrollSettleTimerTick;
 
         WireGestureChannels();
     }
@@ -420,8 +428,6 @@ public sealed class ResponsiveMotionController : IDisposable
         _workspaceView?.SetInputMode(mode);
         EvaluateAndApplyFrame();
     }
-
-    public void SetCanGoBack(bool canGoBack) => _canGoBack = canGoBack;
 
     public void SetSidebarCollapsible(bool collapsible)
     {
@@ -617,14 +623,40 @@ public sealed class ResponsiveMotionController : IDisposable
         _reverseScrollAccum = 0;
         _scrollDirection = dir;
         var dist = dir > 0 ? ScrollShrinkFullDistanceDip : ScrollExpandFullDistanceDip;
-        SetMinimizedTarget(Math.Clamp(_minimizedTarget + (float)(deltaY / dist), 0f, 1f));
+        var nextTarget = Math.Clamp(_minimizedTarget + (float)(deltaY / dist), 0f, 1f);
+        SetMinimizedTarget(nextTarget);
+        if (nextTarget is > 0.001f and < 0.999f)
+        {
+            _scrollSettleTimer?.Start();
+        }
+        else
+        {
+            _scrollSettleTimer?.Stop();
+        }
     }
 
     public void ResetScrollShrinkWithSpring()
     {
+        _scrollSettleTimer?.Stop();
         _scrollDirection = 0;
         _reverseScrollAccum = 0;
         SetMinimizedTarget(0f);
+    }
+
+    private void OnScrollSettleTimerTick(DispatcherQueueTimer sender, object args)
+    {
+        if (_disposed || _panelOpenVal > 0.05f || _editingVal > 0.05f || _gesture != ActiveGestureKind.None)
+        {
+            return;
+        }
+
+        if (_minimizedTarget is > 0.001f and < 0.999f)
+        {
+            var snapToMinimized = _scrollDirection >= 0
+                ? _minimizedTarget >= 0.22f
+                : _minimizedTarget > 0.78f;
+            SetMinimizedTarget(snapToMinimized ? 1f : 0f);
+        }
     }
 
     /// <summary>
@@ -1391,8 +1423,7 @@ public sealed class ResponsiveMotionController : IDisposable
         }
 
         // 3. Continuous Transforming Toolbar Controls (Back, Forward, Horizontal/Vertical Space Strip, More)
-        PlaceFloatingElement(_backButton, _backVisual, frame.BackBounds,
-            frame.ToolbarOpacity * (_canGoBack ? 1f : 0.55f), frame.ToolbarScale);
+        PlaceFloatingElement(_backButton, _backVisual, frame.BackBounds, frame.ToolbarOpacity, frame.ToolbarScale);
         PlaceFloatingElement(_forwardButton, _forwardVisual, frame.ForwardBounds, frame.ForwardOpacity, frame.ForwardScale);
         PlaceFloatingElement(_moreButton, _moreVisual, frame.MoreBounds, frame.ToolbarOpacity, frame.ToolbarScale);
 
@@ -1485,6 +1516,13 @@ public sealed class ResponsiveMotionController : IDisposable
         {
             _renderingHooked = false;
             CompositionTarget.Rendering -= OnCompositionRendering;
+        }
+
+        if (_scrollSettleTimer is not null)
+        {
+            _scrollSettleTimer.Stop();
+            _scrollSettleTimer.Tick -= OnScrollSettleTimerTick;
+            _scrollSettleTimer = null;
         }
 
         _addressDrag?.Dispose();
