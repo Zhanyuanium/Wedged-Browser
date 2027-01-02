@@ -108,6 +108,7 @@ data class OmniBarSuggestion(
     val tabId: String? = null,
 )
 
+@OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
 @Serializable
 data class SettingDescriptor(
     val key: String,
@@ -118,6 +119,10 @@ data class SettingDescriptor(
     val boolValue: Boolean,
     val stringValue: String,
     val choices: List<String>,
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val choiceLabels: List<String> = emptyList(),
+    @kotlinx.serialization.EncodeDefault(kotlinx.serialization.EncodeDefault.Mode.NEVER)
+    val platforms: List<String>? = null,
 )
 
 @Serializable
@@ -210,4 +215,7 @@ data class PwaManifestCandidate(
     val themeColor: String? = null,
     val iconUrl: String? = null,
     val iconPngBytes: String? = null, // Standard base64 on the Rust wire.
+    val icons: List<ManifestIcon> = emptyList(),
+    val iconUrls: List<String> = emptyList(),
+    val faviconCacheDir: String? = null,
 )

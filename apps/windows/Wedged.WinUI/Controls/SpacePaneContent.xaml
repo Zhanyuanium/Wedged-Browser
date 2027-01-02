@@ -40,18 +40,19 @@
                                     ToolTipService.ToolTip="{x:Bind Title}">
                                     <Grid>
                                         <ProgressRing Width="16" Height="16" IsActive="{x:Bind IsLoading}" Visibility="{x:Bind LoadingVisibility}" />
-                                        <Image Width="18" Height="18" Source="{x:Bind FaviconSource}" Visibility="{x:Bind FaviconVisibility}" />
                                         <FontIcon
                                             FontSize="16"
                                             Foreground="{ThemeResource WedgedInsecureIconBrush}"
                                             Glyph="&#xE7BA;"
                                             Visibility="{x:Bind InsecureIconVisibility}" />
-                                        <TextBlock
-                                            HorizontalAlignment="Center"
-                                            VerticalAlignment="Center"
-                                            FontWeight="SemiBold"
-                                            Text="{x:Bind Monogram}"
-                                            Visibility="{x:Bind MonogramVisibility}" />
+                                        <controls:SiteIconView Width="20" Height="20" Url="{x:Bind IconPage}">
+                                            <TextBlock
+                                                HorizontalAlignment="Center"
+                                                VerticalAlignment="Center"
+                                                FontWeight="SemiBold"
+                                                Text="{x:Bind Monogram}"
+                                                Visibility="{x:Bind MonogramVisibility}" />
+                                        </controls:SiteIconView>
                                     </Grid>
                                 </controls:TabActionButton>
                             </DataTemplate>
@@ -131,20 +132,21 @@
                                                 </Grid.ColumnDefinitions>
                                                 <Grid Width="18" Height="18">
                                                     <ProgressRing Width="16" Height="16" IsActive="{x:Bind IsLoading}" Visibility="{x:Bind LoadingVisibility}" />
-                                                    <Image Width="16" Height="16" Source="{x:Bind FaviconSource}" Visibility="{x:Bind FaviconVisibility}" />
                                                     <FontIcon
                                                         FontSize="15"
                                                         Foreground="{ThemeResource WedgedInsecureIconBrush}"
                                                         Glyph="&#xE7BA;"
                                                         Visibility="{x:Bind InsecureIconVisibility}" />
-                                                    <Border Background="{x:Bind MonogramBadgeBackground}" CornerRadius="4" Visibility="{x:Bind MonogramVisibility}">
-                                                        <TextBlock
-                                                            HorizontalAlignment="Center"
-                                                            VerticalAlignment="Center"
-                                                            FontSize="10"
-                                                            FontWeight="SemiBold"
-                                                            Text="{x:Bind Monogram}" />
-                                                    </Border>
+                                                    <controls:SiteIconView Width="18" Height="18" Url="{x:Bind IconPage}">
+                                                        <Border Background="{x:Bind MonogramBadgeBackground}" CornerRadius="4" Visibility="{x:Bind MonogramVisibility}">
+                                                            <TextBlock
+                                                                HorizontalAlignment="Center"
+                                                                VerticalAlignment="Center"
+                                                                FontSize="10"
+                                                                FontWeight="SemiBold"
+                                                                Text="{x:Bind Monogram}" />
+                                                        </Border>
+                                                    </controls:SiteIconView>
                                                 </Grid>
                                                 <TextBlock Grid.Column="1" VerticalAlignment="Center"
                                                     FontSize="14"

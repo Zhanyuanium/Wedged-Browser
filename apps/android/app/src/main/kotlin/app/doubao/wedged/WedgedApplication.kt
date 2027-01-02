@@ -1,6 +1,7 @@
 package app.doubao.wedged
 
 import android.app.Application
+import android.content.res.Configuration
 import android.os.SystemClock
 import android.util.Log
 import app.doubao.wedged.core.PlatformServices
@@ -10,15 +11,22 @@ import app.doubao.wedged.downloads.AndroidDownloadService
 import app.doubao.wedged.extensions.AndroidExtensionHost
 import app.doubao.wedged.ffi.EngineCoreService
 import app.doubao.wedged.ffi.RustWedgedEngineClient
+import app.doubao.wedged.ffi.SiteIcons
 import app.doubao.wedged.localfiles.AndroidLocalDocuments
 import app.doubao.wedged.localfiles.SafLocalProjectService
 import app.doubao.wedged.pwa.AndroidPwaService
+import app.doubao.wedged.ui.SKIN_KEY
+import app.doubao.wedged.ui.Skins
 import app.doubao.wedged.webview.AndroidWebViewHost
+import java.util.Locale
 import kotlinx.coroutines.*
 
 internal const val PROFILE = "Wedged"
 
 class WedgedApplication : Application() {
+    internal val skins by lazy { Skins(this) }
+    internal lateinit var siteIcons: SiteIcons
+        private set
     internal val documents by lazy { AndroidLocalDocuments(this) }
     private val process = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
@@ -28,11 +36,18 @@ class WedgedApplication : Application() {
             EngineCoreService.open(RustWedgedEngineClient, filesDir.resolve("wedged.sqlite").absolutePath)
         }
         try {
+            core.setLocale(Locale.getDefault().toLanguageTag())
+            withContext(Dispatchers.IO) { skins.load() }
+            core.getSettings().find { it.key == SKIN_KEY }?.let { skins.select(it.stringValue) }
             Log.i("Wedged", "Opened Rust core ${core.coreVersion()}")
             val host = AndroidWebViewHost.getInstance(this@WedgedApplication) { profile ->
                 require(profile == PROFILE)
                 core
             }
+            siteIcons = core.iconStore(cacheDir.resolve("favicons/$PROFILE").absolutePath)
+            val pwa = AndroidPwaService(this@WedgedApplication, core, PROFILE)
+            host.icons = siteIcons
+            host.pwa = pwa
             val downloads = AndroidDownloadService(this@WedgedApplication)
             host.downloadService = downloads
             PlatformServices(
@@ -40,7 +55,7 @@ class WedgedApplication : Application() {
                 webViewHost = host,
                 extensions = AndroidExtensionHost(this@WedgedApplication, core, host, PROFILE),
                 localProjects = SafLocalProjectService(this@WedgedApplication, core, host, PROFILE),
-                pwa = AndroidPwaService(this@WedgedApplication, core, PROFILE),
+                pwa = pwa,
                 downloads = downloads,
             )
         } catch (failure: Throwable) {
@@ -48,6 +63,19 @@ class WedgedApplication : Application() {
             throw failure
         }
     }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (graph.isActive || graph.isCompleted && !graph.isCancelled) process.launch {
+            val tag = Locale.getDefault().toLanguageTag()
+            if (tag != lastLocale) {
+                graph.await().core.setLocale(tag)
+                lastLocale = tag
+            }
+        }
+    }
+
+    private var lastLocale = Locale.getDefault().toLanguageTag()
 
     internal suspend fun services() = graph.await()
 

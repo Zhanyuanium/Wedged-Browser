@@ -189,8 +189,7 @@ class LocalDocumentsTest {
             assertEquals(error.status, response.status)
             val body = response.body.use { it.readBytes().decodeToString() }
             assertTrue(body.contains("color-scheme: light dark"))
-            assertTrue(body.contains(error.description))
-            assertTrue(body.contains("打开方式"))
+            assertTrue(body.contains("<title>"))
             assertTrue(body.contains("a&amp;b&lt;script&gt;"))
             assertFalse(body.contains("<script>"))
         }

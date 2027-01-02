@@ -1,5 +1,6 @@
 package app.doubao.wedged.localfiles
 
+import app.doubao.wedged.core.Ui
 import java.io.File
 import java.net.URI
 import java.nio.charset.Charset
@@ -120,7 +121,7 @@ internal data class LocalDocument(
         fun expired(url: String): LocalDocument? {
             if (!url.startsWith("https://single-")) return null
             val host = url.toHttpUrlOrNull()?.host?.takeIf(singleHost::matches) ?: return null
-            return LocalDocument(DocumentSource.Expired, "本地文件", null, host).takeIf { it.matches(url) }
+            return LocalDocument(DocumentSource.Expired, Ui["file.openLocal"], null, host).takeIf { it.matches(url) }
         }
     }
 }

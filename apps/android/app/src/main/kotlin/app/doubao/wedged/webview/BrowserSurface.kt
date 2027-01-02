@@ -23,11 +23,16 @@ import app.doubao.wedged.core.DownloadService
 import app.doubao.wedged.core.HistoryItem
 import app.doubao.wedged.core.Navigation
 import app.doubao.wedged.core.NavigationHistorySnapshot
+import app.doubao.wedged.core.PwaManifestCandidate
+import app.doubao.wedged.core.PwaService
 import app.doubao.wedged.core.SurfaceOwner
 import app.doubao.wedged.core.SurfaceRole
 import app.doubao.wedged.core.TabMemoryTier
+import app.doubao.wedged.core.Ui
 import app.doubao.wedged.core.WebViewLease
 import app.doubao.wedged.downloads.dispositionFileName
+import app.doubao.wedged.ffi.SiteIcons
+import app.doubao.wedged.ffi.siteOrigin
 import java.util.UUID
 import kotlin.coroutines.resume
 import kotlinx.coroutines.CoroutineScope
@@ -36,11 +41,11 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
@@ -216,10 +221,6 @@ internal class SurfaceLoadState(
     }
 }
 
-// Changing the page background here would interfere with Dark Reader's native dark theme detection.
-private const val DARK_READER_READY =
-    "!!(document.querySelector('style.darkreader') || document.documentElement?.hasAttribute('data-darkreader-scheme'))"
-
 internal suspend fun WebView.awaitVisualState(version: Long) = suspendCancellableCoroutine<Unit> { result ->
     postVisualStateCallback(version, object : WebView.VisualStateCallback() {
         override fun onComplete(requestId: Long) {
@@ -228,6 +229,18 @@ internal suspend fun WebView.awaitVisualState(version: Long) = suspendCancellabl
     })
 }
 
+private const val ICON_LINKS = """
+(() => {
+  const links = Array.from(document.querySelectorAll('link[rel][href]'))
+  const manifest = links.find(l => l.rel.toLowerCase().split(/\s+/).includes('manifest'))
+  const icons = links.filter(l => /(^|\s)(icon|apple-touch-icon(-precomposed)?)(\s|$)/i.test(l.rel))
+  const score = l => parseInt(l.sizes.value) || (/apple/i.test(l.rel) ? 180 : 16)
+  const candidates = icons.sort((a,b) => score(b)-score(a)).map(l => l.href)
+    .filter(href => href.length <= 65536).slice(0,12)
+  return [manifest?.href?.length <= 8192 ? manifest.href : '', ...candidates]
+})()
+"""
+
 /** Per-acquisition callbacks. No callback follows a view into its next generation. */
 internal class BrowserSurface(
     val lease: WebViewLease,
@@ -235,6 +248,8 @@ internal class BrowserSurface(
     val core: CoreService,
     parent: CoroutineScope,
     private val missing: Set<String>,
+    private val icons: SiteIcons,
+    private val pwa: PwaService,
     private val downloadService: DownloadService?,
     private val valid: () -> Boolean,
     private val gone: () -> Unit,
@@ -253,13 +268,12 @@ internal class BrowserSurface(
     private var checkpoint: SavedPage? = null
     private var scroll: NavigationHistorySnapshot? = null
     private var cosmetic: AutoCloseable? = null
-    private val isDarkReaderActive get() = core.viewModel.value.extensions.any {
-        it.enabled && it.name.contains("Dark Reader", ignoreCase = true)
-    }
     private var prepare: Job? = null
     private var enabled = false
     private var muted = false
     private var navigation: Job? = null
+    var errorKey by mutableStateOf<String?>(null)
+        private set
     var showingPreviewMask by mutableStateOf(false)
         private set
     private val loadState = SurfaceLoadState { showingPreviewMask = it }
@@ -293,6 +307,10 @@ internal class BrowserSurface(
         }
         view.webViewClient = Client()
         view.webChromeClient = object : WebChromeClient() {
+            override fun onReceivedIcon(view: WebView, icon: Bitmap?) {
+                if (valid()) discoverIcons(icon)
+            }
+
             override fun onReceivedTitle(view: WebView, title: String?) {
                 if (valid()) publish()
             }
@@ -326,6 +344,43 @@ internal class BrowserSurface(
         }
     }
 
+    val manifest = MutableStateFlow<PwaManifestCandidate?>(null)
+    private var discovery: Job? = null
+
+    private fun discoverIcons(bitmap: Bitmap?) {
+        if (owner.role != SurfaceRole.Tab || errorKey != null) return
+        val url = view.url ?: return
+        if (siteOrigin(url) == null) return
+        val version = document
+        fun current() = valid() && document == version && view.url == url
+        discovery?.cancel()
+        discovery = scope.launch {
+            delay(120)
+            if (!current()) return@launch
+            val links = suspendCancellableCoroutine<List<String>> { continuation ->
+                view.evaluateJavascript(ICON_LINKS) { raw ->
+                    continuation.resume(runCatching {
+                        kotlinx.serialization.json.Json.decodeFromString<List<String>>(raw)
+                    }.getOrDefault(emptyList()))
+                }
+            }
+            if (!current()) return@launch
+            val urls = links.drop(1)
+            val link = links.firstOrNull().orEmpty()
+            val candidate = if (link.isEmpty()) null else runCatching { pwa.discover(url, link) }.getOrNull()
+            if (!current()) return@launch
+            manifest.value = candidate?.copy(iconUrls = urls)
+            val ranked = candidate?.icons.orEmpty().map { it.src } + urls
+            try {
+                icons.resolve(url, ranked.distinct(), bitmap)
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // An unavailable icon must never fail navigation.
+            }
+        }
+    }
+
     private val pendingBlobs = mutableMapOf<String, String>()
 
     private fun bindDownloads(service: DownloadService) {
@@ -342,7 +397,7 @@ internal class BrowserSurface(
                     pendingBlobs.remove(id)
                     val payload = data.optString("dataUrl")
                     if (!payload.startsWith("data:")) {
-                        Toast.makeText(view.context, "下载失败: 无法读取网页文件", Toast.LENGTH_SHORT).show()
+                        Toast.makeText(view.context, Ui["downloads.failed"], Toast.LENGTH_SHORT).show()
                         return@launch
                     }
                     service.saveInlineDownload(data.optString("name"), data.optString("mime"), payload, source)
@@ -371,7 +426,7 @@ internal class BrowserSurface(
                 "blob" -> if (worlds) {
                     readBlob(url, dispositionFileName(disposition), mime)
                 } else {
-                    Toast.makeText(view.context, "请更新 Android System WebView 后下载", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(view.context, Ui["error.webView"], Toast.LENGTH_SHORT).show()
                 }
             }
         }
@@ -469,7 +524,6 @@ internal class BrowserSurface(
     }
 
     fun unbind(dead: Boolean = false) {
-        view.pageBackground.detach()
         if (!dead) view.setDownloadListener(null)
         pendingBlobs.clear()
         prepare = null
@@ -727,8 +781,10 @@ internal class BrowserSurface(
 
         override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
             if (!valid()) return
-            this@BrowserSurface.view.pageBackground.loading()
             val target = pageUrl(url) ?: return
+            discovery?.cancel()
+            manifest.value = null
+            errorKey = null
             loadState.onPageStarted()
             committed = false
             appliedClearance = null
@@ -752,7 +808,6 @@ internal class BrowserSurface(
             // Don't wait for images or third-party resources before clearing the chrome.
             committed = true
             applyViewportClearance()
-            this@BrowserSurface.view.pageBackground.committed()
             if (!showingPreviewMask) {
                 this@BrowserSurface.view.refreshAfterLayout()
                 return
@@ -761,20 +816,6 @@ internal class BrowserSurface(
             fun stillMasked() = valid() && document == version && showingPreviewMask
             scope.launch {
                 view.awaitVisualState(version)
-                if (!stillMasked()) return@launch
-                if (isDarkReaderActive && requests.source?.toHttpUrlOrNull()?.host?.isVirtual() == false) {
-                    withTimeoutOrNull(900) {
-                        while (stillMasked()) {
-                            val ready = suspendCancellableCoroutine<Boolean> { result ->
-                                view.evaluateJavascript(DARK_READER_READY) { result.resume(it == "true") }
-                            }
-                            if (ready) break
-                            delay(16)
-                        }
-                    }
-                    if (!stillMasked()) return@launch
-                    view.awaitVisualState(version)
-                }
                 if (stillMasked()) {
                     loadState.onVisualCommitComplete(version)
                     this@BrowserSurface.view.refreshAfterLayout()
@@ -787,6 +828,14 @@ internal class BrowserSurface(
             if (loadState.consumeDownloadError(true, request.url.toString(), error.errorCode, error.description.toString())) {
                 requests.source = pageUrl(view.url)
             } else {
+                if (owner.role == SurfaceRole.Tab && request.url.host?.isVirtual() == false) {
+                    errorKey = when (error.errorCode) {
+                        ERROR_TIMEOUT -> "error.timeout"
+                        ERROR_FAILED_SSL_HANDSHAKE -> "error.certificate"
+                        ERROR_CONNECT, ERROR_HOST_LOOKUP -> "error.offline"
+                        else -> "error.title"
+                    }
+                }
                 loadState.onReceivedError(true)
                 cancelPrepare()
             }
@@ -811,7 +860,6 @@ internal class BrowserSurface(
             }
             val liveUrl = pageUrl(view.url)
             val matched = loadState.onPageFinished(url, requests.source, view.url)
-            if (liveUrl != null && liveUrl == url) this@BrowserSurface.view.pageBackground.committed()
             applyViewportClearance()
             if (!matched) {
                 if (liveUrl != null && requests.source != liveUrl) {
@@ -822,6 +870,7 @@ internal class BrowserSurface(
                 return
             }
             publish()
+            discoverIcons(view.favicon)
             val target = scroll
             scroll = null
             val version = document
@@ -835,7 +884,7 @@ internal class BrowserSurface(
             this@BrowserSurface.view.refreshAfterLayout()
             if (showingPreviewMask) {
                 scope.launch {
-                    delay(if (isDarkReaderActive) 1000L else 500L)
+                    delay(500L)
                     if (valid()) loadState.onRestoreFallbackTimeout(version)
                 }
             }

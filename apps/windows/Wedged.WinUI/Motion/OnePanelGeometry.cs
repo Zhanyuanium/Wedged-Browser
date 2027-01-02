@@ -74,20 +74,27 @@ public readonly record struct OnePanelGeometryFrame(
     float VerticalLensMid,
     float StripFold,
     float RestWidth,
-    ListMotion ListMotion);
+    ListMotion ListMotion,
+    bool InlineCaption,
+    double CaptionWidth,
+    float CaptionVisibility);
 
 public static class OnePanelGeometry
 {
     public const float WideBreakpoint = 760f;
-    private const float Button = 42f;
+    public const float UnitDip = 8;
+    public const float ControlRadius = 8;
+    public const float InlineWidth = 112;
+    public const float IslandWidth = 174;
+    public const float Button = 42;
     private const float Pitch = Button + 8f;
-    public const float Column = 76f;
-    public const float RailItemWidth = 68f;
+    public const float Column = 80f;
+    public const float RailItemWidth = Column - 2 * UnitDip;
     public const float MiniScale = 0.78f;
-    private const float Q = 10f;
+    private const float Q = UnitDip;
     private const float RailInset = (Column - RailItemWidth) / 2f;
 
-    private const float EdgePadding = 14f;
+    private const float EdgePadding = 2 * UnitDip;
     private const float WideGroupLimit = 420f;
 
     public static (float Low, float High) LiftedStops(float height, AddressBarPosition position)
@@ -97,7 +104,7 @@ public static class OnePanelGeometry
         var high = Math.Max(1, height - EdgePadding - (Pitch - toolbar));
         // Reserve the larger of a separate address and a merged active pin.
         // Include New Tab for bottom gravity and the fade above overflowing rows.
-        const float rows = 3 * (38 + 3) + 38 + (float)EdgeDissolveMask.Depth;
+        const float rows = 3 * (38 + 8) + 38 + (float)EdgeDissolveMask.Depth;
         const float pin = 42 + 8, address = 52 + 8, handle = 28;
         var minimum = EdgePadding + toolbar + handle + address + pin + rows;
         return (Math.Min(high, Math.Max(height * 0.4f, minimum)), high);
@@ -139,7 +146,10 @@ public static class OnePanelGeometry
         var gx = (w - gw) * 0.5f;
         var ty = h - pad - Button;
         var flank = top ? 0 : Pitch;
-        var rightIsland = top ? float.Lerp(pad, 144f, Unit(input.IslandReveal)) : pad;
+        var inline = top && !input.IsWide;
+        var captionVisibility = inline ? (1 - e) * (1 - m * (1 - oc)) : Unit(input.IslandReveal);
+        var rightIsland = pad + (top ? (Q + (inline ? InlineWidth : IslandWidth)) * captionVisibility : 0);
+        var captionWidth = inline ? InlineWidth : IslandWidth;
         var topAvail = Math.Max(1, w - pad - rightIsland);
         var topW = Math.Min(limit, topAvail);
         var topX = Center(w, topW, pad, rightIsland);
@@ -170,7 +180,8 @@ public static class OnePanelGeometry
         var sy = (top ? -1 : 1) * (1 - oc) * (float)panel.Height * d;
         var addressInset = float.Lerp(Q, pad, d);
         var toolbarInset = Pitch * (1 - settle);
-        var topInset = top ? addressInset : float.Lerp(Q, 28, d);
+        var rowReservation = inline && integrated ? Pitch : 0;
+        var topInset = top ? addressInset + rowReservation : float.Lerp(Q, 28, d);
         var bottomInset = top ? float.Lerp(Q + toolbarInset, 28, d) : addressInset + toolbarInset;
         var padding = new Thickness(Q + columnWidth, topInset + (top && !integrated ? Pitch : 0),
             Q, bottomInset + (!top && !integrated ? Pitch : 0));
@@ -181,7 +192,7 @@ public static class OnePanelGeometry
         // toolbar's settle phase, even if the rail spring is still in flight.
         var dockedSettle = Unit(4 * turn - 3);
         var listMotion = new ListMotion(dock, dockedSettle, panel.Y + padding.Top,
-            lifted.Y + (top ? pad : 28) + before, lifted.Bottom - (top ? 28 : pad + Pitch) - after,
+            lifted.Y + (top ? pad + rowReservation : 28) + before, lifted.Bottom - (top ? 28 : pad + Pitch) - after,
             Q + before, h - Q - Pitch - after, h - Q - after);
 
         var open = integrated && input.ActiveMergedRowInStage is { Width: > 0, Height: > 0 } active
@@ -193,6 +204,13 @@ public static class OnePanelGeometry
         var toolRight = float.Lerp(gx + gw, (float)panel.Right - Q, oc);
         var closed = Mix(rest, mini, m);
         var anchor = Mix(closed, open, oc);
+        var widen = Unit((oc - 0.8f) * 5);
+        if (inline && integrated)
+        {
+            // Complete vertical travel before the last fifth of the pull.
+            anchor.Y = double.Lerp(closed.Y, open.Y, Unit(oc / 0.8f));
+            anchor.Width = double.Lerp(closed.Width, open.Width, widen);
+        }
         if (!top)
         {
             var lift = Unit(oc * (1 + dock));
@@ -221,10 +239,18 @@ public static class OnePanelGeometry
         var hi = maxBottom - Button - (above ? 0 : offset);
         var edit = new Rect(editX, Math.Clamp(anchor.Y, lo, Math.Max(lo, hi)), editWidth, Button);
         var address = Mix(anchor, edit, e);
+        // Yield width only while the two objects share the top band.
+        // During a merged pull the address clears that band before either widens.
+        if (top && (inline || dock < 1) && address.Y < pad + Pitch)
+            address.Width = Math.Max(1, Math.Min(address.Width, w - rightIsland - address.X));
+        if (inline && integrated)
+        {
+            captionWidth = float.Lerp(InlineWidth, Math.Max(InlineWidth, w - 2 * pad), widen * (1 - e));
+        }
         var suggestions = new Rect(address.X, above ? address.Y - sh - 8 : address.Bottom + 8, address.Width, sh);
         var merged = integrated ? oc * (1 - e) : 0;
         var minimized = m * (1 - oc) * (1 - e);
-        var radius = float.Lerp(float.Lerp(8, 4, merged), 6, minimized);
+        var radius = float.Lerp(float.Lerp(ControlRadius, 4, merged), 6, minimized);
 
         // Back clears the horizontal track before its leading edge folds in.
         // More follows the trailing edge, then moves under the raised track.
@@ -233,11 +259,11 @@ public static class OnePanelGeometry
         var tuckBack = Unit((fold - 0.7f) / 0.3f);
         var back = new Rect(float.Lerp(toolLeft, railX, tuckBack), float.Lerp(bottomY, RailInset, rise),
             float.Lerp(Button, RailItemWidth, tuckBack), Button);
-        var hx = float.Lerp(toolLeft + Button + 6, railX, tuckBack);
-        var hr = float.Lerp(toolRight - Button - 6, railX + RailItemWidth, fold);
+        var hx = float.Lerp(toolLeft + Button + Q, railX, tuckBack);
+        var hr = float.Lerp(toolRight - Button - Q, railX + RailItemWidth, fold);
         var horizontal = new Rect(hx, bottomY, Math.Max(1, hr - hx), Button);
         var railBottom = float.Lerp(bottomY, h - RailInset - Button, tuckMore);
-        var more = new Rect(float.Lerp(hr + 6, railX, tuckMore), railBottom,
+        var more = new Rect(float.Lerp(hr + Q, railX, tuckMore), railBottom,
             float.Lerp(Button, RailItemWidth, tuckMore), Button);
         var ve = float.Lerp(bottomY + Button, railBottom - 8, raiseStrip);
         var v0 = float.Lerp(Button, Math.Max(Button, h - 2 * (RailInset + Pitch)), unfold);
@@ -265,6 +291,6 @@ public static class OnePanelGeometry
             vertical, mv >= 0.5f ? stripOpacity : 0,
             open, address, radius, merged, minimized,
             suggestions, above, e, grip, topLayout, topFixed, bottomLayout, bottomFixed,
-            d, lensMid, tuckBack, (float)rest.Width, listMotion);
+            d, lensMid, tuckBack, (float)rest.Width, listMotion, inline, captionWidth, captionVisibility);
     }
 }

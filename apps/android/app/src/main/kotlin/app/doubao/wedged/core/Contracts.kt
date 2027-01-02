@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.StateFlow
 /** One profile. Failures propagate to the caller and never publish a fabricated projection. */
 interface CoreService {
     val viewModel: StateFlow<BrowserViewModel>
+    suspend fun setLocale(tag: String)
+    suspend fun chromeMenus(context: ChromeContext): ChromeMenus
     suspend fun coreVersion(): String
     suspend fun getViewModel(): BrowserViewModel
     suspend fun createSpace(name: String, iconGlyph: String, accentHex: String): BrowserViewModel
@@ -143,7 +145,7 @@ interface WebViewHost {
     suspend fun acquire(owner: SurfaceOwner): WebViewLease?
     /** Begin tab restoration only after all scoped request and document handlers are attached. */
     @MainThread fun restoreTab(lease: WebViewLease)
-    suspend fun manifestLink(lease: WebViewLease, pageUrl: String): String?
+    @MainThread fun manifest(lease: WebViewLease): StateFlow<PwaManifestCandidate?>? = null
     val leases: StateFlow<List<WebViewLease>>
     suspend fun release(lease: WebViewLease)
     fun currentLease(slot: Int): WebViewLease?
@@ -174,8 +176,6 @@ interface WebViewHost {
         lease: WebViewLease, topCssPx: Int, bottomCssPx: Int, leftCssPx: Int = 0, rightCssPx: Int = 0,
     ) = updateBottomClearance(lease, bottomCssPx)
     @MainThread fun preview(owner: SurfaceOwner): Bitmap?
-    /** Opaque document background (ARGB), or null while loading or transparent. */
-    @MainThread fun observePageBackground(lease: WebViewLease, onChange: (Int?) -> Unit): AutoCloseable? = null
     @MainThread fun registerGet(lease: WebViewLease, origin: Uri, handler: GetHandler): AutoCloseable
     @MainThread fun registerNavigation(lease: WebViewLease, override: (String) -> Boolean): AutoCloseable
     @MainThread fun registerScript(lease: WebViewLease, script: DocumentScript): AutoCloseable

@@ -6,6 +6,12 @@ interface WedgedEngineClient : AutoCloseable {
         fun open(dbPath: String, deviceNodeId: String?): WedgedEngineClient
     }
 
+    fun setLocale(tag: String): String
+    fun getUiStrings(): ByteArray
+    fun getChromeMenus(context: ByteArray): ByteArray
+    fun resolveSiteFavicon(url: String, urls: ByteArray, root: String): ByteArray
+    fun getCachedFavicon(url: String, root: String): ByteArray
+    fun cacheFaviconBytes(url: String, image: ByteArray, source: String?, root: String): ByteArray
     fun coreVersion(): String
     fun getViewModel(): ByteArray
     fun createSpace(name: String, iconGlyph: String, accentHex: String): ByteArray

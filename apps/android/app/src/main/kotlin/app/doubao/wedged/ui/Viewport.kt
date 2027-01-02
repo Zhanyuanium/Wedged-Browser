@@ -4,7 +4,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -18,13 +17,14 @@ import androidx.compose.ui.input.nestedscroll.*
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.unit.Constraints
-import kotlin.math.roundToInt
-import kotlin.math.abs
 import androidx.compose.ui.unit.dp
 import app.doubao.wedged.core.*
+import app.doubao.wedged.core.Ui
 import app.doubao.wedged.localfiles.LocalDocument
 import app.doubao.wedged.motion.BrowserMotionController
 import app.doubao.wedged.motion.NEW_TAB_SENTINEL_ID
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.combine
@@ -123,9 +123,9 @@ private fun BrowserSession.BindSurface(host: WebViewHost): WebViewLease? {
                 if (tab.isLocalProject) {
                     val project = model.localProjects.find {
                         tab.localOrigin == "https://" + it.virtualHost || tab.url.startsWith("https://" + it.virtualHost + "/")
-                    } ?: error("文件已不可用，请重新打开")
+                    } ?: error(Ui["file.failed"])
                     attachedProjectId = project.id
-                    val localService = services.localProjects ?: error("无法读取本地文件")
+                    val localService = services.localProjects ?: error(Ui["file.failed"])
                     if (project.id in localService.revokedProjectIds.value) {
                         authorized = false
                         try { localService.attach(project.id, target).close() } catch (_: SecurityException) {}
@@ -300,9 +300,9 @@ internal fun BrowserSession.Pages(
                     if (model.tab == null || model.tab?.url == "about:blank") {
                         NewTabCanvasPlaceholder(onSearchClick = ::edit)
                     } else if (host == null) {
-                        Text("WebView unavailable")
+                        Text(Ui["error.webView"])
                     } else if (retryVisible) {
-                        FilledTonalButton({ retry++ }) { Text("重新加载页面") }
+                        SkinButton({ retry++ }) { Text(Ui["error.reload"]) }
                     }
                 }
             }
@@ -369,7 +369,7 @@ private fun NewTabCanvasPlaceholder(onSearchClick: (() -> Unit)?) {
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Surface(
-            shape = RoundedCornerShape(24.dp),
+            shape = MaterialTheme.shapes.medium,
             color = MaterialTheme.colorScheme.primaryContainer,
             modifier = Modifier.size(64.dp),
         ) {
@@ -383,15 +383,15 @@ private fun NewTabCanvasPlaceholder(onSearchClick: (() -> Unit)?) {
             }
         }
         Text(
-            text = "新标签页",
+            text = Ui["tab.new"],
             style = MaterialTheme.typography.titleMedium,
             color = MaterialTheme.colorScheme.onSurface,
         )
         if (onSearchClick != null) {
-            FilledTonalButton(onClick = onSearchClick) {
+            SkinButton(onClick = onSearchClick) {
                 Icon(WedgedIcons.Search, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(8.dp))
-                Text("输入网址或搜索")
+                Text(Ui["address.placeholder"])
             }
         }
     }
@@ -400,4 +400,19 @@ private fun NewTabCanvasPlaceholder(onSearchClick: (() -> Unit)?) {
 internal fun BrowserMotionController.tabProgress(): Float {
     val position = progress
     return if (activeFlight?.track == MotionTrack.Tabs) position else 0f
+}
+
+@Composable
+internal fun PageError(messageKey: String, reload: () -> Unit) {
+    Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) {
+        Column(
+            Modifier.safeDrawingPadding().padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterVertically),
+            horizontalAlignment = Alignment.CenterHorizontally,
+        ) {
+            Text(Ui["error.title"], style = MaterialTheme.typography.titleLarge)
+            if (messageKey != "error.title") Text(Ui[messageKey])
+            SkinButton(reload) { Text(Ui["error.reload"]) }
+        }
+    }
 }

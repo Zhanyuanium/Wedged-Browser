@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Runtime.InteropServices.WindowsRuntime;
 using Microsoft.UI.Input;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
@@ -8,15 +7,12 @@ using Microsoft.UI.Xaml.Controls.Primitives;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Hosting;
 using Microsoft.UI.Xaml.Media;
-using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.UI.Xaml.Navigation;
 using Wedged.WinUI.Contracts;
 using Wedged.WinUI.Controls;
 using Wedged.WinUI.Motion;
 using Windows.ApplicationModel.DataTransfer;
 using Windows.Foundation;
-using Windows.Graphics;
-using Windows.Storage.Streams;
 using Windows.System;
 using Windows.UI;
 
@@ -46,6 +42,7 @@ public sealed partial class MainPage : Page
     private double _devToolsPaneSize = 360.0;
     private bool _platformInitialized;
     private bool? _lastEmbeddedFlatToolbar;
+    private double _windowRadius;
     private readonly ThemeShadow _sheetShadow = new();
     private readonly Microsoft.UI.Composition.Visual _stageVisual;
     private double _viewportLeft = -1;
@@ -62,9 +59,6 @@ public sealed partial class MainPage : Page
     private int _pwaStatusVersion;
     private bool _settingsDialogOpen;
     private bool _backHoldConsumed;
-    private bool _nonClientUpdatePending;
-    private RectInt32[] _lastCaptionRects = Array.Empty<RectInt32>();
-    private RectInt32[] _lastPassthroughRects = Array.Empty<RectInt32>();
 
     private IWedgedCoreService CoreService => App.CurrentApp.CoreService;
     private IPlatformServiceRegistry? PlatformServices => App.CurrentApp.PlatformServices;
@@ -77,25 +71,12 @@ public sealed partial class MainPage : Page
         _shellPointer = OnShellPointerObserved;
 
         _currentViewModel = CoreService.GetViewModel();
-        DevToolsTitle.Text = WedgedStrings.DeveloperTools;
-        LabelButton(DevToolsDockToggleButton, WedgedStrings.Pick("切换右侧或底部停靠", "Switch between right and bottom docking"));
-        LabelButton(DevToolsCloseButton, WedgedStrings.Pick("关闭开发者工具", "Close Developer Tools"));
-        PwaBannerInstallButton.Content = WedgedStrings.Pick("安装", "Install");
-        PwaOpenButton.Content = WedgedStrings.Pick("立即打开", "Open App");
         PwaStatusBanner.PointerEntered += (_, _) => { _pwaStatusHovered = true; PausePwaDismissal(); };
         PwaStatusBanner.PointerExited += (_, _) => { _pwaStatusHovered = false; _ = DismissPwaStatusLaterAsync(); };
         PwaStatusBanner.GotFocus += (_, _) => { _pwaStatusFocused = true; PausePwaDismissal(); };
         PwaStatusBanner.LostFocus += (_, _) => { _pwaStatusFocused = false; _ = DismissPwaStatusLaterAsync(); };
-        LabelButton(PwaDismissButton, WedgedStrings.Pick("关闭安装提示", "Dismiss install prompt"));
-
-        AutomationProperties.SetName(BackButton, WedgedStrings.Back);
-        ToolTipService.SetToolTip(BackButton, $"{WedgedStrings.Back} (Alt+Left)");
-        AutomationProperties.SetName(ForwardButton, WedgedStrings.Forward);
-        ToolTipService.SetToolTip(ForwardButton, $"{WedgedStrings.Forward} (Alt+Right)");
-        AutomationProperties.SetName(MoreButton, WedgedStrings.More);
-        ToolTipService.SetToolTip(MoreButton, WedgedStrings.More);
-        AutomationProperties.SetName(SidebarEdgeGrip, WedgedStrings.OpenOrCloseTabList);
-        ToolTipService.SetToolTip(SidebarEdgeGrip, WedgedStrings.Pick("拖动调整宽度，点按展开 / 收起 (Ctrl+S)", "Drag to resize, click to open or close (Ctrl+S)"));
+        Loaded += (_, _) => WedgedStrings.Changed += RefreshLanguage;
+        Unloaded += (_, _) => WedgedStrings.Changed -= RefreshLanguage;
 
         WireWorkspaceEvents();
         WireAddressBarEvents();
@@ -106,6 +87,32 @@ public sealed partial class MainPage : Page
         Unloaded += OnPageUnloaded;
         ParallaxStage.AttachViewport(ViewportHostSlot);
         KeyDown += OnPageKeyDown;
+    }
+
+    private void RefreshLanguage()
+    {
+        DevToolsTitle.Text = WedgedStrings.DeveloperTools;
+        LabelButton(DevToolsDockToggleButton, WedgedStrings.Get("devtools.detach"));
+        LabelButton(DevToolsCloseButton, WedgedStrings.Get("devtools.close"));
+        PwaBannerInstallButton.Content = WedgedStrings.Get("common.install");
+        PwaOpenButton.Content = WedgedStrings.Get("pwa.launch");
+        LabelButton(PwaDismissButton, WedgedStrings.Get("common.dismiss"));
+
+        AutomationProperties.SetName(BackButton, WedgedStrings.Back);
+        ToolTipService.SetToolTip(BackButton, $"{WedgedStrings.Back} (Alt+Left)");
+        AutomationProperties.SetName(ForwardButton, WedgedStrings.Forward);
+        ToolTipService.SetToolTip(ForwardButton, $"{WedgedStrings.Forward} (Alt+Right)");
+        AutomationProperties.SetName(MoreButton, WedgedStrings.More);
+        ToolTipService.SetToolTip(MoreButton, WedgedStrings.More);
+        AutomationProperties.SetName(SidebarEdgeGrip, WedgedStrings.OpenOrCloseTabList);
+        ToolTipService.SetToolTip(SidebarEdgeGrip, WedgedStrings.Get("a11y.resizeTabList"));
+
+        PreviewError.Text = WedgedStrings.Get("error.webView");
+        AutomationProperties.SetName(BrowserPanel, WedgedStrings.Get("a11y.sidebar"));
+        RefreshAddressBarPreferences();
+        RenderViewModel(CoreService.GetViewModel(), animateSpace: false);
+        if (_detectedPwaManifest is { } manifest)
+            PwaBannerTitleText.Text = WedgedStrings.Format("pwa.installConfirm", "name", manifest.Name);
     }
 
     private static void LabelButton(Button button, string text)
@@ -129,13 +136,10 @@ public sealed partial class MainPage : Page
         ShellRootGrid.AddHandler(PointerMovedEvent, _shellPointer, true);
         ActualThemeChanged += OnActualThemeChanged;
         _hostWindow ??= App.CurrentApp.MainWindowInstance;
+        _windowRadius = ((CornerRadius)Application.Current.Resources["OverlayCornerRadius"]).TopLeft;
         WindowCaptionOverlayControl.AttachWindow(_hostWindow);
+        WindowCaptionOverlayControl.EdgeReached += _motion.ResetScrollShrinkWithSpring;
         WindowCaptionOverlayControl.IslandRevealChanged += _motion.SetIslandReveal;
-
-        if (XamlRoot is not null)
-        {
-            XamlRoot.Changed += OnXamlRootChanged;
-        }
 
         AddressBar.Attach(_hostWindow, q => CoreService.QueryOmniBar(q, 8));
 
@@ -157,14 +161,12 @@ public sealed partial class MainPage : Page
             frameApplied: OnGeometryFrameApplied,
             settledClearanceCallback: OnChromeClearanceSettled);
 
-        RefreshAddressBarPreferences();
+        RefreshLanguage();
 
         CoreService.StateChanged += OnCoreStateChanged;
 
         _motion.UpdateStageSize(ActualWidth, ActualHeight);
-        RenderViewModel(CoreService.GetViewModel(), animateSpace: false);
         ShellRootGrid.Focus(FocusState.Programmatic);
-        ScheduleNonClientRegionUpdate();
 
         await InitializePlatformServicesIfPresentAsync();
     }
@@ -175,14 +177,11 @@ public sealed partial class MainPage : Page
         ShellRootGrid.RemoveHandler(PointerPressedEvent, _shellPointer);
         ShellRootGrid.RemoveHandler(PointerMovedEvent, _shellPointer);
         ActualThemeChanged -= OnActualThemeChanged;
+        WindowCaptionOverlayControl.EdgeReached -= _motion.ResetScrollShrinkWithSpring;
         WindowCaptionOverlayControl.IslandRevealChanged -= _motion.SetIslandReveal;
         _handoffVersion++;
         ParallaxStage.CancelImmediate();
         CoreService.StateChanged -= OnCoreStateChanged;
-        if (XamlRoot is not null)
-        {
-            XamlRoot.Changed -= OnXamlRootChanged;
-        }
 
         if (PlatformServices is not null)
         {
@@ -190,6 +189,7 @@ public sealed partial class MainPage : Page
             {
                 host.AcceleratorRequested -= OnWebViewAccelerator;
                 host.PreviewUpdated -= OnPreviewUpdated;
+                host.LoadStatusChanged -= PageError.Update;
             }
             PlatformServices.WebViewHost.ActiveViewportScrollChanged -= OnActiveViewportScrollChanged;
             PlatformServices.WebViewHost.NewTabRequested -= OnWebViewNewTabRequested;
@@ -211,12 +211,10 @@ public sealed partial class MainPage : Page
         WorkspaceView.LayoutGeometryChanged += () =>
         {
             if (_addressStyle == AddressBarStyle.Integrated) _motion.EvaluateAndApplyFrame();
-            ScheduleNonClientRegionUpdate();
         };
         WorkspaceView.ScrollPositionChanged += () =>
         {
             _motion.OnListScroll();
-            ScheduleNonClientRegionUpdate();
         };
 
         WorkspaceView.TabActivated += async tabId => await ActivateTabAsync(tabId, closeLiftedPanel: true);
@@ -266,7 +264,6 @@ public sealed partial class MainPage : Page
         AddressBar.Dismissed += () =>
         {
             _motion.SetEditing(false);
-            ScheduleNonClientRegionUpdate();
         };
     }
 
@@ -346,7 +343,6 @@ public sealed partial class MainPage : Page
 
         _motion.MotionSettled += () =>
         {
-            ScheduleNonClientRegionUpdate();
             if (_isDevToolsOpen && _devToolsAvoidBottom != ShouldAvoidBottomChrome)
                 ApplyDevToolsLayout();
         };
@@ -367,26 +363,19 @@ public sealed partial class MainPage : Page
             if (MainStageGrid.Margin.Left != inset)
                 MainStageGrid.Margin = new Thickness(inset, 0, 0, 0);
             _stageVisual.Properties.InsertVector3("Translation", new System.Numerics.Vector3((float)(targetLeft - inset), 0, 0));
-            WindowCaptionOverlayControl.UpdateSidebarClearance(targetLeft);
         }
 
         var overlayTop = Math.Max(58, frame.SettledTopFixedClearanceDip);
         if (PageOverlays.Margin.Top != overlayTop)
             PageOverlays.Margin = new Thickness(16, overlayTop, 16, 0);
 
-        // Keep material and divider out of layout so the list's origin never
-        // changes by a border pixel during a pose transition.
-        // Keep the sheet legible over the web until it reaches the Mica area.
-        var sheet = Math.Min(1, frame.PanelPose * 8);
-        PanelSheet.Opacity = sheet;
-        DockDivider.Opacity = 1 - sheet;
-        var radius = 12 * frame.PanelPose;
-        BrowserPanel.CornerRadius = PanelSheet.CornerRadius = _addressPosition == AddressBarPosition.Top
-            ? new CornerRadius(0, 0, radius, radius) : new CornerRadius(radius, radius, 0, 0);
+        WindowCaptionOverlayControl.Place(frame);
+        var radius = double.Lerp(_windowRadius, OnePanelGeometry.ControlRadius + OnePanelGeometry.UnitDip, frame.PanelPose);
+        if (BrowserPanel.CornerRadius.TopLeft != radius)
+            BrowserPanel.CornerRadius = PanelSheet.CornerRadius = PanelBackdrop.CornerRadius = new CornerRadius(radius);
         var shadow = frame.PanelPose > 0 ? _sheetShadow : null;
         if (BrowserPanel.Shadow != shadow) BrowserPanel.Shadow = shadow;
         if (!_gripHovered) SidebarEdgeGripPill.Opacity = targetLeft < 12 ? 0.28 : 0;
-        ScheduleNonClientRegionUpdate();
 
         // Toolbar button surface adapts smoothly between panel-embedded flat and floating Acrylic
         if (_lastEmbeddedFlatToolbar != frame.IsEmbeddedFlat)
@@ -437,6 +426,7 @@ public sealed partial class MainPage : Page
         {
             host.AcceleratorRequested += OnWebViewAccelerator;
             host.PreviewUpdated += OnPreviewUpdated;
+            host.LoadStatusChanged += PageError.Update;
         }
         webViewHost.ActiveViewportScrollChanged += OnActiveViewportScrollChanged;
         webViewHost.NewTabRequested += OnWebViewNewTabRequested;
@@ -479,13 +469,8 @@ public sealed partial class MainPage : Page
     {
         _motion.UpdateStageSize(e.NewSize.Width, e.NewSize.Height);
         ApplyDevToolsLayout();
-        ScheduleNonClientRegionUpdate();
     }
 
-    private void OnXamlRootChanged(XamlRoot sender, XamlRootChangedEventArgs args)
-    {
-        ScheduleNonClientRegionUpdate();
-    }
 
     // 07 §5 & §8.9: Close buttons follow the latest input device immediately
     private void OnShellPointerObserved(object sender, PointerRoutedEventArgs e)
@@ -497,186 +482,11 @@ public sealed partial class MainPage : Page
     }
 
     // =========================================================================
-    // Native Windows 11 Left Sidebar Blank-Space Drag Region (InputNonClientPointerSource)
-    // =========================================================================
     private void TrackFlyout(FlyoutBase flyout)
     {
-        flyout.Opened += (_, _) => UpdateNonClientDragRegions();
-        flyout.Closed += (_, _) => ScheduleNonClientRegionUpdate();
-    }
-
-    private void ScheduleNonClientRegionUpdate()
-    {
-        if (_nonClientUpdatePending) return;
-        _nonClientUpdatePending = true;
-        DispatcherQueue.TryEnqueue(Microsoft.UI.Dispatching.DispatcherQueuePriority.Low, () =>
-        {
-            _nonClientUpdatePending = false;
-            UpdateNonClientDragRegions();
-        });
-    }
-
-    private void UpdateNonClientDragRegions()
-    {
-        if (_hostWindow?.AppWindow is null || XamlRoot is null) return;
-
-        InputNonClientPointerSource nonClient;
-        try
-        {
-            nonClient = InputNonClientPointerSource.GetForWindowId(_hostWindow.AppWindow.Id);
-        }
-        catch
-        {
-            return;
-        }
-
-        var enableSidebarDrag =
-            _motion.IsSidebarDockedOpen && _motion.LastFrame.PanelPose < 0.005f &&
-            _motion.PanelOpenProgress > 0.95f &&
-            !AddressBar.IsOpen &&
-            !_settingsDialogOpen &&
-            BrowserPanel.Visibility == Visibility.Visible &&
-            BrowserPanel.ActualWidth > 1 &&
-            BrowserPanel.ActualHeight > 1 &&
-            VisualTreeHelper.GetOpenPopupsForXamlRoot(XamlRoot).Count == 0;
-
-        if (!enableSidebarDrag)
-        {
-            if (_lastCaptionRects.Length > 0)
-            {
-                nonClient.ClearRegionRects(NonClientRegionKind.Caption);
-                _lastCaptionRects = Array.Empty<RectInt32>();
-            }
-            if (_lastPassthroughRects.Length > 0)
-            {
-                nonClient.ClearRegionRects(NonClientRegionKind.Passthrough);
-                _lastPassthroughRects = Array.Empty<RectInt32>();
-            }
-            return;
-        }
-
-        var scale = XamlRoot.RasterizationScale;
-        var sidebarDipRect = new Rect(0, 0, _motion.SidebarWidthDip, ActualHeight);
-        var captionRects = new[] { ScaleRect(sidebarDipRect, scale) };
-
-        var frame = _motion.LastFrame;
-        var passthroughList = new List<RectInt32>(10);
-        void AddFloating(FrameworkElement element, Rect bounds)
-        {
-            if (element.Visibility == Visibility.Visible && element.IsHitTestVisible &&
-                bounds.Width > 0 && bounds.Height > 0)
-                passthroughList.Add(ScaleRect(bounds, scale));
-        }
-
-        AddFloating(BackButton, frame.BackBounds);
-        AddFloating(ForwardButton, frame.ForwardBounds);
-        AddFloating(MoreButton, frame.MoreBounds);
-        AddFloating(HorizontalSpaceStrip, frame.HorizontalStripBounds);
-        AddFloating(VerticalSpaceStrip, frame.VerticalStripBounds);
-        AddFloating(SidebarEdgeGrip, frame.EdgeGripBounds);
-        if (AddressBar.Surface.IsHitTestVisible) AddFloating(AddressBar, frame.AddressBounds);
-
-        var unclipped = new List<FrameworkElement>(1);
-        var scrollClipped = new List<FrameworkElement>(4);
-        WorkspaceView.CollectPassthroughElements(unclipped, scrollClipped, out var scrollClipContainer);
-
-        foreach (var el in unclipped)
-        {
-            if (TryGetScaledBounds(el, scale, clipBounds: null, out var rect))
-            {
-                passthroughList.Add(rect);
-            }
-        }
-
-        Rect? scrollClipDip = TryGetElementRectInRoot(scrollClipContainer, out var clipRect) ? clipRect : null;
-        foreach (var el in scrollClipped)
-        {
-            if (TryGetScaledBounds(el, scale, scrollClipDip, out var rect))
-            {
-                passthroughList.Add(rect);
-            }
-        }
-
-        var passthroughRects = passthroughList.ToArray();
-
-        if (!AreRectArraysEqual(_lastCaptionRects, captionRects))
-        {
-            nonClient.SetRegionRects(NonClientRegionKind.Caption, captionRects);
-            _lastCaptionRects = captionRects;
-        }
-
-        if (!AreRectArraysEqual(_lastPassthroughRects, passthroughRects))
-        {
-            nonClient.SetRegionRects(NonClientRegionKind.Passthrough, passthroughRects);
-            _lastPassthroughRects = passthroughRects;
-        }
-    }
-
-    private bool TryGetElementRectInRoot(FrameworkElement element, out Rect rect)
-    {
-        rect = default;
-        if (element.Visibility != Visibility.Visible || element.ActualWidth <= 1 || element.ActualHeight <= 1)
-        {
-            return false;
-        }
-
-        try
-        {
-            var origin = WorkspaceView.GetStationaryOrigin(element, ShellRootGrid);
-            rect = new Rect(origin.X, origin.Y, element.ActualWidth, element.ActualHeight);
-            return true;
-        }
-        catch
-        {
-            return false;
-        }
-    }
-
-    private bool TryGetScaledBounds(FrameworkElement element, double scale, Rect? clipBounds, out RectInt32 scaledRect)
-    {
-        scaledRect = default;
-        if (!TryGetElementRectInRoot(element, out var rect))
-        {
-            return false;
-        }
-
-        if (clipBounds is Rect clip)
-        {
-            var left = Math.Max(rect.X, clip.X);
-            var top = Math.Max(rect.Y, clip.Y);
-            var right = Math.Min(rect.X + rect.Width, clip.X + clip.Width);
-            var bottom = Math.Min(rect.Y + rect.Height, clip.Y + clip.Height);
-            if (right <= left + 1.0 || bottom <= top + 1.0)
-            {
-                return false;
-            }
-            rect = new Rect(left, top, right - left, bottom - top);
-        }
-
-        scaledRect = ScaleRect(rect, scale);
-        return scaledRect.Width > 0 && scaledRect.Height > 0;
-    }
-
-    private static RectInt32 ScaleRect(Rect rect, double scale)
-    {
-        var x = (int)Math.Floor(rect.X * scale);
-        var y = (int)Math.Floor(rect.Y * scale);
-        var w = (int)Math.Ceiling(rect.Right * scale) - x;
-        var h = (int)Math.Ceiling(rect.Bottom * scale) - y;
-        return new RectInt32(x, y, Math.Max(0, w), Math.Max(0, h));
-    }
-
-    private static bool AreRectArraysEqual(RectInt32[] a, RectInt32[] b)
-    {
-        if (a.Length != b.Length) return false;
-        for (var i = 0; i < a.Length; i++)
-        {
-            if (a[i].X != b[i].X || a[i].Y != b[i].Y || a[i].Width != b[i].Width || a[i].Height != b[i].Height)
-            {
-                return false;
-            }
-        }
-        return true;
+        void Dismiss() => flyout.Hide();
+        flyout.Opened += (_, _) => WedgedStrings.Changed += Dismiss;
+        flyout.Closed += (_, _) => WedgedStrings.Changed -= Dismiss;
     }
 
     // =========================================================================
@@ -743,7 +553,7 @@ public sealed partial class MainPage : Page
         PreviewSpaceText.Text = activeSpace?.Name ?? "Wedged";
         PreviewTitleText.Text = activeTab?.Title ?? "Wedged";
         PreviewUrlText.Text = activeTab?.Url ?? "about:blank";
-        PreviewDevToolsTargetText.Text = WedgedStrings.Pick("目标：", "Target: ") + (activeTab?.Url ?? "about:blank");
+        PreviewDevToolsTargetText.Text = activeTab?.Url ?? "about:blank";
 
         if (tabChanged)
         {
@@ -754,7 +564,6 @@ public sealed partial class MainPage : Page
             _motion.EvaluateAndApplyFrame();
         }
 
-        ScheduleNonClientRegionUpdate();
     }
 
     private static SpaceSnapshot? GetActiveSpace(BrowserViewModel vm) =>
@@ -982,6 +791,7 @@ public sealed partial class MainPage : Page
                 OpenUserDownloadsFolderFallback();
             }
         },
+        OpenFile = OpenFile,
         NewWindow = () => App.LaunchBrowserWindow(isPrivate: false),
         TogglePanel = () => _motion.TogglePanel(),
         Settings = () => _ = OpenSettingsDialogAsync(),
@@ -1017,11 +827,47 @@ public sealed partial class MainPage : Page
         }
     }
 
+    private async void OpenFile()
+    {
+        if (_hostWindow is null) return;
+        var picker = new Microsoft.Windows.Storage.Pickers.FileOpenPicker(_hostWindow.AppWindow.Id);
+        if (await picker.PickSingleFileAsync() is { } file)
+            await NavigateOrOpenAsync(new Uri(file.Path).AbsoluteUri);
+    }
+
+    private MenuFlyout CreateChromeMenu(bool page)
+    {
+        var tab = FindActiveTab(_currentViewModel);
+        var link = !WedgedUiHelpers.IsBlankOrNewTabUrl(tab?.Url);
+        var web = Uri.TryCreate(tab?.Url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https";
+        var isPrivate = App.CurrentApp.IsPrivateWindow;
+        var apps = isPrivate ? Array.Empty<PwaAppInfo>() : CoreService.ListPwaApps();
+#if DIRECT_DIST
+        const bool direct = true;
+#else
+        const bool direct = false;
+#endif
+        var menus = CoreService.GetChromeMenus(new ChromeContext("windows", _motion.IsWideMode,
+            _motion.IsSidebarDockedOpen, _motion.IsLiftedPanelOpen, _motion.CanTogglePanel, isPrivate,
+            tab != null, tab?.IsPinned == true, link, link && _hostWindow != null, web && !isPrivate,
+            PlatformServices != null, _hostWindow != null, direct, _currentViewModel.Extensions.Count > 0, apps.Count > 0));
+        return BrowserMenus.Create(page ? menus.PageMenu : menus.MoreMenu, BuildMenuActions(), _currentViewModel.Adblock,
+            web, apps, app => _ = LaunchAppAsync(app));
+    }
+
+    private async Task LaunchAppAsync(PwaAppInfo app)
+    {
+        try { await PlatformServices!.Pwa.LaunchPwaWindowAsync(app); }
+        catch (Exception ex)
+        {
+            System.Diagnostics.Debug.WriteLine(ex);
+            ShowPwaStatus(InfoBarSeverity.Error, WedgedStrings.Get("pwa.unavailable"));
+        }
+    }
+
     private void ShowPageMenuAt(FrameworkElement anchor, Point? position)
     {
-        var active = FindActiveTab(_currentViewModel);
-        var state = new PageMenuState(active, _currentViewModel.Adblock);
-        var flyout = BrowserMenus.CreatePageMenuFlyout(state, BuildMenuActions());
+        var flyout = CreateChromeMenu(page: true);
         TrackFlyout(flyout);
         if (position is Point pt)
         {
@@ -1035,11 +881,7 @@ public sealed partial class MainPage : Page
 
     private void OnMoreButtonClick(object sender, RoutedEventArgs e)
     {
-        var active = FindActiveTab(_currentViewModel);
-        var pageState = new PageMenuState(active, _currentViewModel.Adblock);
-        var moreState = new MoreMenuState(pageState, _motion.IsWideMode,
-            _motion.IsWideMode ? _motion.IsSidebarDockedOpen : _motion.IsLiftedPanelOpen, _motion.CanTogglePanel);
-        var flyout = BrowserMenus.CreateMoreMenuFlyout(moreState, BuildMenuActions());
+        var flyout = CreateChromeMenu(page: false);
         TrackFlyout(flyout);
         flyout.Placement = _motion.IsVerticalToolbar
             ? FlyoutPlacementMode.RightEdgeAlignedBottom
@@ -1259,7 +1101,7 @@ public sealed partial class MainPage : Page
             _detectedPwaManifest = candidate;
             if (candidate is not null && !_installingPwa)
             {
-                PwaBannerTitleText.Text = WedgedStrings.Pick($"将“{candidate.Name}”安装为应用", $"Install \"{candidate.Name}\" as an app");
+                PwaBannerTitleText.Text = WedgedStrings.Format("pwa.installConfirm", "name", candidate.Name);
                 PwaBannerSubtitleText.Text = candidate.StartUrl;
                 PwaHintBanner.Visibility = Visibility.Visible;
             }
@@ -1454,7 +1296,6 @@ public sealed partial class MainPage : Page
         if (_settingsDialogOpen) return;
         _motion.SetEditing(true);
         AddressBar.Open(FindActiveTab(_currentViewModel)?.Url);
-        ScheduleNonClientRegionUpdate();
     }
 
     private async void OnBackClick(object sender, RoutedEventArgs e)
@@ -1574,38 +1415,39 @@ public sealed partial class MainPage : Page
             AddressBar.Close();
             PwaHintBanner.Visibility = Visibility.Collapsed;
             var services = PlatformServices ?? throw new InvalidOperationException(
-                WedgedStrings.Pick("Web App 服务不可用。", "Web App services are unavailable."));
+                WedgedStrings.Get("pwa.unavailable"));
             var tab = FindActiveTab(_currentViewModel);
-            ShowPwaStatus(InfoBarSeverity.Informational, WedgedStrings.Pick("正在读取应用信息…", "Reading app details…"));
+            ShowPwaStatus(InfoBarSeverity.Informational, WedgedStrings.Get("common.loading"));
             var candidate = _detectedPwaManifest ?? await services.WebViewHost.BuildInstallCandidateForActivePageAsync();
             if (!IsLoaded) return;
             if (tab?.Id != _currentViewModel.ActiveTabId)
-                throw new InvalidOperationException(WedgedStrings.Pick("页面已变更，请重新安装。", "The page changed. Try installing again."));
+                throw new InvalidOperationException(WedgedStrings.Get("common.retry"));
             if (candidate is null && FindActiveTab(_currentViewModel) is { } current)
                 candidate = Services.WebView2HostService.PageCandidate(current.Url, current.Title, current.FaviconUrl);
             if (candidate is null)
-                throw new InvalidOperationException(WedgedStrings.Pick("请在 HTTP 或 HTTPS 网页上安装。", "Open an HTTP or HTTPS page to install an app."));
+                throw new InvalidOperationException(WedgedStrings.Get("pwa.noManifest"));
 
             PwaStatusBanner.IsOpen = false;
             candidate = await ConfirmPwaInstallAsync(candidate);
             if (candidate is null) return;
 
-            ShowPwaStatus(InfoBarSeverity.Informational, WedgedStrings.Pick("正在安装…", "Installing…"));
+            ShowPwaStatus(InfoBarSeverity.Informational, WedgedStrings.Get("common.loading"));
             var installed = await services.Pwa.InstallPwaAsync(candidate);
             ShowPwaStatus(InfoBarSeverity.Success,
-                WedgedStrings.Pick($"已安装“{installed.Name}”", $"Installed “{installed.Name}”"),
-                WedgedStrings.Pick("已添加到开始菜单和桌面。", "Added to Start and the desktop."), installed);
+                WedgedStrings.Get("pwa.installed") + " · " + installed.Name,
+                WedgedStrings.Get("pwa.shortcut"), installed);
         }
         catch (Exception ex)
         {
-            ShowPwaStatus(InfoBarSeverity.Error, WedgedStrings.Pick("安装失败", "Installation failed"), ex.Message);
+            System.Diagnostics.Debug.WriteLine(ex);
+            ShowPwaStatus(InfoBarSeverity.Error, WedgedStrings.Get("pwa.failed"));
         }
         finally { _installingPwa = false; }
     }
 
     private async Task<PwaManifestCandidate?> ConfirmPwaInstallAsync(PwaManifestCandidate candidate)
     {
-        var name = new TextBox { Header = WedgedStrings.Pick("应用名称", "App name"), Text = candidate.Name };
+        var name = new TextBox { Header = WedgedStrings.Get("more.webApps"), Text = candidate.Name };
         var origin = new TextBlock
         {
             Text = new Uri(candidate.StartUrl).Authority,
@@ -1622,21 +1464,20 @@ public sealed partial class MainPage : Page
         details.Children.Add(origin);
         details.Children.Add(new TextBlock
         {
-            Text = WedgedStrings.Pick("将在开始菜单和桌面创建快捷方式，应用将在独立无框窗口中打开。",
-                "Shortcuts will be added to Start and your desktop. The app opens in its own frameless window."),
+            Text = WedgedStrings.Get("pwa.standalone"),
             TextWrapping = TextWrapping.Wrap,
             Style = (Style)Application.Current.Resources["CaptionTextBlockStyle"]
         });
         Grid.SetColumn(details, 1);
-        header.Children.Add(await CreatePwaBadgeAsync(candidate));
+        header.Children.Add(CreatePwaBadge(candidate));
         header.Children.Add(details);
         var dialog = new ContentDialog
         {
             XamlRoot = XamlRoot,
             Title = WedgedStrings.InstallAsWebApp,
             Content = new StackPanel { Spacing = 16, Children = { header, name } },
-            PrimaryButtonText = WedgedStrings.Pick("安装", "Install"),
-            CloseButtonText = WedgedStrings.Pick("取消", "Cancel"),
+            PrimaryButtonText = WedgedStrings.Get("common.install"),
+            CloseButtonText = WedgedStrings.Get("common.cancel"),
             DefaultButton = ContentDialogButton.Primary,
             IsPrimaryButtonEnabled = !string.IsNullOrWhiteSpace(name.Text)
         };
@@ -1649,34 +1490,18 @@ public sealed partial class MainPage : Page
         _settingsDialogOpen = true;
         try
         {
-            UpdateNonClientDragRegions();
             return await dialog.ShowAsync() == ContentDialogResult.Primary
                 ? candidate with { Name = name.Text.Trim() } : null;
         }
         finally
         {
             _settingsDialogOpen = false;
-            ScheduleNonClientRegionUpdate();
         }
     }
 
-    private static async Task<Border> CreatePwaBadgeAsync(PwaManifestCandidate candidate)
+    private static SiteIconView CreatePwaBadge(PwaManifestCandidate candidate)
     {
-        var badge = new Border { Width = 44, Height = 44, CornerRadius = new CornerRadius(10) };
-        if (candidate.IconPngBytes is { Length: > 0 } bytes)
-        {
-            try
-            {
-                using var stream = new InMemoryRandomAccessStream();
-                await stream.WriteAsync(bytes.AsBuffer());
-                stream.Seek(0);
-                var bitmap = new BitmapImage();
-                await bitmap.SetSourceAsync(stream);
-                badge.Background = new ImageBrush { ImageSource = bitmap, Stretch = Stretch.Uniform };
-                return badge;
-            }
-            catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); }
-        }
+        var badge = new Border { CornerRadius = new CornerRadius(10) };
         var hex = candidate.ThemeColor;
         if (hex is { Length: 4 } && hex[0] == '#') hex = $"#{hex[1]}{hex[1]}{hex[2]}{hex[2]}{hex[3]}{hex[3]}";
         var color = WedgedUiHelpers.ParseHexColor(hex, Color.FromArgb(255, 45, 106, 226));
@@ -1691,7 +1516,7 @@ public sealed partial class MainPage : Page
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center
         };
-        return badge;
+        return new SiteIconView { Width = 44, Height = 44, Url = candidate.StartUrl, Children = { badge } };
     }
 
     private void ShowPwaStatus(InfoBarSeverity severity, string title, string message = "", PwaAppInfo? app = null)
@@ -1734,13 +1559,14 @@ public sealed partial class MainPage : Page
         try
         {
             if (_installedPwa is not { } app || PlatformServices is not { } services)
-                throw new InvalidOperationException(WedgedStrings.Pick("Web App 不可用。", "Web App unavailable."));
+                throw new InvalidOperationException(WedgedStrings.Get("pwa.unavailable"));
             await services.Pwa.LaunchPwaWindowAsync(app);
             PwaStatusBanner.IsOpen = false;
         }
         catch (Exception ex)
         {
-            ShowPwaStatus(InfoBarSeverity.Error, WedgedStrings.Pick("无法打开应用", "Couldn’t open app"), ex.Message);
+            System.Diagnostics.Debug.WriteLine(ex);
+            ShowPwaStatus(InfoBarSeverity.Error, WedgedStrings.Get("pwa.unavailable"));
         }
     }
 
@@ -1757,7 +1583,6 @@ public sealed partial class MainPage : Page
         _settingsDialogOpen = true;
         try
         {
-            UpdateNonClientDragRegions();
             var dialog = new SettingsDialog(CoreService, PlatformServices)
             {
                 XamlRoot = XamlRoot,
@@ -1769,7 +1594,6 @@ public sealed partial class MainPage : Page
         {
             _settingsDialogOpen = false;
             RefreshAddressBarPreferences();
-            ScheduleNonClientRegionUpdate();
         }
     }
 

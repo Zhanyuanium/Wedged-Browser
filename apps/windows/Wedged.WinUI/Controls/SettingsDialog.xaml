@@ -42,8 +42,6 @@
                         <TextBlock x:Name="DeviceLabel" Style="{StaticResource SettingDescriptionStyle}" />
                         <TextBlock x:Name="DeviceNodeText" Grid.Column="1" FontSize="12"
                                    TextWrapping="Wrap" IsTextSelectionEnabled="True" />
-                        <TextBlock x:Name="SyncLabel" Grid.Row="1" Style="{StaticResource SettingDescriptionStyle}" />
-                        <TextBlock x:Name="SyncOpsText" Grid.Row="1" Grid.Column="1" FontSize="12" />
                         <TextBlock x:Name="TabsLabel" Grid.Row="2" Style="{StaticResource SettingDescriptionStyle}" />
                         <TextBlock x:Name="MemoryTiersText" Grid.Row="2" Grid.Column="1" FontSize="12" TextWrapping="Wrap" />
                         <TextBlock x:Name="RamLabel" Grid.Row="3" Style="{StaticResource SettingDescriptionStyle}" />

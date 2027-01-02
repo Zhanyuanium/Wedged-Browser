@@ -19,28 +19,20 @@ import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.*
-import androidx.compose.ui.text.TextStyle
-import androidx.compose.ui.text.style.TextMotion
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import app.doubao.wedged.core.*
+import app.doubao.wedged.core.Ui
+import app.doubao.wedged.localfiles.DocumentSource
 import app.doubao.wedged.motion.NEW_TAB_SENTINEL_ID
-import kotlinx.coroutines.delay
 import kotlin.math.abs
-
-internal val addressLineHeight = 20.sp
-
-internal fun addressTextStyle(insecure: Boolean) = TextStyle(
-    lineHeight = addressLineHeight,
-    fontSize = 14.5.sp,
-    fontWeight = if (insecure) FontWeight.SemiBold else FontWeight.Medium,
-    textMotion = TextMotion.Animated,
-)
+import kotlinx.coroutines.delay
 
 /**
  * Doc 07 §2: The single unified Address Bar object across all four states and all four
@@ -100,14 +92,14 @@ internal fun BrowserSession.AddressBar(
 
     val suggestionInput = query.text
     val local = localInput(suggestionInput)
-    LaunchedEffect(focused, suggestionInput, lease, local) {
+    LaunchedEffect(focused, suggestionInput, lease, local, Ui.locale) {
         if (!focused) return@LaunchedEffect
         if (local) {
             suggestions = listOf(
                 OmniBarSuggestion(
                     "local-document",
                     OmniBarSuggestionKind.NavigateUrl,
-                    "打开本地文件",
+                    Ui["file.openLocal"],
                     suggestionInput,
                     suggestionInput,
                     100,
@@ -189,7 +181,8 @@ internal fun BrowserSession.AddressBar(
     val minOneRowPx = 44f * stage.density
     if (suggestions.isNotEmpty() && layout.suggestionsMaxHeightPx >= minOneRowPx && (focused || editing > 0.01f)) {
         val sugWidthDp = with(density) { rect.width.toDp() }
-        val suggestionShape = RoundedCornerShape(24.dp)
+        val suggestionElevation = skin.elevation.dp
+        val suggestionShape = MaterialTheme.shapes.large
         val maxSugHeightDp = with(density) { layout.suggestionsMaxHeightPx.toDp() }
         val listState = rememberLazyListState()
         Surface(
@@ -211,14 +204,14 @@ internal fun BrowserSession.AddressBar(
                     scaleY = 0.88f + 0.12f * vis
                     transformOrigin = TransformOrigin(0.5f, if (layout.suggestionsAbove) 1f else 0f)
                     this.shape = suggestionShape
-                    shadowElevation = 8.dp.toPx() * vis
+                    shadowElevation = suggestionElevation.toPx() * vis
                 },
             shape = suggestionShape,
             color = MaterialTheme.colorScheme.surfaceContainerHighest,
         ) {
             LazyColumn(
                 state = listState,
-                contentPadding = PaddingValues(6.dp),
+                contentPadding = PaddingValues(8.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalEdgeDissolve(listState, maxDepth = 24.dp),
@@ -288,7 +281,7 @@ internal fun BrowserSession.AddressBar(
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
     val slotElevationPx = with(density) {
-        (if (flatInPanel && editing < 0.2f) 0.dp else 5.dp).toPx() * (1f - minimized * 0.5f)
+        (if (flatInPanel && editing < 0.2f) 0.dp else skin.elevation.dp).toPx() * (1f - minimized * 0.5f)
     }
 
     val slotWidthDp = with(density) { rect.width.toDp() }
@@ -321,7 +314,6 @@ internal fun BrowserSession.AddressBar(
             key(id ?: "__empty_slot__") {
                 val sliceWidthDp = with(density) { slice.visibleWidth.toDp() }
                 val cornerPx = minOf(
-                    lerpFloat(rect.height / 2f, 20f * stage.density, mergedOpenWeight),
                     rect.height / 2f,
                     slice.visibleWidth / 2f,
                 ).coerceAtLeast(4f)
@@ -342,6 +334,8 @@ internal fun BrowserSession.AddressBar(
                             if (!focused) {
                                 Modifier
                                     .combinedClickable(
+                                        onClickLabel = Ui["address.edit"],
+                                        onLongClickLabel = Ui["menu.page"],
                                         onClick = ::edit,
                                         onLongClick = {
                                             motion.restoreMinimized()
@@ -356,11 +350,10 @@ internal fun BrowserSession.AddressBar(
                         ),
                     shape = capsuleShape,
                     color = capsuleBaseColor,
-                    border = if (mergedOpenWeight > 0.5f || editing > 0.5f) {
+                    border = if (editing > 0.5f) {
                         BorderStroke(
                             1.dp,
-                            if (editing > 0.5f) MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                            else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f),
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
                         )
                     } else null,
                 ) {
@@ -431,33 +424,39 @@ private fun BrowserSession.CapsuleInnerContent(
             modifier = Modifier
                 .fillMaxSize()
                 .graphicsLayer { alpha = editing }
-                .padding(start = 14.dp, end = 4.dp),
+                .padding(horizontal = 8.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Icon(
-                imageVector = WedgedIcons.Search,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(19.dp),
-            )
-            Spacer(Modifier.width(10.dp))
+            val picker = androidx.activity.compose.rememberLauncherForActivityResult(
+                androidx.activity.result.contract.ActivityResultContracts.OpenDocument(),
+            ) { uri ->
+                if (uri != null) perform {
+                    openIncoming(DocumentSource.Location(uri.toString()))
+                }
+            }
+            IconButton(onClick = { picker.launch(arrayOf("*/*")) }, modifier = Modifier.size(36.dp)) {
+                Icon(WedgedIcons.Folder, Ui["file.openLocal"], Modifier.size(19.dp))
+            }
+            Spacer(Modifier.width(8.dp))
             Box(
                 modifier = Modifier.weight(1f),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 if (query.text.isEmpty()) {
                     Text(
-                        text = "输入网址或搜索",
+                        text = Ui["address.placeholder"],
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                     )
                 }
+                val addressLabel = Ui["a11y.addressBar"]
                 BasicTextField(
                     value = query,
                     onValueChange = { query = it },
                     modifier = Modifier
                         .fillMaxWidth()
+                        .semantics { contentDescription = addressLabel }
                         .focusRequester(focusRequester),
                     enabled = focused,
                     singleLine = true,
@@ -479,7 +478,7 @@ private fun BrowserSession.CapsuleInnerContent(
             ) {
                 Icon(
                     imageVector = WedgedIcons.Close,
-                    contentDescription = if (query.text.isNotEmpty()) "清除输入" else "取消编辑",
+                    contentDescription = if (query.text.isNotEmpty()) Ui["common.clear"] else Ui["common.cancel"],
                     tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp),
                 )
@@ -501,9 +500,9 @@ internal fun BrowserSession.AddressDisplayContent(
 ) {
     val localLabel = localLabel(tab)
     val insecure = !isNewTabSlot && isInsecureWebUrl(tab?.url, localLabel != null)
-    val shortAddress = remember(tab?.url, localLabel) { formatDisplayAddress(tab?.url, localLabel) }
-    val addressLabel = if (isNewTabSlot) "新标签页" else shortAddress.ifBlank { "输入网址或搜索" }
-    val titleLabel = if (isNewTabSlot) "新建标签页" else tab?.displayTitle(shortAddress) ?: "新标签页"
+    val shortAddress = remember(tab?.url, localLabel, Ui.locale) { formatDisplayAddress(tab?.url, localLabel) }
+    val addressLabel = if (isNewTabSlot) Ui["tab.new"] else shortAddress.ifBlank { Ui["address.placeholder"] }
+    val titleLabel = if (isNewTabSlot) Ui["tab.new"] else tab?.displayTitle(shortAddress) ?: Ui["tab.new"]
     val chromeDetailFade = ((1f - minimized) * 1.5f - 0.5f).coerceIn(0f, 1f)
 
     Box(
@@ -516,14 +515,14 @@ internal fun BrowserSession.AddressDisplayContent(
             Box(
                 modifier = Modifier
                     .align(Alignment.CenterStart)
-                    .padding(start = 13.dp)
+                    .padding(start = 16.dp)
                     .graphicsLayer { alpha = chromeDetailFade },
                 contentAlignment = Alignment.Center,
             ) {
                 if (isNewTabSlot) {
                     Icon(
                         imageVector = WedgedIcons.Add,
-                        contentDescription = null,
+                        contentDescription = Ui["tab.new"],
                         tint = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(20.dp),
                     )
@@ -586,7 +585,7 @@ internal fun BrowserSession.AddressDisplayContent(
             Row(
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .padding(end = 4.dp)
+                    .padding(end = 8.dp)
                     .graphicsLayer { alpha = chromeDetailFade },
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -604,7 +603,7 @@ internal fun BrowserSession.AddressDisplayContent(
                 ) {
                     Icon(
                         imageVector = if (isLoading) WedgedIcons.Close else WedgedIcons.Refresh,
-                        contentDescription = if (isLoading) "停止加载" else "刷新",
+                        contentDescription = if (isLoading) Ui["nav.stop"] else Ui["nav.reload"],
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(18.dp),
                     )
@@ -618,7 +617,7 @@ internal fun BrowserSession.AddressDisplayContent(
                     ) {
                         Icon(
                             imageVector = WedgedIcons.Close,
-                            contentDescription = "关闭标签页",
+                            contentDescription = Ui["tab.close"],
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(16.dp),
                         )
@@ -642,20 +641,20 @@ private fun SuggestionRow(
         else -> WedgedIcons.Language
     }
     val kindBadge = when (item.kind) {
-        OmniBarSuggestionKind.WebSearch -> "搜索"
-        OmniBarSuggestionKind.OpenTab -> "已打开的标签页"
-        OmniBarSuggestionKind.History -> "历史"
-        OmniBarSuggestionKind.Bookmark -> "书签"
+        OmniBarSuggestionKind.WebSearch -> Ui["address.search"]
+        OmniBarSuggestionKind.OpenTab -> Ui["tab.tabs"]
+        OmniBarSuggestionKind.History -> Ui["more.history"]
+        OmniBarSuggestionKind.Bookmark -> null
         else -> null
     }
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(16.dp))
+            .clip(MaterialTheme.shapes.small)
             .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 9.dp),
+            .padding(horizontal = 8.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Icon(
             imageVector = icon,

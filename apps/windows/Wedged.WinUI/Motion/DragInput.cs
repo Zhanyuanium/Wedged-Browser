@@ -138,11 +138,12 @@ internal sealed class DragInput : IDisposable
         try
         {
             // Buttons can synchronously raise CaptureLost during transfer.
-            for (var node = _source; node != null && node != _region; node = VisualTreeHelper.GetParent(node))
+            for (var node = _source; node != null; node = VisualTreeHelper.GetParent(node))
             {
                 if (node is TabActionButton button) button.CancelTap();
                 if (node is UIElement child && child.PointerCaptures?.Any(p => p.PointerId == e.Pointer.PointerId) == true)
                     child.ReleasePointerCapture(e.Pointer);
+                if (node == _region) break;
             }
             // Cancel the ScrollViewer above the original row. The stationary
             // capture surface is outside both the list and pin scrollers.

@@ -26,10 +26,10 @@ public sealed partial class ExtensionsFlyout : UserControl
     public ExtensionsFlyout()
     {
         InitializeComponent();
-        Heading.Text = Pick("扩展", "Extensions");
-        PackageLabel.Text = Pick("安装 .crx / .zip", "Install .crx / .zip");
-        FolderLabel.Text = Pick("加载扩展文件夹", "Load folder");
-        EmptyLabel.Text = Pick("尚未安装扩展", "No extensions installed yet");
+        Heading.Text = WedgedStrings.Get("page.extensions");
+        PackageLabel.Text = WedgedStrings.Get("extensions.installPackage");
+        FolderLabel.Text = WedgedStrings.Get("file.openFolder");
+        EmptyLabel.Text = WedgedStrings.Get("extensions.empty");
         AutomationProperties.SetName(this, Heading.Text);
         AutomationProperties.SetName(InstallExtensionButton, PackageLabel.Text);
         AutomationProperties.SetName(LoadFolderButton, FolderLabel.Text);
@@ -86,7 +86,7 @@ public sealed partial class ExtensionsFlyout : UserControl
         try
         {
             var items = _coreService.GetViewModel().Extensions.Select(ext => new ExtensionFlyoutItem(ext)).ToList();
-            ExtensionCountText.Text = Pick($"已安装 {items.Count} 个", $"{items.Count} installed");
+            ExtensionCountText.Text = items.Count.ToString("N0");
             EmptyState.Visibility = items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             ExtensionsRepeater.ItemsSource = items;
         }
@@ -105,9 +105,9 @@ public sealed partial class ExtensionsFlyout : UserControl
                 : await _extensions.PickAndInstallExtensionAsync(_hostWindow);
             if (installed == null) return;
             Refresh();
-            ShowStatus(Pick($"已安装 {installed.Name}。", $"Installed {installed.Name}."));
+            ShowStatus(installed.Name + " · " + Get("common.done"));
         }
-        catch (Exception ex) { ShowStatus(Pick($"安装失败：{ex.Message}", $"Installation failed. {ex.Message}")); }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); ShowStatus(WedgedStrings.Get("extensions.failed")); }
         finally { SuppressHostDismiss(false); }
     }
 
@@ -127,7 +127,8 @@ public sealed partial class ExtensionsFlyout : UserControl
         catch (Exception ex)
         {
             Refresh();
-            ShowStatus(Pick($"切换失败：{ex.Message}", $"Could not change extension state. {ex.Message}"));
+            System.Diagnostics.Debug.WriteLine(ex);
+            ShowStatus(WedgedStrings.Get("extensions.unavailable"));
         }
         finally { toggle.IsEnabled = true; }
     }
@@ -140,9 +141,9 @@ public sealed partial class ExtensionsFlyout : UserControl
             button.IsEnabled = false;
             if (_extensions != null) await _extensions.RemoveExtensionAsync(id);
             else _coreService.RemoveExtension(id);
-            ShowStatus(Pick("已移除扩展。", "Extension removed."));
+            ShowStatus(WedgedStrings.Get("common.done"));
         }
-        catch (Exception ex) { ShowStatus(Pick($"移除失败：{ex.Message}", $"Removal failed. {ex.Message}")); }
+        catch (Exception ex) { System.Diagnostics.Debug.WriteLine(ex); ShowStatus(WedgedStrings.Get("extensions.unavailable")); }
         finally
         {
             button.IsEnabled = true;
@@ -171,7 +172,7 @@ public sealed partial class ExtensionsFlyout : UserControl
                         .WaitAsync(TimeSpan.FromSeconds(5));
                 if (content == null)
                 {
-                    ShowStatus(Pick("扩展已停用或没有弹出页面。", "This extension is disabled or has no popup."));
+                    ShowStatus(WedgedStrings.Get("extensions.unavailable"));
                     return;
                 }
 
@@ -198,7 +199,8 @@ public sealed partial class ExtensionsFlyout : UserControl
         }
         catch (Exception ex)
         {
-            ShowStatus(Pick($"无法打开扩展：{ex.Message}", $"Could not open extension. {ex.Message}"));
+            System.Diagnostics.Debug.WriteLine(ex);
+            ShowStatus(WedgedStrings.Get("extensions.unavailable"));
         }
         finally { SuppressHostDismiss(false); }
     }
@@ -281,8 +283,8 @@ public sealed partial class ExtensionsFlyout : UserControl
 public sealed class ExtensionFlyoutItem(InstalledExtensionInfo info)
 {
     public ExtensionDisplayItem Item { get; } = new(info);
-    public string ToggleLabel => Pick($"启用 {Item.Name}", $"Enable {Item.Name}");
-    public string RemoveLabel => Pick($"移除 {Item.Name}", $"Remove {Item.Name}");
+    public string ToggleLabel => Get("common.enabled") + " " + Item.Name;
+    public string RemoveLabel => Get("common.remove") + " " + Item.Name;
 
     public UIElement Icon
     {

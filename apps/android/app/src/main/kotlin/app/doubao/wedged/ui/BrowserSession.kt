@@ -16,8 +16,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.yield
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
-internal const val SURFACE_EXHAUSTED_MESSAGE =
-    "All browser surfaces are occupied by active/audible tabs or standalone apps. Close a panel or tab and retry."
+internal val surfaceExhaustedMessage get() = Ui["error.webView"]
 
 private val EXTENSION_ID_PATTERN = Regex("[a-p]{32}")
 
@@ -69,7 +68,7 @@ internal suspend fun acquireTabWithFallback(
         closeDevTools()
         acquire()?.let { return it }
     }
-    onExhausted(SURFACE_EXHAUSTED_MESSAGE)
+    onExhausted(surfaceExhaustedMessage)
     return null
 }
 
@@ -89,54 +88,6 @@ internal fun buildTabSwipeSequence(space: Space?, activeTabId: String?): List<St
 
 internal fun buildSpaceSwipeSequence(spaces: List<Space>): List<String> =
     spaces.map { it.id }
-
-/**
- * Ensures `address_bar.style` and `address_bar.position` appear in the Settings descriptor list
- * even when running against a pre-merge `libwedged_ffi.so` whose `getSettings()` only lists 6 keys,
- * without duplicating them once Rust core emits them directly.
- */
-internal fun mergeAddressBarSettingDescriptors(
-    fromCore: List<SettingDescriptor>,
-    currentStyle: AddressBarStyle,
-    currentPosition: AddressBarPosition,
-): List<SettingDescriptor> {
-    val hasStyle = fromCore.any { it.key == ADDRESS_BAR_STYLE_KEY }
-    val hasPos = fromCore.any { it.key == ADDRESS_BAR_POSITION_KEY }
-    if (hasStyle && hasPos) return fromCore
-    val extras = buildList {
-        if (!hasStyle) {
-            add(
-                SettingDescriptor(
-                    key = ADDRESS_BAR_STYLE_KEY,
-                    section = "Address Bar",
-                    title = "Address bar style",
-                    description = "Keep the address bar independent or integrate it into the active tab row.",
-                    kind = SettingItemKind.Choice,
-                    boolValue = false,
-                    stringValue = currentStyle.wire,
-                    choices = listOf(AddressBarStyle.Independent.wire, AddressBarStyle.Integrated.wire),
-                ),
-            )
-        }
-        if (!hasPos) {
-            add(
-                SettingDescriptor(
-                    key = ADDRESS_BAR_POSITION_KEY,
-                    section = "Address Bar",
-                    title = "Address bar position",
-                    description = "Dock the address bar at the bottom or top of the panel and viewport.",
-                    kind = SettingItemKind.Choice,
-                    boolValue = false,
-                    stringValue = currentPosition.wire,
-                    choices = listOf(AddressBarPosition.Bottom.wire, AddressBarPosition.Top.wire),
-                ),
-            )
-        }
-    }
-    val insertAt = fromCore.indexOfLast { it.section == "Interface" }
-        .let { if (it >= 0) it + 1 else fromCore.size }
-    return fromCore.subList(0, insertAt) + extras + fromCore.subList(insertAt, fromCore.size)
-}
 
 internal data class ScopedGrant(
     val lease: WebViewLease,
@@ -161,24 +112,16 @@ internal sealed interface FloatingMenu {
     data class TabContext(val tabId: String, override val anchor: BoxRect) : FloatingMenu
 }
 
-internal enum class Panel(val label: String) {
-    Settings("设置"),
-    Extensions("扩展"),
-    Downloads("下载内容"),
-    Apps("Web 应用"),
-    Shield("内容拦截"),
-    History("历史记录"),
-    Inspector("开发者工具"),
-    Popup("扩展窗口"),
+internal enum class Panel(val key: String) {
+    Settings("more.settings"),
+    Extensions("page.extensions"),
+    Downloads("more.downloads"),
+    Apps("more.webApps"),
+    Shield("page.contentBlocking"),
+    History("more.history"),
+    Inspector("page.devtools"),
+    Popup("extensions.popup"),
 }
-
-private val SPACE_PRESETS = listOf(
-    Triple("工作", "💼", "#2F8F5B"),
-    Triple("研究", "🔬", "#C2712E"),
-    Triple("阅读", "📖", "#8A5CC7"),
-    Triple("灵感", "✨", "#1F8A9E"),
-    Triple("生活", "🌿", "#C9487A"),
-)
 
 internal class BrowserSession(
     val services: PlatformServices,
@@ -187,7 +130,10 @@ internal class BrowserSession(
     val scope: CoroutineScope,
     modelState: State<BrowserViewModel>,
     val documents: AndroidLocalDocuments? = null,
+    val skins: Skins? = null,
 ) {
+    var settings by mutableStateOf(emptyList<SettingDescriptor>())
+        private set
     val model by modelState
     val core = services.core
     var lease by mutableStateOf<WebViewLease?>(null)
@@ -238,6 +184,8 @@ internal class BrowserSession(
     }
 
     fun applySettingsSnapshot(list: List<SettingDescriptor>) {
+        settings = list.filter { it.platforms == null || "android" in it.platforms }
+        settings.firstOrNull { it.key == SKIN_KEY }?.let { skins?.select(it.stringValue) }
         list.firstOrNull { it.key == ADDRESS_BAR_STYLE_KEY }?.let {
             val parsed = AddressBarStyle.fromWire(it.stringValue)
             addressBarStyle = parsed
@@ -254,8 +202,9 @@ internal class BrowserSession(
         }
     }
 
-    fun updateCoreSetting(key: String, value: String, onUpdated: ((List<SettingDescriptor>) -> Unit)? = null) {
+    fun updateCoreSetting(key: String, value: String) {
         when (key) {
+            SKIN_KEY -> skins?.select(value)
             ADDRESS_BAR_STYLE_KEY -> {
                 val parsed = AddressBarStyle.fromWire(value)
                 addressBarStyle = parsed
@@ -272,16 +221,18 @@ internal class BrowserSession(
             }
         }
         perform {
-            core.updateSetting(key, value)
-            val refreshed = core.getSettings()
-            applySettingsSnapshot(refreshed)
-            onUpdated?.invoke(refreshed)
+            try {
+                core.updateSetting(key, value)
+            } finally {
+                refreshSettingsFromCore()
+            }
         }
     }
 
     fun createNextSpace() {
         val count = model.spaces.size
-        val (baseName, glyph, hex) = SPACE_PRESETS[count % SPACE_PRESETS.size]
+        val (glyph, hex) = spacePreset(count)
+        val baseName = Ui["space.new"]
         val existingNames = model.spaces.mapTo(HashSet()) { it.name }
         val uniqueName = if (baseName !in existingNames) baseName else "$baseName ${count + 1}"
         perform {
@@ -440,7 +391,12 @@ internal class BrowserSession(
 
     fun report(e: Exception) {
         if (e is CancellationException) throw e
-        error = e.message ?: e.javaClass.simpleName
+        error = when (panel) {
+            Panel.Extensions -> Ui["extensions.failed"]
+            Panel.Apps -> Ui["pwa.failed"]
+            Panel.Inspector -> Ui["devtools.failed"]
+            else -> Ui["error.webView"]
+        }
     }
 
     fun perform(block: suspend () -> Unit) = scope.launch {
@@ -518,7 +474,7 @@ internal class BrowserSession(
         when {
             item.tabId != null -> choose(item.tabId)
             isLocalInput(item.urlOrAction) -> submitLocal(item.urlOrAction)
-            item.kind == OmniBarSuggestionKind.Command -> error = "Unavailable command"
+            item.kind == OmniBarSuggestionKind.Command -> error = Ui["error.title"]
             item.kind == OmniBarSuggestionKind.LocalProject || model.tab?.isLocalProject == true ->
                 open(item.urlOrAction)
             else -> {

@@ -35,20 +35,24 @@ internal sealed partial class WebView2HostService
         {
             if (!_disposed && !tab.Closed && IsNavigablePage(page.Source))
                 _core.UpdateTabNavigation(tab.Id, page.Source, ResolveTabTitle(page.Source, page.DocumentTitle),
-                    page.FaviconUri, tab.Loading, page.CanGoBack, page.CanGoForward, page.IsDocumentPlayingAudio);
+                    null, tab.Loading, page.CanGoBack, page.CanGoForward, page.IsDocumentPlayingAudio);
         }
         page.NavigationStarting += (_, _) =>
         {
             tab.NavigationVersion++;
             RemovePreview(tab.Id);
             tab.Manifest = null;
+            tab.IconUrls = null;
+            tab.IconVersion++;
             if (_active == tab) PwaManifestDetected?.Invoke(tab.Id, null);
+            tab.LoadStatus = default;
+            if (_active == tab) LoadStatusChanged?.Invoke(page, default);
             tab.Loading = true;
         };
         page.SourceChanged += (_, _) => Publish();
         page.HistoryChanged += (_, _) => Publish();
         page.DocumentTitleChanged += (_, _) => Publish();
-        page.FaviconChanged += (_, _) => Publish();
+        page.FaviconChanged += (_, _) => RefreshIcons(tab);
         page.IsDocumentPlayingAudioChanged += (_, _) => Publish();
         page.NewWindowRequested += (_, args) =>
         {
@@ -60,9 +64,12 @@ internal sealed partial class WebView2HostService
         };
         page.NavigationCompleted += async (sender, args) =>
         {
+            if (tab.Closed || _disposed) return;
+            tab.LoadStatus = args.WebErrorStatus;
+            if (_active == tab) LoadStatusChanged?.Invoke(page, tab.LoadStatus);
             tab.Loading = false;
             Publish();
-            if (!args.IsSuccess || tab.Closed || _disposed || !IsNavigablePage(page.Source)) return;
+            if (!args.IsSuccess || !IsNavigablePage(page.Source)) return;
             SchedulePreview(tab);
             try
             {
@@ -75,9 +82,12 @@ internal sealed partial class WebView2HostService
                 if (!IsWebPage(page.Source)) return;
                 var url = page.Source;
                 var version = tab.NavigationVersion;
-                var candidate = await ProbeAsync(page);
+                PwaManifestCandidate? candidate = null;
+                try { candidate = await ProbeAsync(page); }
+                catch (Exception ex) { Debug.WriteLine(ex); } // A malformed manifest must not suppress link icons.
                 if (tab.Closed || version != tab.NavigationVersion || url != page.Source) return;
                 tab.Manifest = candidate;
+                RefreshIcons(tab);
                 if (_active == tab) PwaManifestDetected?.Invoke(tab.Id, candidate);
             }
             catch (Exception ex) { Debug.WriteLine(ex); }
@@ -135,6 +145,11 @@ internal sealed partial class WebView2HostService
         if (data.ValueKind != JsonValueKind.Object || !data.TryGetProperty("wedged", out var key) ||
             key.ValueKind != JsonValueKind.String || !key.ValueEquals(token) ||
             !data.TryGetProperty("event", out var kind) || kind.ValueKind != JsonValueKind.String) return;
+        if (kind.ValueEquals("icons"))
+        {
+            RefreshIcons(tab);
+            return;
+        }
         if (kind.ValueEquals("composition") && tab.Controller != null)
         {
             tab.IsComposing = data.TryGetProperty("active", out var active) && active.ValueKind == JsonValueKind.True;
@@ -186,8 +201,40 @@ internal sealed partial class WebView2HostService
     internal static string PageScript(string token, bool enableBrowserShortcuts = false) => $$"""
         (() => {
           if (self !== top || !window.chrome?.webview) return;
+          // Both WebView2 hosts synthesize compatibility clicks after touch.
+          // Chromium owns scrolling. Only veto a trusted touch click whose own
+          // gesture exceeded tap slop, never keyboard, mouse or scripted clicks.
+          let contact;
+          addEventListener('pointerdown', e => {
+            if (e.isPrimary) contact = e.pointerType === 'touch'
+              ? {id:e.pointerId, x:e.clientX, y:e.clientY, moved:false} : null;
+          }, {capture:true, passive:true});
+          const sample = e => {
+            if (contact?.id !== e.pointerId || contact.moved) return;
+            const moved = p => (p.clientX-contact.x)**2 + (p.clientY-contact.y)**2 > 64;
+            contact.moved = moved(e) || !!e.getCoalescedEvents?.().some(moved);
+          };
+          for (const type of ['pointermove','pointerup'])
+            addEventListener(type, sample, {capture:true, passive:true});
+          addEventListener('pointercancel', e => {
+            if (contact?.id === e.pointerId) contact.moved = true;
+          }, {capture:true, passive:true});
+          addEventListener('click', e => {
+            if (!e.isTrusted || !contact?.moved || e.pointerType !== 'touch' || e.pointerId !== contact.id) return;
+            contact = null;
+            e.preventDefault();
+            e.stopImmediatePropagation();
+          }, true);
           const post = chrome.webview.postMessage.bind(chrome.webview);
           const send = message => post({wedged:"{{token}}", ...message});
+          addEventListener('DOMContentLoaded', () => {
+            if (!document.head) return;
+            new MutationObserver(changes => {
+              const icon = n => n.tagName === 'LINK' && /icon/i.test(n.rel);
+              if (changes.some(c => icon(c.target) || [...c.addedNodes,...c.removedNodes].some(icon)))
+                send({event:'icons'});
+            }).observe(document.head, {childList:true, subtree:true, attributeFilter:['rel','href','sizes']});
+          }, {once:true});
           if ({{(enableBrowserShortcuts ? "true" : "false")}}) {
             // The WinUI bridge can own focus outside the XAML accelerator route.
             addEventListener('keydown', e => {
@@ -250,6 +297,64 @@ internal sealed partial class WebView2HostService
         })()
         """;
 
+    private async void RefreshIcons(Tab tab)
+    {
+        if (tab.Closed || _disposed || tab.Loading || !IsWebPage(tab.Page.Source) || App.CurrentApp.IsPrivateWindow) return;
+        var page = tab.Page;
+        var url = page.Source;
+        var version = ++tab.IconVersion;
+        bool Current() => !_disposed && !tab.Closed && version == tab.IconVersion && url == page.Source;
+        try
+        {
+            // DOM mutations and FaviconChanged often describe the same update.
+            await Task.Delay(100);
+            if (!Current()) return;
+            var icons = await ReadIconLinksAsync(page);
+            if (!Current()) return;
+            var previous = tab.IconUrls;
+            var changed = previous != null && !previous.SequenceEqual(icons);
+            tab.IconUrls = icons;
+            var candidates = (tab.Manifest?.Icons ?? []).Select(icon => icon.Src)
+                .Concat(icons).Append(page.FaviconUri).Where(s => !string.IsNullOrEmpty(s)).Distinct().ToArray();
+            if (tab.Manifest != null)
+            {
+                tab.Manifest = tab.Manifest with { IconUrls = icons };
+                if (_active == tab) PwaManifestDetected?.Invoke(tab.Id, tab.Manifest);
+            }
+            var path = await Task.Run(() => _core.ResolveFavicon(url, candidates));
+            if (!Current()) return;
+            // Rust caches by origin. Re-read changed icons with the page's
+            // credentials, also rasterizing SVGs unsupported by its decoder.
+            if (path == null || changed)
+            {
+                var sources = changed ? icons.Except(previous!).Concat(icons).Concat(candidates).Distinct() : candidates;
+                foreach (var source in sources.Take(3))
+                {
+                    var png = await ReadIconAsync(page, source);
+                    if (!Current()) return;
+                    if (png == null) continue;
+                    path = await Task.Run(() => _core.SaveFavicon(url, png, source)) ?? path;
+                    if (path != null) break;
+                }
+            }
+            if (Current() && path != null) Controls.SiteIconView.Notify(url, path);
+        }
+        catch (Exception ex) { Debug.WriteLine(ex); }
+    }
+
+    private static async Task<string[]> ReadIconLinksAsync(CoreWebView2 page)
+    {
+        var json = await page.ExecuteScriptAsync("""
+            (() => {
+              const size = link => Math.max(...Array.from(link.sizes, s => parseInt(s) || 0),
+                link.rel.includes('apple-touch') ? 180 : 16);
+              return [...document.querySelectorAll('link[rel~="icon" i][href],link[rel~="apple-touch-icon" i][href]')]
+                .sort((a,b) => size(b)-size(a)).map(link => link.href);
+            })()
+            """);
+        return JsonSerializer.Deserialize(json, WedgedJsonContext.Default.StringArray) ?? [];
+    }
+
     public Task<PwaManifestCandidate?> ProbeActivePageManifestAsync() =>
         _active is null ? Task.FromResult<PwaManifestCandidate?>(null) : ProbeAsync(_active.Page);
 
@@ -283,7 +388,8 @@ internal sealed partial class WebView2HostService
 
         async Task<PwaManifestCandidate?> ProbeInstallCandidateAsync()
         {
-            if (await ProbeAsync(page) is { } manifest) return manifest;
+            var links = await ReadIconLinksAsync(page);
+            if (await ProbeAsync(page) is { } manifest) return manifest with { IconUrls = links };
             if (!IsCurrent()) return null;
             var json = await page.ExecuteScriptAsync("""
                 (() => {
@@ -302,8 +408,7 @@ internal sealed partial class WebView2HostService
             var theme = values[1].GetString();
             var icon = values[2].GetString() ?? page.FaviconUri;
             if (PageCandidate(url, title, icon) is not { } candidate) return null;
-            var png = await ReadIconAsync(page, icon);
-            return candidate with { ThemeColor = theme, IconPngBytes = png };
+            return candidate with { ThemeColor = theme, IconUrls = links };
         }
     }
 
@@ -329,10 +434,13 @@ internal sealed partial class WebView2HostService
               const start = new URL(m.start_url || location.href, base);
               if (start.origin !== location.origin) return null;
               const scope = new URL(m.scope || '.', m.scope ? base : start);
-              const best = m.icons?.find(i => /512x512|any/.test(i.sizes)) || m.icons?.[0];
+              const icons = (Array.isArray(m.icons) ? m.icons : []).filter(i => i?.src && URL.canParse(i.src,base))
+                .map(i => ({src:new URL(i.src,base).href,sizes:i.sizes || '',type:i.type || ''}))
+                .sort((a,b) => (parseInt(b.sizes)||0)-(parseInt(a.sizes)||0));
+              const best = icons[0];
               const iconUrl = best?.src ? new URL(best.src, base).href : icon;
               const name = m.name?.trim() || m.short_name?.trim() || document.title.trim() || location.hostname;
-              return {name,startUrl:start.href,scope:scope.href,themeColor:m.theme_color,iconUrl};
+              return {name,startUrl:start.href,scope:scope.href,themeColor:m.theme_color,iconUrl,icons};
             })({{links}})
             """;
         using var response = await EvaluateAsync(page, expression);
@@ -340,7 +448,7 @@ internal sealed partial class WebView2HostService
         var candidate = value.Deserialize(WedgedJsonContext.Default.PwaManifestCandidate);
         if (candidate is null || !Uri.TryCreate(candidate.StartUrl, UriKind.Absolute, out var start) ||
             start.GetLeftPart(UriPartial.Authority) != origin.GetLeftPart(UriPartial.Authority)) return null;
-        return candidate with { IconPngBytes = await ReadIconAsync(page, candidate.IconUrl) };
+        return candidate;
     }
 
     private static async Task<byte[]?> ReadIconAsync(CoreWebView2 page, string? iconUrl)

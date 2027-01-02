@@ -18,7 +18,6 @@ internal fun consumedScroll(old: Int, new: Int, max: Int): Int =
  * heavy native WebView state serialization.
  */
 internal class NestedScrollWebView(context: Context) : WebView(context), NestedScrollingChild3 {
-    val pageBackground = PageBackground { script, result -> evaluateJavascript(script, result) }
     private val child = NestedScrollingChildHelper(this)
     private val consumed = IntArray(2)
     private var touching = false

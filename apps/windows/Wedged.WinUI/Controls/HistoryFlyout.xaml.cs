@@ -18,9 +18,9 @@ public sealed partial class HistoryFlyout : UserControl
     {
         InitializeComponent();
         Heading.Text = WedgedStrings.History;
-        Filter.PlaceholderText = WedgedStrings.Pick("搜索历史记录和已打开的标签页", "Search history and open tabs");
+        Filter.PlaceholderText = WedgedStrings.Get("history.search");
         AutomationProperties.SetName(Filter, Filter.PlaceholderText);
-        var clear = WedgedStrings.Pick("清除搜索", "Clear search");
+        var clear = WedgedStrings.Get("common.clear");
         AutomationProperties.SetName(ClearFilter, clear);
         ToolTipService.SetToolTip(ClearFilter, clear);
         AutomationProperties.SetName(Entries, Heading.Text);
@@ -97,8 +97,7 @@ public sealed partial class HistoryFlyout : UserControl
             || item.Subtitle.Contains(query, StringComparison.OrdinalIgnoreCase)
             || item.Suggestion.UrlOrAction.Contains(query, StringComparison.OrdinalIgnoreCase)).ToList();
         ClearFilter.Visibility = Filter.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
-        ResultCount.Text = WedgedStrings.Pick($"{visible.Count:N0} 项",
-            visible.Count == 1 ? "1 item" : $"{visible.Count:N0} items");
+        ResultCount.Text = visible.Count.ToString("N0");
         Entries.ItemsSource = visible;
         Entries.SelectedIndex = -1;
         EmptyState.Visibility = visible.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -109,10 +108,9 @@ public sealed partial class HistoryFlyout : UserControl
         }
         var searching = query.Length > 0;
         EmptyIcon.Glyph = searching ? "\uE721" : "\uE81C";
-        EmptyTitle.Text = searching ? WedgedStrings.Pick("未找到匹配的页面", "No matching pages")
-            : WedgedStrings.Pick("暂无历史记录", "No history yet");
-        EmptyHint.Text = searching ? WedgedStrings.Pick("试试其他标题或网址。", "Try another title or address.")
-            : WedgedStrings.Pick("访问过的页面会显示在这里。", "Pages you visit will appear here.");
+        EmptyTitle.Text = searching ? WedgedStrings.Get("find.noMatches")
+            : WedgedStrings.Get("history.empty");
+        EmptyHint.Visibility = Visibility.Collapsed;
     }
 
     private void OnItemClick(object sender, ItemClickEventArgs e) => OpenItem(e.ClickedItem);

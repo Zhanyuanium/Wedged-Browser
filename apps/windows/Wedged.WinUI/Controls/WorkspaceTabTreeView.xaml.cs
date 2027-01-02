@@ -39,9 +39,6 @@ public sealed partial class WorkspaceTabTreeView : UserControl
     public event Action? LayoutGeometryChanged;
     public event Action? ScrollPositionChanged;
 
-    // Attach DragInput and TouchpadInput once, to this common ancestor of the
-    // lists, pinned grids and blank areas. Mouse caption holes remain tight.
-    public UIElement TabListSwipeRegion => SpacePagingClipHost;
     public float PagingStrideDip => (float)SpacePagingClipHost.ActualWidth + 12f;
     public int ActiveSpaceIndex => _activeIndex;
     public int SpaceCount => _panes.Count;
@@ -62,7 +59,7 @@ public sealed partial class WorkspaceTabTreeView : UserControl
             _railClip.RightInset = dx;
             _railClip.TopInset = -dy;
             _railClip.BottomInset = inset + dy;
-            margin = new Thickness(10, margin.Top, margin.Right, bottom);
+            margin = new Thickness(OnePanelGeometry.UnitDip, margin.Top, margin.Right, bottom);
             motion = motion with { Top = motion.Top + dy };
         }
         else if (_railClip.RightInset > 0)
@@ -213,29 +210,6 @@ public sealed partial class WorkspaceTabTreeView : UserControl
             pane.SetMergedPresentation(_showingMergedRows || i != _activeIndex, _embedded);
         }
         TranslateTrack(stride);
-    }
-
-    public void CollectPassthroughElements(
-        List<FrameworkElement> unclippedElements,
-        List<FrameworkElement> scrollClippedElements,
-        out FrameworkElement scrollClipContainer)
-    {
-        var active = ActivePane;
-        scrollClipContainer = active?.ScrollClipElement ?? SpacePagingClipHost;
-        active?.CollectPassthroughElements(unclippedElements, scrollClippedElements);
-    }
-
-    public Point GetStationaryOrigin(FrameworkElement element, UIElement relativeTo)
-    {
-        // Skip the compositor translation of the pane when computing caption
-        // holes. A core notification may arrive before the last frame presents.
-        if (ActivePane is { } pane && (element == pane.TabListSwipeAreaElement ||
-            element == pane.ScrollClipElement || element == pane.PinRegion))
-        {
-            var local = element.TransformToVisual(pane).TransformPoint(default);
-            return SpacePagingClipHost.TransformToVisual(relativeTo).TransformPoint(local);
-        }
-        return element.TransformToVisual(relativeTo).TransformPoint(default);
     }
 
     public bool TryGetActiveRowDockedBounds(UIElement relativeTo, out Rect rect)

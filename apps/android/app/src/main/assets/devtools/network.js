@@ -1,3 +1,4 @@
+import { text as ui } from "./ui.js";
 import { byId, detail, el, group, pairs, report } from "./ui.js";
 
 const MAX_REQUESTS = 500;
@@ -52,12 +53,12 @@ export function network(call, on) {
     if (item.response) {
       panel.append(group("Response headers", pairs(Object.entries(item.response.headers))));
     }
-    const body = el("pre", "Waiting for response…");
+    const body = el("pre", ui("common.loading"));
     panel.append(group("Response body", body));
     if (item.error) body.textContent = item.error;
-    else if (item.redirect) body.textContent = "Redirect response body unavailable";
+    else if (item.redirect) body.textContent = "HTTP 3xx";
     else if (item.end != null) {
-      body.textContent = "Loading…";
+      body.textContent = ui("common.loading");
       call("Network.getResponseBody", { requestId: item.id }).then(result => {
         body.textContent = (result.base64Encoded ? "Base64\n" : "") + result.body;
       }).catch(error => { body.textContent = error.message; });

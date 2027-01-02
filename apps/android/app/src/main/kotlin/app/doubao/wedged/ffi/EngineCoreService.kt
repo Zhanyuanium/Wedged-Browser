@@ -57,6 +57,18 @@ internal class EngineCoreService(
 
     suspend fun close() = onWorker { client.close() }
 
+    override suspend fun setLocale(tag: String) = onWorker {
+        client.setLocale(tag)
+        Ui.catalog = Wire.decode(client.getUiStrings())
+        projection.value = Wire.decode(client.getViewModel())
+    }
+
+    override suspend fun chromeMenus(context: ChromeContext): ChromeMenus =
+        onWorker { Wire.decode(client.getChromeMenus(Wire.encode(context))) }
+
+    // Network work must never occupy the serial tab/gesture lane.
+    internal fun iconStore(root: String) = SiteIcons(client, root)
+
     override suspend fun coreVersion(): String = onWorker { client.coreVersion() }
 
     override suspend fun getViewModel(): BrowserViewModel =
@@ -197,5 +209,9 @@ internal class EngineCoreService(
         record { client.registerLocalProject(folderIdentity, displayName, entryRelativePath) }
 
     override suspend fun preparePwaInstall(candidate: PwaManifestCandidate, iconsRootDir: String): PwaAppInfo =
-        record { client.preparePwaInstall(Wire.encode(candidate), iconsRootDir) }
+        withContext(Dispatchers.IO) {
+            val info = Wire.decode<PwaAppInfo>(client.preparePwaInstall(Wire.encode(candidate), iconsRootDir))
+            getViewModel()
+            info
+        }
 }

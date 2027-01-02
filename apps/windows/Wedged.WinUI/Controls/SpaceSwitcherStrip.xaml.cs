@@ -110,8 +110,12 @@ public sealed partial class SpaceSwitcherStrip : UserControl
         _lens = ElementCompositionPreview.GetElementVisual(CentralLens);
         UpdateSurface();
         ActualThemeChanged += (_, _) => UpdateSurface();
-        AutomationProperties.SetName(NewSpaceButton, WedgedStrings.NewSpace);
-        ToolTipService.SetToolTip(NewSpaceButton, WedgedStrings.NewSpace);
+        WedgedStrings.Localize(this, () =>
+        {
+            AutomationProperties.SetName(NewSpaceButton, WedgedStrings.NewSpace);
+            ToolTipService.SetToolTip(NewSpaceButton, WedgedStrings.NewSpace);
+        });
+
         _edges = new EdgeDissolveMask(TrackEdges, Orientation, StripContent);
         ElementCompositionPreview.SetIsTranslationEnabled(ItemsTrack, true);
         _track = ElementCompositionPreview.GetElementVisual(ItemsTrack);
