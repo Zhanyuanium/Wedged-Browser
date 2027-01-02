@@ -32,7 +32,7 @@ A single vector master artwork (`assets/icons/source/`) **must never** be raster
 
 ## 3. Video Frame-by-Frame Verification Gate for Motion & Gestures
 
-In addition to video frames, record P95/P99 frame times on physical mobile devices, including Release builds (e.g. Android `adb shell dumpsys gfxinfo <package> framestats`). Report headroom against the frame budget (1000 ms / refresh rate in Hz). Little or no headroom on a flagship signals risk on lower-end phones.
+**Full-Refresh Zero-Frame-Drop Hard Redline**: Across all platforms, **every frontend interaction and gesture animation** (sidebar open/close/resize, Lifted panel vertical drag, Space and tab paging, scroll shrink, window island) **must sustain near-full target display refresh rate** (near **120fps** on 120Hz devices, near **60fps** on 60Hz devices; devices maintaining 120Hz even in Low Power Mode must likewise never drop frames). Triggering synchronous layout reflows, main-thread software snapshots, or blocking I/O on animation hot paths is **strictly forbidden**. In addition to video frames, record P95/P99 frame times on physical target devices, including Release builds (e.g. Android `adb shell dumpsys gfxinfo <package> framestats`). Report headroom against the frame budget (`1000 ms / refresh rate in Hz`). Frame-drop spikes or little/no headroom on a flagship fail the gate.
 
 **Hard Redline**: Passing unit tests, zero-warning builds, and static screenshots **cannot** prove interactive motion quality. Static captures conceal coordinate feedback jitter, mid-air gesture freezes, snap-back capsules, stale-screenshot jumps, and post-swipe lockups.
 

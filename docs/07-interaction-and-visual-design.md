@@ -37,7 +37,7 @@ Both are stored in the shared core settings and apply to wide and narrow alike.
 | **Address bar position** | **Bottom** (default) · **Top**. The horizontal toolbar stays at the bottom in both cases, including the wide layout without its sidebar |
 
 - **Separate**: the address bar shows only the address; the list shows only titles, with the active row highlighted.
-- **Merged into tab**: the active row *is* the address bar and shows title plus address on two lines. It docks to the list edge instead of scrolling out of view, and **while docked it is the scrolling edge**: rows dissolve before they reach it and never show through it. When the panel is closed, the same object becomes the address capsule.
+- **Merged into tab**: the active row *is* the address bar and shows title plus address on two lines. It docks to the list edge instead of scrolling out of view, and **while docked it is the scrolling edge**: rows dissolve before they reach it and never show through it. **Overscroll elastic coupling**: whenever the tab list (in the sidebar or Lifted panel) scrolls to its boundary or has insufficient content height to scroll and enters rubber-band overscroll, **the Merged active tab row must slide elastically in lockstep with the other tab rows**—never remaining frozen or detaching. When the panel is closed, the same object becomes the address capsule.
 - **Pinned tabs in Merged style**: a pinned tile has no row, so opening one unfolds a temporary active row next to its tile. The row disappears when the user returns to a normal tab. In Separate style the tile is simply highlighted.
 
 ### 2.2 One object in every state
@@ -88,6 +88,7 @@ Both are stored in the shared core settings and apply to wide and narrow alike.
 | Tap on the address bar | Edit (restore first if minimized) | Edit |
 | Long press / right-click on the address bar | Page menu | Page menu |
 
+- **Sidebar pull-out overrides all back gestures**: Across all four platforms, **whenever a sidebar interaction mode exists, pulling out the sidebar from its physical edge handle segment must take priority over and override both OS edge-back and webpage/WebView edge-back gestures** (Windows touch, Android Predictive Back, iOS/macOS WebKit back swipe); edge-back gestures return outside the handle segment or when no sidebar mode exists.
 - **The sidebar never moves the window**, blank areas included. A horizontal drag or swipe there switches Spaces with every kind of input. Windows are moved by the window island only (§7.2).
 - **Close buttons follow the current input, not the platform**: always visible for touch, revealed on hover for a pointer. The latest input decides, because Macs can have touch and iPads can have mice.
 - The minimized capsule keeps a full-size touch target, extended away from the system gesture area.
@@ -122,7 +123,7 @@ Structure is shared; material, shape, type, icons and controls are native.
 - **Page background extends, page content avoids**: beneath the macOS sidebar and the iPhone Duo side strip, the page background fills to the window edge while content respects the inset. Where the web engine cannot extend it, extend the page edge outward by mirroring and blurring. This is an engine fallback that should look the same, not a design option. Never leave an empty band.
 - **Scrolling edges dissolve**: wherever chrome content scrolls or pages past a boundary (tab lists, the sidebar, both Space strips, long menus), it fades out progressively and is never cut by a hard line. The effect appears only on sides that still have content and grows with the distance scrolled, so a list at its end is fully legible. Each platform chooses its own treatment, such as a progressive blur or an alpha fade (reference depth: 24).
 - **The window control island never covers a top address bar**: the bar gives way on that side and stays centered whenever there is room.
-- In landscape, apply only the safe inset on the sidebar’s own side for a notch, Dynamic Island or camera cutout. A right-side camera leaves the left sidebar at its normal margin. With the sidebar collapsed, its pull handle takes priority over system and WebView edge-back gestures within the handle segment.
+- In landscape, apply only the safe inset on the sidebar’s own side for a notch, Dynamic Island or camera cutout. A right-side camera leaves the left sidebar at its normal margin. Whenever a sidebar interaction mode exists and is collapsed, pulling from its physical edge handle segment overrides both system and WebView edge-back gestures (§5).
 - **Transparent Edge-to-Edge** requires the web page to reach both physical screen edges, top and bottom, and scroll behind the floating capsule and status bar. Never shorten or clip the WebView viewport to create solid safe-area bands.
 - The page's own bottom controls must stay clear of the chrome. Update that clearance once per settled state, never per frame.
 
@@ -164,7 +165,7 @@ Verify on real devices via the [Pilot Preflight Checklist](./verification/prefli
 8. The window island works by pointer and by touch pull in browser and web app windows, with the sidebar open, closed and showing the rail, and stays hidden otherwise (the macOS lights remain while the sidebar is open). Dragging from a button moves the window without triggering it. On Windows no sidebar element moves when the island appears. In a narrow window with a top address bar, the capsule never overlaps the bar down to the minimum window width, and pulling the bar down opens the panel without moving the window.
 9. Switching between touch and pointer on the same device updates close buttons immediately.
 10. With the wide sidebar closed, pulling the capsule opens the panel, docking it moves the same panel to the side without a jump and, if the sidebar is wide enough, arrives in the rail layout in one uninterrupted motion. Only one panel exists in the view tree.
-11. In Merged style, no row is visible through the active row while it is docked to either edge of the list.
+11. In Merged style, no row is visible through the active row while it is docked to either edge of the list; when the tab list (sidebar or Lifted panel) overscrolls at either boundary or has too little content to scroll, the Merged active row moves elastically in lockstep with the other tabs and never freezes or detaches.
 12. On iPhone Duo, both displays show no empty side band, and page content never sits beneath the rail.
 13. When Forward appears or disappears, the selected Space in the rail stays on the same pixel.
 14. Narrowing a sidebar or top/bottom address bar keeps type size constant with clean width truncation (shrinking type size solely in the scroll-minimized capsule with identical short-address content), tabs show short addresses rather than raw full URLs, and Merged two-line rows align title and short address harmoniously along the same leading axis.
