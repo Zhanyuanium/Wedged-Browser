@@ -313,33 +313,8 @@ private fun BrowserSession.Window(candidate: PwaManifestCandidate?) {
             }
             Panels(stage, candidate)
 
-            infoBanner?.let { text ->
-                Surface(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .statusBarsPadding()
-                        .padding(top = 16.dp),
-                    shape = MaterialTheme.shapes.large,
-                    color = MaterialTheme.colorScheme.inverseSurface,
-                    shadowElevation = skin.elevation.dp,
-                ) {
-                    Text(
-                        text = text,
-                        color = MaterialTheme.colorScheme.inverseOnSurface,
-                        style = MaterialTheme.typography.labelLarge,
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                    )
-                }
-            }
-
-            error?.let { message ->
-                Snackbar(
-                    modifier = Modifier
-                        .align(Alignment.TopCenter)
-                        .statusBarsPadding()
-                        .padding(16.dp),
-                    action = { TextButton({ error = null }) { Text(Ui["common.close"]) } },
-                ) { Text(message) }
+            if (panel == null || panel == Panel.Inspector || panel == Panel.Popup) {
+                TopFeedbackOverlays()
             }
         }
     }

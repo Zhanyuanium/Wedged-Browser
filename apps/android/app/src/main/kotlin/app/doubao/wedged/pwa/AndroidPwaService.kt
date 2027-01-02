@@ -46,6 +46,7 @@ class AndroidPwaService(context: Context, private val core: CoreService, interna
     private val app = context.applicationContext
     private val icons = File(app.filesDir, "pwa-icons")
     private val requests = app.getSharedPreferences("pin-requests", Context.MODE_PRIVATE)
+    private val refreshedPins = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val client by lazy {
         OkHttpClient.Builder()
             .callTimeout(15, TimeUnit.SECONDS)
@@ -80,20 +81,26 @@ class AndroidPwaService(context: Context, private val core: CoreService, interna
         return core.listPwaApps().single { it.id == id }.also { require(inScope(it, it.startUrl)) }
     }
 
+    private fun buildShortcut(pwaId: String, record: PwaAppInfo): ShortcutInfoCompat {
+        val file = File(record.iconPath).canonicalFile
+        require(file.toPath().startsWith(icons.canonicalFile.toPath()))
+        val raw = checkNotNull(BitmapFactory.decodeFile(file.path))
+        val adaptive = composeAdaptivePwaBitmap(raw, record.themeColor)
+        return ShortcutInfoCompat.Builder(app, shortcutId(pwaId))
+            .setShortLabel(record.name)
+            .setIcon(IconCompat.createWithAdaptiveBitmap(adaptive))
+            .setIntent(launchIntent(app, pwaId))
+            .build()
+    }
+
     override suspend fun requestPin(pwaId: String): PinState = withContext(Dispatchers.IO) {
         val record = resolve(pwaId)
         val key = shortcutId(pwaId)
         if (!ShortcutManagerCompat.isRequestPinShortcutSupported(app)) return@withContext PinState.Unpinned
-        val file = File(record.iconPath).canonicalFile
-        require(file.toPath().startsWith(icons.canonicalFile.toPath()))
-        val icon = IconCompat.createWithBitmap(checkNotNull(BitmapFactory.decodeFile(file.path)))
-        val shortcut = ShortcutInfoCompat.Builder(app, key)
-            .setShortLabel(record.name)
-            .setIcon(icon)
-            .setIntent(launchIntent(app, pwaId))
-            .build()
+        val shortcut = buildShortcut(pwaId, record)
         if (pinState(pwaId) == PinState.Confirmed) {
             ShortcutManagerCompat.updateShortcuts(app, listOf(shortcut))
+            refreshedPins.add(pwaId)
             return@withContext PinState.Confirmed
         }
         if (ShortcutManagerCompat.requestPinShortcut(app, shortcut, null)) {
@@ -106,6 +113,12 @@ class AndroidPwaService(context: Context, private val core: CoreService, interna
         val key = shortcutId(pwaId)
         if (app.getSystemService(ShortcutManager::class.java)!!.pinnedShortcuts.any { it.id == key && it.isEnabled }) {
             requests.edit().remove(key).apply()
+            if (refreshedPins.add(pwaId)) {
+                try {
+                    val record = resolve(pwaId)
+                    ShortcutManagerCompat.updateShortcuts(app, listOf(buildShortcut(pwaId, record)))
+                } catch (_: Exception) {}
+            }
             PinState.Confirmed
         } else if (requests.getBoolean(key, false)) PinState.Requested else PinState.Unpinned
     }

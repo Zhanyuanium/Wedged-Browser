@@ -6,8 +6,8 @@ Version 1 requires `version` (1), `id` (1–64 ASCII letters, digits, dots, unde
 
 - `components` maps button, switch, choice, menu, dialog, row, field, slider, progress and card to Primary, Accent, Base, Card, Raised or Highest. Use contrasting foreground and background colors.
 - Corner sizes are in dp. Keep joint ≤ small ≤ row ≤ panel, with panel between 8 and 48 and pressed between 0 and 32.
-- Title weight ranges from 400 to 800 and address weight from 400 to 700. Press scale ranges from 0.9 to 1. The expressive motion flag selects the Material motion scheme.
-- Elevation ranges from 0 to 16 dp. Dialog blur ranges from 0 to 64 dp and applies only to separate system-supported dialog windows. Other surfaces retain their tonal fill.
+- Title weight ranges from 400 to 800 and address weight from 400 to 700. Press scale ranges from 0.9 to 1. The expressive motion flag selects the Material motion scheme and expressive indicators.
+- Elevation ranges from 0 to 16 dp. `floatingAlpha` (0.5–1.0) and `panelAlpha` (0.5–1.0) control translucent frosted opacity for floating capsules and lifted panels/menus, while `specularAlpha` (0–0.8) controls inner rim and subsurface highlight intensity (all falling back gracefully to opaque tonal surfaces when animations or transparency are reduced). `dialogBlur` ranges from 0 to 64 dp and applies hardware backdrop blur to separate system-supported dialog windows.
 
 # Android 皮肤
 
@@ -17,5 +17,5 @@ Version 1 requires `version` (1), `id` (1–64 ASCII letters, digits, dots, unde
 
 - `components` 可为按钮、开关、选项组、菜单、对话框、列表行、输入框、滑块、进度条和卡片分配颜色角色。可用值为 Primary、Accent、Base、Card、Raised 或 Highest。请确保前景和背景有足够对比度。
 - 圆角单位为 dp。保持 joint ≤ small ≤ row ≤ panel，其中 panel 为 8 至 48，pressed 为 0 至 32。
-- 标题字重为 400 至 800，地址字重为 400 至 700。按下缩放比例为 0.9 至 1。expressiveMotion 控制是否使用 Material 表现力动效。
-- 阴影高度为 0 至 16 dp。对话框模糊半径为 0 至 64 dp，仅在系统支持的独立对话框窗口生效，其他表面保留色调填充。
+- 标题字重为 400 至 800，地址字重为 400 至 700。按下缩放比例为 0.9 至 1。expressiveMotion 控制是否使用 Material 表现力动效与进度指示器。
+- 阴影高度为 0 至 16 dp。`floatingAlpha`（0.5 至 1.0）与 `panelAlpha`（0.5 至 1.0）控制悬浮胶囊及升起面板/菜单的半透磨砂不透明度，`specularAlpha`（0 至 0.8）控制边缘高光与漫射强度（在关闭动画或设为 1.0 时优雅回退为不透明色调表面）。`dialogBlur` 模糊半径为 0 至 64 dp，在系统支持的独立弹窗窗口上启用硬件背景模糊。

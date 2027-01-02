@@ -2,24 +2,35 @@ package app.doubao.wedged.ui
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.selection.selectableGroup
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import app.doubao.wedged.core.*
 import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun BrowserSession.SettingsList() {
     val context = LocalContext.current
@@ -42,17 +53,47 @@ internal fun BrowserSession.SettingsList() {
             updateCoreSetting(SKIN_KEY, key)
         }
     }
+    var firstSection = true
     for ((section, items) in settings.groupBy { it.section }) {
-        Text(section, style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+        Text(
+            text = section,
+            style = MaterialTheme.typography.titleSmallEmphasized,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(start = 6.dp, top = if (firstSection) 2.dp else 10.dp, bottom = 2.dp),
+        )
+        firstSection = false
+        val outer = (skin.corners.panel - 8).coerceAtLeast(skin.corners.small).dp
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             items.forEachIndexed { i, item ->
                 key(item.key) {
-                    val joint = skin.corners.joint.dp
-                    val outer = (skin.corners.panel - 8).dp
-                    val top = if (i == 0) outer else joint
-                    val bottom = if (i == items.lastIndex) outer else joint
+                    val isToggle = item.kind == SettingItemKind.Toggle && !item.isMemoryDelay
+                    val interaction = remember { MutableInteractionSource() }
+                    val pressed by interaction.collectIsPressedAsState()
+                    val cardShape = rememberConnectedShape(
+                        topOuter = i == 0,
+                        bottomOuter = i == items.lastIndex,
+                        pressed = pressed && isToggle,
+                        outerRadius = outer,
+                    )
+                    val scale = rememberPressScale(pressed && isToggle)
+
                     Surface(
-                        shape = RoundedCornerShape(top, top, bottom, bottom),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .graphicsLayer { scaleX = scale; scaleY = scale }
+                            .clip(cardShape)
+                            .then(
+                                if (isToggle) {
+                                    Modifier.toggleable(
+                                        value = item.boolValue,
+                                        interactionSource = interaction,
+                                        indication = LocalIndication.current,
+                                        role = Role.Switch,
+                                        onValueChange = { updateCoreSetting(item.key, it.toString()) },
+                                    )
+                                } else Modifier,
+                            ),
+                        shape = cardShape,
                         color = skin.components.card.color(),
                     ) {
                         SettingContent(item, store, save = { updateCoreSetting(item.key, it) }) {
@@ -65,21 +106,25 @@ internal fun BrowserSession.SettingsList() {
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun SettingContent(item: SettingDescriptor, store: Skins, save: (String) -> Unit, importSkin: () -> Unit) {
-    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (item.isMemoryDelay) {
             MemoryDelay(item, save)
             return@Column
         }
         if (item.kind == SettingItemKind.Toggle) {
-            Toggle(item.title, item.boolValue) { save(it.toString()) }
+            Toggle(item.title, item.boolValue, onChange = null)
         } else {
             Text(item.title, style = MaterialTheme.typography.titleMedium)
         }
         if (item.description.isNotBlank()) {
-            Text(item.description, style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(
+                item.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
         when (item.kind) {
             SettingItemKind.Choice -> {
@@ -89,14 +134,32 @@ private fun SettingContent(item: SettingDescriptor, store: Skins, save: (String)
                 } + if (isSkin) store.installed.map { it.key to it.value.name } else emptyList()
                 val value = if (isSkin) store.selectedId else item.stringValue
                 Choices(options, value, save)
-                if (isSkin) TextButton(onClick = importSkin) { Text(Ui["common.import"]) }
+                if (isSkin) {
+                    FilledTonalButton(
+                        onClick = importSkin,
+                        shapes = ButtonDefaults.shapes(
+                            shape = RoundedCornerShape(50),
+                            pressedShape = RoundedCornerShape(skin.corners.pressed.dp),
+                        ),
+                    ) {
+                        Icon(WedgedIcons.Folder, contentDescription = null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(8.dp))
+                        Text(Ui["common.import"])
+                    }
+                }
             }
             SettingItemKind.Text -> {
                 var draft by remember(item.stringValue) { mutableStateOf(item.stringValue) }
                 TextField(
                     draft, { draft = it }, Modifier.fillMaxWidth(), singleLine = true,
-                    shape = MaterialTheme.shapes.small,
-                    colors = TextFieldDefaults.colors(unfocusedContainerColor = skin.components.field.color()),
+                    shape = MaterialTheme.shapes.medium,
+                    colors = TextFieldDefaults.colors(
+                        focusedContainerColor = skin.components.field.color(),
+                        unfocusedContainerColor = skin.components.field.color(),
+                        focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,
+                        disabledIndicatorColor = Color.Transparent,
+                    ),
                 )
                 if (draft != item.stringValue) SkinButton({ save(draft) }) { Text(Ui["common.save"]) }
             }
@@ -112,6 +175,7 @@ internal val SettingDescriptor.isMemoryDelay: Boolean
 
 internal fun SettingDescriptor.choiceLabel(index: Int) = choiceLabels.getOrNull(index) ?: choices[index]
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun MemoryDelay(item: SettingDescriptor, save: (String) -> Unit) {
     // Rust durations are non-linear. Slider positions are indices, including both endpoints.
@@ -126,8 +190,12 @@ private fun MemoryDelay(item: SettingDescriptor, save: (String) -> Unit) {
     val onAccent = contentColorFor(accent)
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(item.title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-        Surface(shape = MaterialTheme.shapes.small, color = accent, contentColor = onAccent) {
-            Text(label, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.labelLarge)
+        Surface(shape = RoundedCornerShape(50), color = accent, contentColor = onAccent) {
+            Text(
+                label,
+                Modifier.padding(horizontal = 12.dp, vertical = 5.dp),
+                style = MaterialTheme.typography.labelLargeEmphasized,
+            )
         }
     }
     Text(item.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -153,6 +221,7 @@ private fun MemoryDelay(item: SettingDescriptor, save: (String) -> Unit) {
             Text(
                 item.choiceLabel(tick), Modifier.weight(1f),
                 style = MaterialTheme.typography.labelSmall,
+                fontWeight = if (tick == index) FontWeight.Bold else FontWeight.Normal,
                 color = if (tick == index) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = when (tick) {
                     0 -> TextAlign.Start
@@ -164,26 +233,93 @@ private fun MemoryDelay(item: SettingDescriptor, save: (String) -> Unit) {
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun Choices(options: List<Pair<String, String>>, value: String, save: (String) -> Unit) {
     val selectedColor = skin.components.choice.color()
-    FlowRow(Modifier.fillMaxWidth().selectableGroup(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        for ((id, name) in options) {
-            ToggleButton(
-                checked = id == value,
-                onCheckedChange = { if (it) save(id) },
-                colors = ToggleButtonDefaults.colors(
-                    containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    contentColor = MaterialTheme.colorScheme.onSurface,
-                    checkedContainerColor = selectedColor,
-                    checkedContentColor = contentColorFor(selectedColor),
-                ),
-                shapes = ToggleButtonShapes(
-                    shape = MaterialTheme.shapes.small,
-                    pressedShape = RoundedCornerShape(skin.corners.pressed.dp),
-                    checkedShape = RoundedCornerShape(50),
-                ),
-            ) { Text(name) }
+    val outer = skin.corners.row.dp
+    val joint = skin.corners.joint.dp
+    val pressedShape = RoundedCornerShape(skin.corners.pressed.dp)
+    val checkedShape = RoundedCornerShape(50)
+
+    val useVerticalStack = options.any { it.second.length > 10 }
+    if (useVerticalStack) {
+        Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            options.forEachIndexed { idx, (id, name) ->
+                val isFirst = idx == 0
+                val isLast = idx == options.lastIndex
+                val checked = id == value
+                val restShape = when {
+                    isFirst && isLast -> RoundedCornerShape(outer)
+                    isFirst -> RoundedCornerShape(topStart = outer, topEnd = outer, bottomStart = joint, bottomEnd = joint)
+                    isLast -> RoundedCornerShape(topStart = joint, topEnd = joint, bottomStart = outer, bottomEnd = outer)
+                    else -> RoundedCornerShape(joint)
+                }
+                ToggleButton(
+                    checked = checked,
+                    onCheckedChange = { if (it) save(id) },
+                    modifier = Modifier.fillMaxWidth(),
+                    colors = ToggleButtonDefaults.colors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        contentColor = MaterialTheme.colorScheme.onSurface,
+                        checkedContainerColor = selectedColor,
+                        checkedContentColor = contentColorFor(selectedColor),
+                    ),
+                    shapes = ToggleButtonShapes(
+                        shape = restShape,
+                        pressedShape = pressedShape,
+                        checkedShape = checkedShape,
+                    ),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(name, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        if (checked) {
+                            Icon(WedgedIcons.Check, contentDescription = null, modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
+    // Connected horizontal M3 Expressive button group for concise labels (2.dp inner seams -> 50% capsule when selected).
+    val perRow = if (options.size <= 3) options.size.coerceAtLeast(1) else 2
+    Column(Modifier.fillMaxWidth().selectableGroup(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        options.chunked(perRow).forEach { rowOptions ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                rowOptions.forEachIndexed { idx, (id, name) ->
+                    val isFirst = idx == 0
+                    val isLast = idx == rowOptions.lastIndex
+                    val restShape = when {
+                        isFirst && isLast -> RoundedCornerShape(outer)
+                        isFirst -> RoundedCornerShape(topStart = outer, bottomStart = outer, topEnd = joint, bottomEnd = joint)
+                        isLast -> RoundedCornerShape(topStart = joint, bottomStart = joint, topEnd = outer, bottomEnd = outer)
+                        else -> RoundedCornerShape(joint)
+                    }
+                    ToggleButton(
+                        checked = id == value,
+                        onCheckedChange = { if (it) save(id) },
+                        modifier = Modifier.weight(1f),
+                        colors = ToggleButtonDefaults.colors(
+                            containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            contentColor = MaterialTheme.colorScheme.onSurface,
+                            checkedContainerColor = selectedColor,
+                            checkedContentColor = contentColorFor(selectedColor),
+                        ),
+                        shapes = ToggleButtonShapes(
+                            shape = restShape,
+                            pressedShape = pressedShape,
+                            checkedShape = checkedShape,
+                        ),
+                    ) {
+                        Text(name, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
+            }
         }
     }
 }

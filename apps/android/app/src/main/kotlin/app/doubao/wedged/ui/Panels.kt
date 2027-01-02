@@ -11,11 +11,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
@@ -27,6 +30,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
@@ -34,11 +38,14 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.layout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import app.doubao.wedged.BuildConfig
@@ -50,6 +57,7 @@ import kotlin.math.roundToInt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun BrowserSession.Panels(
     stage: Stage,
@@ -119,10 +127,10 @@ internal fun BrowserSession.Panels(
             Inspector(stage)
         }
 
-        val selected = panel?.takeUnless { it == Panel.Inspector }
-        val displayed = retainDuringExit(selected)
+        // Inline Popup panel keeps its pooled extension WebView inside the Activity window.
+        val inlinePopup = panel == Panel.Popup
         AnimatedVisibility(
-            visible = selected != null,
+            visible = inlinePopup,
             enter = fadeIn(effects),
             exit = fadeOut(effects),
         ) {
@@ -132,19 +140,19 @@ internal fun BrowserSession.Panels(
                     .clickable(remember { MutableInteractionSource() }, indication = null) { closePanel() },
             )
         }
-
         val scale = if (stage.wide) 0.96f else 0.94f
         val scaleSpec = scheme.defaultSpatialSpec<Float>()
         val enter = if (stage.wide) slideInHorizontally(spatial) { it / 3 } else slideInVertically(spatial) { it / 3 }
         val exit = if (stage.wide) slideOutHorizontally(spatial) { it / 3 } else slideOutVertically(spatial) { it / 3 }
         AnimatedVisibility(
-            visible = selected != null,
+            visible = inlinePopup,
             modifier = Modifier.align(if (stage.wide) Alignment.CenterEnd else Alignment.BottomCenter)
                 .safeDrawingPadding().imePadding().padding(16.dp),
             enter = enter + scaleIn(scaleSpec, initialScale = scale) + fadeIn(effects),
             exit = exit + scaleOut(scaleSpec, targetScale = scale) + fadeOut(effects),
         ) {
-            Surface(
+            val panelShape = MaterialTheme.shapes.extraLarge
+            Box(
                 modifier = Modifier.widthIn(max = 460.dp).fillMaxWidth()
                     .fillMaxHeight(if (stage.wide) 0.92f else 0.78f)
                     .graphicsLayer {
@@ -152,19 +160,129 @@ internal fun BrowserSession.Panels(
                         alpha = 1f - motion.backProgress * 0.45f
                         if (stage.wide) translationX = size.width * distance
                         else translationY = size.height * distance
-                    },
-                shape = MaterialTheme.shapes.extraLarge,
-                color = skin.components.dialog.color(),
-                shadowElevation = skin.elevation.dp,
+                    }
+                    .frostedSurface(
+                        shape = panelShape,
+                        baseColor = skin.components.dialog.color(),
+                        translucentAlpha = skin.panelAlpha,
+                        elevation = (skin.elevation + 2).dp,
+                    ),
             ) {
-                AnimatedContent(
-                    targetState = checkNotNull(displayed),
-                    transitionSpec = { panelTransition(spatial, effects) },
-                    label = "Secondary panel",
-                ) { destination ->
-                    PanelContent(destination, effectivePwaCandidate)
+                PanelContent(Panel.Popup, effectivePwaCandidate)
+            }
+        }
+
+        // Pure-UI secondary modal panels run inside a separate transparent Dialog window so Android 17
+        // SurfaceFlinger hardware blur (`FLAG_BLUR_BEHIND`) blurs the live WebView at 120Hz with 0% flicker.
+        val modalSelected = panel?.takeUnless { it == Panel.Inspector || it == Panel.Popup }
+        val displayedModal = retainDuringExit(modalSelected)
+        val modalVisibility = remember { MutableTransitionState(false) }
+        modalVisibility.targetState = modalSelected != null
+
+        if (modalSelected != null || modalVisibility.currentState || !modalVisibility.isIdle) {
+            Dialog(
+                onDismissRequest = ::closePanel,
+                properties = DialogProperties(
+                    usePlatformDefaultWidth = false,
+                    decorFitsSystemWindows = false,
+                ),
+            ) {
+                val hwBlurActive = rememberDialogWindowBlur(
+                    clearDefaultDim = true,
+                    disableWindowAnimations = true,
+                )
+                Box(Modifier.fillMaxSize()) {
+                    AnimatedVisibility(
+                        visibleState = modalVisibility,
+                        enter = fadeIn(effects),
+                        exit = fadeOut(effects),
+                    ) {
+                        val scrimAlpha = if (hwBlurActive) 0.22f else 0.38f
+                        Box(
+                            Modifier.fillMaxSize()
+                                .background(MaterialTheme.colorScheme.scrim.copy(alpha = scrimAlpha))
+                                .clickable(remember { MutableInteractionSource() }, indication = null) { closePanel() },
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visibleState = modalVisibility,
+                        modifier = Modifier.align(if (stage.wide) Alignment.CenterEnd else Alignment.BottomCenter)
+                            .safeDrawingPadding().imePadding().padding(16.dp),
+                        enter = enter + scaleIn(scaleSpec, initialScale = scale) + fadeIn(effects),
+                        exit = exit + scaleOut(scaleSpec, targetScale = scale) + fadeOut(effects),
+                    ) {
+                        val modalShape = MaterialTheme.shapes.extraLarge
+                        val sheetAlpha = if (hwBlurActive) skin.panelAlpha else (skin.panelAlpha + 0.06f).coerceAtMost(1f)
+                        Box(
+                            modifier = Modifier.widthIn(max = 460.dp).fillMaxWidth()
+                                .fillMaxHeight(if (stage.wide) 0.92f else 0.80f)
+                                .frostedSurface(
+                                    shape = modalShape,
+                                    baseColor = skin.components.dialog.color(),
+                                    translucentAlpha = sheetAlpha,
+                                    elevation = (skin.elevation + 3).dp,
+                                )
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                ) { /* Consume taps inside sheet */ },
+                        ) {
+                            val destination = displayedModal
+                            if (destination != null) {
+                                AnimatedContent(
+                                    targetState = destination,
+                                    transitionSpec = { panelTransition(spatial, effects) },
+                                    label = "Secondary panel",
+                                ) { target ->
+                                    PanelContent(target, effectivePwaCandidate)
+                                }
+                            }
+                        }
+                    }
+
+                    // Surface transient info/error banners above the modal window while open.
+                    TopFeedbackOverlays()
                 }
             }
+        }
+    }
+}
+
+@Composable
+internal fun BrowserSession.TopFeedbackOverlays() {
+    Box(Modifier.fillMaxSize()) {
+        infoBanner?.let { text ->
+            val pill = RoundedCornerShape(50)
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(top = 16.dp)
+                    .frostedSurface(
+                        shape = pill,
+                        baseColor = MaterialTheme.colorScheme.inverseSurface,
+                        translucentAlpha = 0.92f,
+                        elevation = skin.elevation.dp,
+                    ),
+            ) {
+                Text(
+                    text = text,
+                    color = MaterialTheme.colorScheme.inverseOnSurface,
+                    style = MaterialTheme.typography.labelLarge,
+                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 9.dp),
+                )
+            }
+        }
+
+        error?.let { message ->
+            Snackbar(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .statusBarsPadding()
+                    .padding(16.dp),
+                action = { TextButton({ error = null }) { Text(Ui["common.close"]) } },
+            ) { Text(message) }
         }
     }
 }
@@ -184,20 +302,21 @@ private fun panelTransition(
     (slideInHorizontally(spatial) { direction * it / 3 } + fadeIn(effects)) togetherWith
         (slideOutHorizontally(spatial) { -direction * it / 3 } + fadeOut(effects))
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun BrowserSession.PanelContent(selected: Panel, candidate: PwaManifestCandidate?) {
-    Column(Modifier.fillMaxSize().padding(16.dp)) {
+    Column(Modifier.fillMaxSize().padding(18.dp)) {
         Row(
-            modifier = Modifier.fillMaxWidth().padding(bottom = 8.dp),
+            modifier = Modifier.fillMaxWidth().padding(bottom = 12.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             Text(
                 text = Ui[selected.key],
                 modifier = Modifier.weight(1f),
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.SemiBold,
+                style = MaterialTheme.typography.titleLargeEmphasized,
+                color = MaterialTheme.colorScheme.onSurface,
             )
-            FilledTonalIconButton(onClick = ::closePanel, modifier = Modifier.size(36.dp)) {
+            SkinTonalIconButton(onClick = ::closePanel, modifier = Modifier.size(38.dp)) {
                 Icon(WedgedIcons.Close, contentDescription = Ui["common.close"], modifier = Modifier.size(18.dp))
             }
         }
@@ -212,7 +331,7 @@ private fun BrowserSession.PanelContent(selected: Panel, candidate: PwaManifestC
             val scroll = rememberScrollState()
             Column(
                 modifier = Modifier.weight(1f).fillMaxWidth().verticalEdgeDissolve(scroll).verticalScroll(scroll),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 when (selected) {
                     Panel.Settings -> Settings()
@@ -229,6 +348,17 @@ private fun BrowserSession.PanelContent(selected: Panel, candidate: PwaManifestC
     }
 }
 
+private data class MenuActionSpec(
+    val title: String,
+    val leadingIcon: ImageVector,
+    val trailingText: String? = null,
+    val trailingIcon: ImageVector? = null,
+    val enabled: Boolean = true,
+    val selected: Boolean = false,
+    val onClick: () -> Unit,
+)
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun BrowserSession.FloatingMenuOverlay(
     stage: Stage,
@@ -239,7 +369,7 @@ private fun BrowserSession.FloatingMenuOverlay(
     val context = LocalContext.current
     val anchor = menu?.anchor ?: BoxRect(0f, 0f, 0f, 0f)
     val margin = 16f * stage.density
-    val width = 244f * stage.density
+    val width = 252f * stage.density
     val x = (anchor.centerX - width / 2f).coerceIn(margin, (stage.width - width - margin).coerceAtLeast(margin))
     val below = anchor.centerY < stage.height * 0.48f
     val pivot = TransformOrigin(((anchor.centerX - x) / width).coerceIn(0f, 1f), if (below) 0f else 1f)
@@ -269,11 +399,17 @@ private fun BrowserSession.FloatingMenuOverlay(
         enter = scaleIn(spatial, initialScale = 0.86f, transformOrigin = pivot) + fadeIn(effects),
         exit = scaleOut(spatial, targetScale = 0.86f, transformOrigin = pivot) + fadeOut(effects),
     ) {
-        Surface(
-            modifier = Modifier.requiredWidth(244.dp).heightIn(max = maxHeight),
-            shape = MaterialTheme.shapes.large,
-            color = skin.components.menu.color(),
-            shadowElevation = skin.elevation.dp,
+        val menuOuterShape = RoundedCornerShape(skin.corners.panel.dp)
+        Box(
+            modifier = Modifier
+                .requiredWidth(252.dp)
+                .heightIn(max = maxHeight)
+                .frostedSurface(
+                    shape = menuOuterShape,
+                    baseColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    translucentAlpha = skin.panelAlpha,
+                    elevation = (skin.elevation + 2).dp,
+                ),
         ) {
             AnimatedContent(
                 targetState = checkNotNull(menu),
@@ -282,7 +418,12 @@ private fun BrowserSession.FloatingMenuOverlay(
             ) { page ->
                 val scroll = rememberScrollState()
                 Column(
-                    Modifier.fillMaxWidth().verticalEdgeDissolve(scroll).verticalScroll(scroll).padding(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalEdgeDissolve(scroll)
+                        .verticalScroll(scroll)
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     when (page) {
                         is FloatingMenu.Page, is FloatingMenu.More ->
@@ -292,6 +433,22 @@ private fun BrowserSession.FloatingMenuOverlay(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MenuIslandGroup(items: List<MenuActionSpec>) {
+    if (items.isEmpty()) return
+    val outerRadius = (skin.corners.panel - 8).coerceAtLeast(skin.corners.small).dp
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        items.forEachIndexed { index, spec ->
+            MenuRow(
+                spec = spec,
+                topOuter = index == 0,
+                bottomOuter = index == items.lastIndex,
+                outerRadius = outerRadius,
+            )
         }
     }
 }
@@ -323,19 +480,32 @@ private fun BrowserSession.ChromeMenu(
         try { tree = core.chromeMenus(request) } catch (e: Exception) { report(e) }
     }
     val menus = tree ?: return
+
+    val groups = mutableListOf<List<MenuActionSpec>>()
+    if (page is FloatingMenu.Page && page.fromMore) {
+        groups += listOf(
+            MenuActionSpec(
+                title = Ui["menu.more"],
+                leadingIcon = WedgedIcons.ArrowBack,
+                onClick = ::back,
+            ),
+        )
+    }
+
     val entries = when {
         page is FloatingMenu.More -> menus.moreMenu
-        page is FloatingMenu.Page && page.fromMore -> {
-            MenuRow(Ui["menu.more"], WedgedIcons.ArrowBack, onClick = ::back)
-            MenuDivider()
-            menus.moreMenu.first { it.id == "more.thisPage" }.children
-        }
+        page is FloatingMenu.Page && page.fromMore -> menus.moreMenu.first { it.id == "more.thisPage" }.children
         else -> menus.pageMenu
     }
+
+    var currentGroup = mutableListOf<MenuActionSpec>()
     for (entry in entries) {
         if (!entry.visible) continue
         if (entry.isSeparator) {
-            MenuDivider()
+            if (currentGroup.isNotEmpty()) {
+                groups += currentGroup
+                currentGroup = mutableListOf()
+            }
             continue
         }
         val icon = when (entry.id) {
@@ -355,13 +525,20 @@ private fun BrowserSession.ChromeMenu(
             "more.thisPage" -> WedgedIcons.Language
             else -> WedgedIcons.ViewSidebar
         }
-        MenuRow(
-            title = entry.label, leadingIcon = icon,
+        val isPinnedCheck = entry.id == "tab.pin" && request.isPinned
+        val blockedBadge = if (entry.id == "page.contentBlocking" && model.adblock.enabled) {
+            (tab?.blockedCount ?: 0).takeIf { it > 0 }?.toString()
+        } else null
+        currentGroup += MenuActionSpec(
+            title = entry.label,
+            leadingIcon = icon,
             enabled = entry.enabled && entry.id != "more.privateWindow" &&
                 (entry.id != "page.find" || current() != null),
+            selected = isPinnedCheck,
+            trailingText = blockedBadge,
             trailingIcon = when {
                 entry.children.isNotEmpty() -> WedgedIcons.ChevronRight
-                entry.id == "tab.pin" && request.isPinned -> WedgedIcons.Check
+                isPinnedCheck -> WedgedIcons.Check
                 else -> null
             },
             onClick = {
@@ -395,6 +572,8 @@ private fun BrowserSession.ChromeMenu(
             },
         )
     }
+    if (currentGroup.isNotEmpty()) groups += currentGroup
+    groups.forEach { MenuIslandGroup(it) }
 }
 
 @Composable
@@ -405,35 +584,44 @@ private fun BrowserSession.BackHistoryMenuContent() {
         if (lease != null) services.webViewHost?.backForwardHistory(lease).orEmpty() else emptyList()
     }
     if (lease != null && tab?.canGoForward == true) {
-        MenuRow(
-            title = Ui["nav.forward"],
-            leadingIcon = WedgedIcons.ArrowForward,
-            onClick = {
-                floatingMenu = null
-                navigate(Navigation.Forward)
-            },
+        MenuIslandGroup(
+            listOf(
+                MenuActionSpec(
+                    title = Ui["nav.forward"],
+                    leadingIcon = WedgedIcons.ArrowForward,
+                    onClick = {
+                        floatingMenu = null
+                        navigate(Navigation.Forward)
+                    },
+                ),
+            ),
         )
-        if (history.isNotEmpty()) MenuDivider()
     }
     val navigableHistory = history.filter { !it.isCurrent }
     if (navigableHistory.isEmpty() && tab?.canGoForward != true) {
-        MenuRow(
-            title = Ui["history.noMore"],
-            leadingIcon = WedgedIcons.History,
-            enabled = false,
-            onClick = {},
+        MenuIslandGroup(
+            listOf(
+                MenuActionSpec(
+                    title = Ui["history.noMore"],
+                    leadingIcon = WedgedIcons.History,
+                    enabled = false,
+                    onClick = {},
+                ),
+            ),
         )
-    } else {
-        navigableHistory.take(10).forEach { entry ->
-            MenuRow(
-                title = entry.title,
-                leadingIcon = if (entry.offset > 0) WedgedIcons.ArrowForward else WedgedIcons.History,
-                onClick = {
-                    floatingMenu = null
-                    if (lease != null) services.webViewHost?.goBackOrForward(lease, entry.offset)
-                },
-            )
-        }
+    } else if (navigableHistory.isNotEmpty()) {
+        MenuIslandGroup(
+            navigableHistory.take(10).map { entry ->
+                MenuActionSpec(
+                    title = entry.title,
+                    leadingIcon = if (entry.offset > 0) WedgedIcons.ArrowForward else WedgedIcons.History,
+                    onClick = {
+                        floatingMenu = null
+                        if (lease != null) services.webViewHost?.goBackOrForward(lease, entry.offset)
+                    },
+                )
+            },
+        )
     }
 }
 
@@ -450,34 +638,43 @@ private fun BrowserSession.TabContextMenuContent(tabId: String) {
     val targetTab = model.spaces.asSequence().flatMap { it.tabs.asSequence() }.firstOrNull { it.id == tabId }
     val submenu = moveSubmenu
     if (submenu != null) {
-        MenuRow(
-            title = Ui["nav.back"],
-            leadingIcon = WedgedIcons.ArrowBack,
-            onClick = { moveSubmenu = null },
+        MenuIslandGroup(
+            listOf(
+                MenuActionSpec(
+                    title = Ui["nav.back"],
+                    leadingIcon = WedgedIcons.ArrowBack,
+                    onClick = { moveSubmenu = null },
+                ),
+            ),
         )
-        MenuDivider()
-        submenu.forEach { child ->
-            MenuRow(
-                title = child.label,
-                leadingIcon = WedgedIcons.ViewSidebar,
-                enabled = child.isEnabled,
-                onClick = {
-                    floatingMenu = null
-                    val targetSpaceId = child.actionId.removePrefix("tab.move:")
-                    perform { core.moveTab(tabId, targetSpaceId, null, 0) }
-                },
-            )
-        }
+        MenuIslandGroup(
+            submenu.map { child ->
+                MenuActionSpec(
+                    title = child.label,
+                    leadingIcon = WedgedIcons.ViewSidebar,
+                    enabled = child.isEnabled,
+                    onClick = {
+                        floatingMenu = null
+                        val targetSpaceId = child.actionId.removePrefix("tab.move:")
+                        perform { core.moveTab(tabId, targetSpaceId, null, 0) }
+                    },
+                )
+            },
+        )
         return
     }
 
     val loaded = items ?: return
+    val groups = mutableListOf<List<MenuActionSpec>>()
+    var currentGroup = mutableListOf<MenuActionSpec>()
     for (item in loaded) {
         if (item.isSeparator) {
-            MenuDivider()
+            if (currentGroup.isNotEmpty()) {
+                groups += currentGroup
+                currentGroup = mutableListOf()
+            }
             continue
         }
-        val label = item.label
         val icon = when (item.actionId) {
             "tab.pin" -> WedgedIcons.PushPin
             "tab.duplicate" -> WedgedIcons.ContentCopy
@@ -486,9 +683,10 @@ private fun BrowserSession.TabContextMenuContent(tabId: String) {
             "tab.close" -> WedgedIcons.Close
             else -> WedgedIcons.Language
         }
-        MenuRow(
-            title = label,
+        currentGroup += MenuActionSpec(
+            title = item.label,
             leadingIcon = icon,
+            selected = item.isChecked,
             trailingIcon = when {
                 item.children.isNotEmpty() -> WedgedIcons.ChevronRight
                 item.isChecked -> WedgedIcons.Check
@@ -498,7 +696,7 @@ private fun BrowserSession.TabContextMenuContent(tabId: String) {
             onClick = {
                 if (item.children.isNotEmpty()) {
                     moveSubmenu = item.children
-                    return@MenuRow
+                    return@MenuActionSpec
                 }
                 floatingMenu = null
                 when (item.actionId) {
@@ -516,62 +714,88 @@ private fun BrowserSession.TabContextMenuContent(tabId: String) {
             },
         )
     }
-}
-
-@Composable
-private fun MenuDivider() {
-    HorizontalDivider(
-        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-    )
+    if (currentGroup.isNotEmpty()) groups += currentGroup
+    groups.forEach { MenuIslandGroup(it) }
 }
 
 @Composable
 private fun MenuRow(
-    title: String,
-    leadingIcon: ImageVector,
-    trailingText: String? = null,
-    trailingIcon: ImageVector? = null,
-    enabled: Boolean = true,
-    onClick: () -> Unit,
+    spec: MenuActionSpec,
+    topOuter: Boolean,
+    bottomOuter: Boolean,
+    outerRadius: androidx.compose.ui.unit.Dp,
 ) {
-    val contentAlpha = if (enabled) 1f else 0.4f
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val shape = rememberConnectedShape(
+        topOuter = topOuter,
+        bottomOuter = bottomOuter,
+        selected = spec.selected,
+        pressed = pressed && spec.enabled,
+        outerRadius = outerRadius,
+        selectedRadius = 22.dp,
+    )
+    val scale = rememberPressScale(pressed && spec.enabled)
+    val contentAlpha = if (spec.enabled) 1f else 0.42f
+    val activeBg = skin.components.choice.color()
+    val baseBg = skin.components.menu.color()
+    val bgColor = if (spec.selected) activeBg else baseBg.copy(alpha = 0.88f)
+    val fgColor = if (spec.selected) contentColorFor(activeBg) else MaterialTheme.colorScheme.onSurface
+    val iconColor = if (spec.selected) contentColorFor(activeBg) else MaterialTheme.colorScheme.onSurfaceVariant
+
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(MaterialTheme.shapes.small)
-            .then(if (enabled) Modifier.clickable(onClick = onClick) else Modifier)
-            .padding(horizontal = 8.dp, vertical = 8.dp),
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(shape)
+            .background(bgColor)
+            .then(
+                if (spec.enabled) {
+                    Modifier.clickable(
+                        interactionSource = interaction,
+                        indication = LocalIndication.current,
+                        onClick = spec.onClick,
+                    )
+                } else Modifier,
+            )
+            .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Icon(
-            imageVector = leadingIcon,
+            imageVector = spec.leadingIcon,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = contentAlpha),
+            tint = iconColor.copy(alpha = contentAlpha),
             modifier = Modifier.size(19.dp),
         )
         Text(
-            text = title,
+            text = spec.title,
             style = MaterialTheme.typography.bodyMedium,
-            fontWeight = FontWeight.Medium,
-            color = MaterialTheme.colorScheme.onSurface.copy(alpha = contentAlpha),
+            fontWeight = if (spec.selected) FontWeight.SemiBold else FontWeight.Medium,
+            color = fgColor.copy(alpha = contentAlpha),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        if (trailingText != null) {
-            Text(
-                text = trailingText,
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = contentAlpha),
-            )
+        if (spec.trailingText != null) {
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            ) {
+                Text(
+                    text = spec.trailingText,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp),
+                )
+            }
         }
-        if (trailingIcon != null) {
+        if (spec.trailingIcon != null) {
             Icon(
-                imageVector = trailingIcon,
+                imageVector = spec.trailingIcon,
                 contentDescription = null,
-                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = contentAlpha),
+                tint = iconColor.copy(alpha = contentAlpha),
                 modifier = Modifier.size(17.dp),
             )
         }
@@ -585,18 +809,22 @@ private fun BrowserSession.FindInPageBar(
 ) {
     val requester = remember { FocusRequester() }
     LaunchedEffect(Unit) { requester.requestFocus() }
+    val pillShape = RoundedCornerShape(50)
 
-    Surface(
+    Box(
         modifier = modifier
             .padding(start = if (stage.wide && !collapsed) with(LocalDensity.current) { stage.panelWidthPx.toDp() } else 0.dp)
             .widthIn(max = 460.dp)
-            .fillMaxWidth(),
-        shape = MaterialTheme.shapes.medium,
-        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-        shadowElevation = skin.elevation.dp,
+            .fillMaxWidth()
+            .frostedSurface(
+                shape = pillShape,
+                baseColor = MaterialTheme.colorScheme.surfaceContainerHigh,
+                translucentAlpha = skin.floatingAlpha,
+                elevation = skin.elevation.dp,
+            ),
     ) {
         Row(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -639,21 +867,21 @@ private fun BrowserSession.FindInPageBar(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            IconButton(
+            SkinIconButton(
                 onClick = { current()?.let { services.webViewHost?.findNextInPage(it, false) } },
                 enabled = findTotalCount > 0,
                 modifier = Modifier.size(34.dp),
             ) {
                 Icon(WedgedIcons.ChevronUp, contentDescription = Ui["find.previous"], modifier = Modifier.size(18.dp))
             }
-            IconButton(
+            SkinIconButton(
                 onClick = { current()?.let { services.webViewHost?.findNextInPage(it, true) } },
                 enabled = findTotalCount > 0,
                 modifier = Modifier.size(34.dp),
             ) {
                 Icon(WedgedIcons.ChevronDown, contentDescription = Ui["find.next"], modifier = Modifier.size(18.dp))
             }
-            IconButton(
+            SkinIconButton(
                 onClick = ::closeFindInPage,
                 modifier = Modifier.size(34.dp),
             ) {
@@ -663,6 +891,7 @@ private fun BrowserSession.FindInPageBar(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun BrowserSession.HistoryPanel() {
     val lease = current()
@@ -682,8 +911,9 @@ private fun BrowserSession.HistoryPanel() {
     if (backForward.isNotEmpty()) {
         Text(
             text = Ui["a11y.activeTab"],
-            style = MaterialTheme.typography.labelLarge,
+            style = MaterialTheme.typography.titleSmallEmphasized,
             color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(start = 4.dp, top = 4.dp),
         )
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             backForward.forEachIndexed { index, entry ->
@@ -698,8 +928,9 @@ private fun BrowserSession.HistoryPanel() {
     if (indexedHistory.isNotEmpty()) {
         Text(
             text = Ui["more.history"],
-            style = MaterialTheme.typography.labelLarge,
+            style = MaterialTheme.typography.titleSmallEmphasized,
             color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier.padding(start = 4.dp, top = 6.dp),
         )
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             indexedHistory.forEachIndexed { index, item ->
@@ -720,11 +951,13 @@ private fun BrowserSession.HistoryPanel() {
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun HistoryRow(
     index: Int, count: Int, title: String, subtitle: String, url: String,
     selected: Boolean, onClick: () -> Unit,
 ) {
+    val activeBg = skin.components.choice.color()
     SegmentedListItem(
         selected = selected, onClick = onClick,
         shapes = ListItemDefaults.segmentedShapes(index, count, ListItemDefaults.shapes(
@@ -732,7 +965,12 @@ private fun HistoryRow(
             selectedShape = MaterialTheme.shapes.large,
             pressedShape = RoundedCornerShape(skin.corners.pressed.dp),
         )),
-        colors = ListItemDefaults.segmentedColors(containerColor = skin.components.row.color()),
+        colors = ListItemDefaults.segmentedColors(
+            containerColor = skin.components.row.color(),
+            selectedContainerColor = activeBg,
+            selectedContentColor = contentColorFor(activeBg),
+            selectedSupportingContentColor = contentColorFor(activeBg).copy(alpha = 0.78f),
+        ),
         leadingContent = { SiteBadge(title, url, false) },
         supportingContent = { Text(subtitle, maxLines = 1, overflow = TextOverflow.Ellipsis) },
     ) { Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis) }
@@ -752,13 +990,17 @@ private fun BrowserSession.DownloadsPanel() {
             style = MaterialTheme.typography.bodyMedium,
         )
     } else if (service != null) {
-        items.forEach { item ->
-            key(item.id) {
-                DownloadCard(
-                    item = item,
-                    onOpen = { if (!service.openDownload(item.id)) infoBanner = Ui["file.failed"] },
-                    onRemove = { service.removeDownload(item.id) },
-                )
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            items.forEachIndexed { index, item ->
+                key(item.id) {
+                    DownloadCard(
+                        item = item,
+                        topOuter = index == 0,
+                        bottomOuter = index == items.lastIndex,
+                        onOpen = { if (!service.openDownload(item.id)) infoBanner = Ui["file.failed"] },
+                        onRemove = { service.removeDownload(item.id) },
+                    )
+                }
             }
         }
     }
@@ -777,8 +1019,15 @@ private fun BrowserSession.DownloadsPanel() {
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
-private fun DownloadCard(item: DownloadRecord, onOpen: () -> Unit, onRemove: () -> Unit) {
+private fun DownloadCard(
+    item: DownloadRecord,
+    topOuter: Boolean,
+    bottomOuter: Boolean,
+    onOpen: () -> Unit,
+    onRemove: () -> Unit,
+) {
     val context = LocalContext.current
     val complete = item.state == DownloadState.Succeeded
     val active = item.state == DownloadState.Running || item.state == DownloadState.Queued ||
@@ -792,46 +1041,78 @@ private fun DownloadCard(item: DownloadRecord, onOpen: () -> Unit, onRemove: () 
         DownloadState.Cancelled -> Ui["downloads.cancelled"]
     }
     val source = remember(item.url) { formatDisplayAddress(item.url, null) }
-    Card(
-        modifier = Modifier.fillMaxWidth().then(if (complete) Modifier.clickable(onClick = onOpen) else Modifier),
-        shape = MaterialTheme.shapes.medium,
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val outer = (skin.corners.panel - 8).coerceAtLeast(skin.corners.small).dp
+    val shape = rememberConnectedShape(topOuter, bottomOuter, pressed = pressed && complete, outerRadius = outer)
+    val scale = rememberPressScale(pressed && complete)
+
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(shape)
+            .then(
+                if (complete) {
+                    Modifier.clickable(
+                        interactionSource = interaction,
+                        indication = LocalIndication.current,
+                        onClick = onOpen,
+                    )
+                } else Modifier,
+            ),
+        shape = shape,
+        color = skin.components.card.color(),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text(item.fileName, maxLines = 2, overflow = TextOverflow.Ellipsis, fontWeight = FontWeight.SemiBold)
                     if (source.isNotBlank()) {
-                        Text(source, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(
+                            source,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
                     }
                 }
-                IconButton(onClick = onRemove) {
+                SkinIconButton(onClick = onRemove) {
                     Icon(WedgedIcons.Close, contentDescription = if (active) Ui["common.cancel"] else Ui["common.remove"])
                 }
             }
             if (active) {
+                val progressColor = skin.components.progress.color()
                 if (item.totalBytes > 0) {
-                    LinearProgressIndicator(color = skin.components.progress.color(),
-                        progress = { (item.bytesDownloaded.toFloat() / item.totalBytes).coerceIn(0f, 1f) },
-                        modifier = Modifier.fillMaxWidth(),
-                    )
+                    val p = { (item.bytesDownloaded.toFloat() / item.totalBytes).coerceIn(0f, 1f) }
+                    if (skin.expressiveMotion) {
+                        LinearWavyProgressIndicator(progress = p, color = progressColor, modifier = Modifier.fillMaxWidth())
+                    } else {
+                        LinearProgressIndicator(progress = p, color = progressColor, modifier = Modifier.fillMaxWidth())
+                    }
                 } else {
-                    LinearProgressIndicator(color = skin.components.progress.color(), modifier = Modifier.fillMaxWidth())
+                    if (skin.expressiveMotion) {
+                        LinearWavyProgressIndicator(color = progressColor, modifier = Modifier.fillMaxWidth())
+                    } else {
+                        LinearProgressIndicator(color = progressColor, modifier = Modifier.fillMaxWidth())
+                    }
                 }
             }
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Surface(
-                    shape = MaterialTheme.shapes.small,
+                    shape = RoundedCornerShape(50),
                     color = if (item.state == DownloadState.Failed) MaterialTheme.colorScheme.errorContainer
-                        else MaterialTheme.colorScheme.secondaryContainer,
+                    else MaterialTheme.colorScheme.secondaryContainer,
                 ) {
-                    Text(status, Modifier.padding(horizontal = 8.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium)
+                    Text(status, Modifier.padding(horizontal = 10.dp, vertical = 4.dp), style = MaterialTheme.typography.labelMedium)
                 }
                 val downloaded = android.text.format.Formatter.formatShortFileSize(context, item.bytesDownloaded)
                 val size = if (item.totalBytes > 0) {
                     val total = android.text.format.Formatter.formatShortFileSize(context, item.totalBytes)
                     Ui.format("downloads.progress", "received" to downloaded, "total" to total)
                 } else downloaded
-                Text(size, style = MaterialTheme.typography.bodySmall)
+                Text(size, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             item.failureReason?.takeIf { it.toIntOrNull() != null }?.let {
                 Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
@@ -844,40 +1125,108 @@ private fun DownloadCard(item: DownloadRecord, onOpen: () -> Unit, onRemove: () 
 private fun BrowserSession.Shield() {
     val summary = model.adblock
     val host = model.tab?.url?.let { runCatching { Uri.parse(it).host }.getOrNull() }
-    Surface(
-        shape = MaterialTheme.shapes.medium,
-        color = skin.components.card.color(),
-    ) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(
-                text = Ui.format("blocking.blocked", "count" to (model.tab?.blockedCount ?: 0)) +
-                    " · " + Ui.format("blocking.blocked", "count" to summary.totalBlockedCount),
-                style = MaterialTheme.typography.titleMedium,
-                fontWeight = FontWeight.SemiBold,
-            )
-            Text(
-                text = Ui.format("blocking.rules", "count" to summary.ruleCount),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+    val hasHost = !host.isNullOrBlank()
+    val outer = (skin.corners.panel - 8).coerceAtLeast(skin.corners.small).dp
+
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        val headerShape = rememberConnectedShape(topOuter = true, bottomOuter = false, outerRadius = outer)
+        Surface(
+            shape = headerShape,
+            color = skin.components.card.color(),
+        ) {
+            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = Ui.format("blocking.blocked", "count" to (model.tab?.blockedCount ?: 0)) +
+                        " · " + Ui.format("blocking.blocked", "count" to summary.totalBlockedCount),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    text = Ui.format("blocking.rules", "count" to summary.ruleCount),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
         }
-    }
-    Toggle(Ui["adblock.enabled.title"], summary.enabled) { perform { core.setAdblockEnabled(it) } }
-    if (!host.isNullOrBlank()) {
-        Toggle(Ui["blocking.allowlist"] + " · " + host, summary.currentSiteAllowlisted) {
-            perform { core.toggleSiteAllowlist(host) }
+
+        ConnectedToggleCard(
+            title = Ui["adblock.enabled.title"],
+            value = summary.enabled,
+            topOuter = false,
+            bottomOuter = !hasHost,
+            outerRadius = outer,
+            onChange = { perform { core.setAdblockEnabled(it) } },
+        )
+
+        if (hasHost) {
+            ConnectedToggleCard(
+                title = Ui["blocking.allowlist"] + " · " + host,
+                value = summary.currentSiteAllowlisted,
+                topOuter = false,
+                bottomOuter = true,
+                outerRadius = outer,
+                onChange = { perform { core.toggleSiteAllowlist(host) } },
+            )
         }
     }
 }
 
 @Composable
-internal fun Toggle(title: String, value: Boolean, change: (Boolean) -> Unit) {
+private fun ConnectedToggleCard(
+    title: String,
+    value: Boolean,
+    topOuter: Boolean,
+    bottomOuter: Boolean,
+    outerRadius: androidx.compose.ui.unit.Dp,
+    onChange: (Boolean) -> Unit,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val shape = rememberConnectedShape(topOuter, bottomOuter, pressed = pressed, outerRadius = outerRadius)
+    val scale = rememberPressScale(pressed)
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(shape)
+            .toggleable(
+                value = value,
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                role = Role.Switch,
+                onValueChange = onChange,
+            ),
+        shape = shape,
+        color = skin.components.card.color(),
+    ) {
+        Box(Modifier.padding(16.dp)) {
+            Toggle(title, value, onChange = null)
+        }
+    }
+}
+
+@Composable
+internal fun Toggle(title: String, value: Boolean, onChange: ((Boolean) -> Unit)?) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
-        Switch(value, change, colors = SwitchDefaults.colors(checkedTrackColor = skin.components.switch.color()))
+        Text(title, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+        Switch(
+            checked = value,
+            onCheckedChange = onChange,
+            thumbContent = if (value) {
+                {
+                    Icon(
+                        imageVector = WedgedIcons.Check,
+                        contentDescription = null,
+                        modifier = Modifier.size(SwitchDefaults.IconSize),
+                    )
+                }
+            } else null,
+            colors = SwitchDefaults.colors(checkedTrackColor = skin.components.switch.color()),
+        )
     }
 }
 
@@ -897,7 +1246,7 @@ private fun BrowserSession.Settings() {
 private fun BrowserSession.Extensions() {
     val runtime = services.extensions
     if (runtime == null) Text(Ui["extensions.unavailable"])
-    else if (model.extensions.isEmpty()) Text(Ui["extensions.empty"])
+    else if (model.extensions.isEmpty()) Text(Ui["extensions.empty"], color = MaterialTheme.colorScheme.onSurfaceVariant)
     if (runtime?.supportsPackageImport == true) {
         val picker = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             val uri = result.data?.data
@@ -916,13 +1265,19 @@ private fun BrowserSession.Extensions() {
     }
     if (runtime?.supportsRemotePackageInstall == true) {
         var packageId by remember { mutableStateOf("") }
-        OutlinedTextField(
+        TextField(
             value = packageId,
             onValueChange = { packageId = it.trim() },
             singleLine = true,
             label = { Text(Ui["extensions.id"]) },
-            shape = MaterialTheme.shapes.small,
-            colors = OutlinedTextFieldDefaults.colors(unfocusedContainerColor = skin.components.field.color()),
+            shape = MaterialTheme.shapes.medium,
+            colors = TextFieldDefaults.colors(
+                focusedContainerColor = skin.components.field.color(),
+                unfocusedContainerColor = skin.components.field.color(),
+                focusedIndicatorColor = Color.Transparent,
+                unfocusedIndicatorColor = Color.Transparent,
+                disabledIndicatorColor = Color.Transparent,
+            ),
             modifier = Modifier.fillMaxWidth(),
         )
         SkinButton(
@@ -943,33 +1298,45 @@ private fun BrowserSession.Extensions() {
             }
         }) { Text(Ui["extensions.ruffleCsp"]) }
     }
-    for (ext in model.extensions) key(ext.extensionId) {
-        val id = ext.extensionId
-        Surface(
-            shape = MaterialTheme.shapes.medium,
-            color = skin.components.card.color(),
-        ) {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("${ext.name}  ${ext.version}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                if (ext.description.isNotBlank()) {
-                    Text(ext.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-                if (runtime != null) {
-                    Toggle(Ui["common.enabled"], ext.enabled) { perform { runtime.setEnabled(id, it) } }
-                    val target = current()
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        if (target != null && ext.enabled && ext.defaultPopupPath != null) {
-                            SkinButton({
-                                perform {
-                                    runtime.openPopup(id, target)
-                                    if (current() == target && panel == Panel.Extensions) {
-                                        popupTarget = target
-                                        panel = Panel.Popup
-                                    } else runtime.closePopup()
+    if (model.extensions.isNotEmpty()) {
+        val outer = (skin.corners.panel - 8).coerceAtLeast(skin.corners.small).dp
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            model.extensions.forEachIndexed { index, ext ->
+                key(ext.extensionId) {
+                    val id = ext.extensionId
+                    val shape = rememberConnectedShape(
+                        topOuter = index == 0,
+                        bottomOuter = index == model.extensions.lastIndex,
+                        outerRadius = outer,
+                    )
+                    Surface(
+                        shape = shape,
+                        color = skin.components.card.color(),
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("${ext.name}  ${ext.version}", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            if (ext.description.isNotBlank()) {
+                                Text(ext.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            if (runtime != null) {
+                                Toggle(Ui["common.enabled"], ext.enabled) { perform { runtime.setEnabled(id, it) } }
+                                val target = current()
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    if (target != null && ext.enabled && ext.defaultPopupPath != null) {
+                                        SkinButton({
+                                            perform {
+                                                runtime.openPopup(id, target)
+                                                if (current() == target && panel == Panel.Extensions) {
+                                                    popupTarget = target
+                                                    panel = Panel.Popup
+                                                } else runtime.closePopup()
+                                            }
+                                        }) { Text(Ui["extensions.popup"]) }
+                                    }
+                                    TextButton({ perform { runtime.remove(id) } }) { Text(Ui["common.remove"]) }
                                 }
-                            }) { Text(Ui["extensions.popup"]) }
+                            }
                         }
-                        TextButton({ perform { runtime.remove(id) } }) { Text(Ui["common.remove"]) }
                     }
                 }
             }
@@ -994,35 +1361,50 @@ private fun BrowserSession.Apps(candidate: PwaManifestCandidate?) {
             Text(Ui["common.install"] + " · " + candidate.name)
         }
     }
-    for (app in model.pwaApps) key(app.id) {
-        Surface(
-            shape = MaterialTheme.shapes.medium,
-            color = skin.components.card.color(),
-        ) {
-            Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(app.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-                if (pwa != null) {
-                    var state by remember { mutableStateOf<PinState?>(null) }
-                    val lifecycle = (LocalActivity.current as? androidx.lifecycle.LifecycleOwner)?.lifecycle
-                    DisposableEffect(app.id, lifecycle) {
-                        val observer = LifecycleEventObserver { _, event ->
-                            if (event == Lifecycle.Event.ON_RESUME) perform { state = pwa.pinState(app.id) }
-                        }
-                        lifecycle?.addObserver(observer)
-                        onDispose { lifecycle?.removeObserver(observer) }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        SkinButton({ perform { pwa.launch(app.id) } }) { Text(Ui["pwa.launch"]) }
-                        TextButton(
-                            onClick = { perform { state = pwa.requestPin(app.id) } },
-                            enabled = state != null && state != PinState.Confirmed,
-                        ) {
-                            Text(
-                                when (state) {
-                                    PinState.Confirmed -> Ui["pwa.installed"]
-                                    else -> Ui["pwa.shortcut"]
-                                },
-                            )
+    if (model.pwaApps.isNotEmpty()) {
+        val outer = (skin.corners.panel - 8).coerceAtLeast(skin.corners.small).dp
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            model.pwaApps.forEachIndexed { index, app ->
+                key(app.id) {
+                    val shape = rememberConnectedShape(
+                        topOuter = index == 0,
+                        bottomOuter = index == model.pwaApps.lastIndex,
+                        outerRadius = outer,
+                    )
+                    Surface(
+                        shape = shape,
+                        color = skin.components.card.color(),
+                    ) {
+                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(app.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                            if (pwa != null) {
+                                var state by remember { mutableStateOf<PinState?>(null) }
+                                LaunchedEffect(app.id) {
+                                    runCatching { pwa.pinState(app.id) }.onSuccess { state = it }
+                                }
+                                val lifecycle = (LocalActivity.current as? androidx.lifecycle.LifecycleOwner)?.lifecycle
+                                DisposableEffect(app.id, lifecycle) {
+                                    val observer = LifecycleEventObserver { _, event ->
+                                        if (event == Lifecycle.Event.ON_RESUME) perform { state = pwa.pinState(app.id) }
+                                    }
+                                    lifecycle?.addObserver(observer)
+                                    onDispose { lifecycle?.removeObserver(observer) }
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    SkinButton({ perform { pwa.launch(app.id) } }) { Text(Ui["pwa.launch"]) }
+                                    TextButton(
+                                        onClick = { perform { state = pwa.requestPin(app.id) } },
+                                        enabled = state != null && state != PinState.Confirmed,
+                                    ) {
+                                        Text(
+                                            when (state) {
+                                                PinState.Confirmed -> Ui["pwa.installed"]
+                                                else -> Ui["pwa.shortcut"]
+                                            },
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1031,6 +1413,7 @@ private fun BrowserSession.Apps(candidate: PwaManifestCandidate?) {
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun BrowserSession.Auxiliary(surface: WebViewLease?, role: SurfaceRole) {
     val host = services.webViewHost
@@ -1038,7 +1421,12 @@ private fun BrowserSession.Auxiliary(surface: WebViewLease?, role: SurfaceRole) 
         host.Viewport(surface, Modifier.fillMaxSize()) {}
     } else {
         Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            CircularProgressIndicator(color = skin.components.progress.color())
+            val indicatorColor = skin.components.progress.color()
+            if (skin.expressiveMotion) {
+                ContainedLoadingIndicator(indicatorColor = indicatorColor)
+            } else {
+                CircularProgressIndicator(color = indicatorColor)
+            }
         }
     }
 }
@@ -1048,8 +1436,6 @@ private fun BrowserSession.Inspector(stage: Stage) {
     val tools = services.devTools ?: return
     val frontend by tools.frontend.collectAsState()
     val errorMessage = (tools as? AndroidDevToolsService)?.errorMessage?.collectAsState()?.value
-    // The core may have activated a different tab before Compose receives its
-    // projection. Wait for that tab's lease instead of opening on the old one.
     val target = current()?.takeIf { it.owner.id == core.viewModel.value.activeTabId }
     var attempt by remember { mutableIntStateOf(0) }
     var openError by remember(target) { mutableStateOf<String?>(null) }
@@ -1157,7 +1543,7 @@ private fun BrowserSession.Inspector(stage: Stage) {
                         Text(if (fraction > 0.75f) Ui["window.restore"] else Ui["window.fullScreen"])
                     }
                 }
-                IconButton({ closePanel() }) {
+                SkinIconButton({ closePanel() }) {
                     Icon(WedgedIcons.Close, contentDescription = Ui["devtools.close"], modifier = Modifier.size(18.dp))
                 }
             }

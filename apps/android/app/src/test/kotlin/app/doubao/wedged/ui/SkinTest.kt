@@ -1,5 +1,8 @@
 package app.doubao.wedged.ui
 
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.ui.graphics.luminance
 import app.doubao.wedged.core.SettingDescriptor
 import app.doubao.wedged.core.SettingItemKind
 import app.doubao.wedged.ffi.siteOrigin
@@ -24,10 +27,44 @@ class SkinTest {
             "\"wording\":{}",
             "\"pressScale\":5",
             "\"dialogBlur\":-1",
+            "\"floatingAlpha\":0.2",
+            "\"panelAlpha\":1.5",
+            "\"specularAlpha\":-0.1",
             "\"corners\":{\"joint\":32}",
             "\"components\":{\"button\":\"unknown\"}",
             "\"light\":{}",
         )) assertNull(extra, decodeSkin(base.dropLast(1) + "," + extra + "}"))
+    }
+
+    @Test fun translucentFrostedAndExpressiveTonalLadderParametersAreWellSeparated() {
+        val customFrosted = decodeSkin(
+            """{"version":1,"id":"frost.v1","name":"Frost","floatingAlpha":0.75,"panelAlpha":0.85,"specularAlpha":0.35,"dialogBlur":28}""",
+        )!!
+        assertEquals(0.75f, customFrosted.floatingAlpha, 0.001f)
+        assertEquals(0.85f, customFrosted.panelAlpha, 0.001f)
+        assertEquals(0.35f, customFrosted.specularAlpha, 0.001f)
+        assertEquals(28, customFrosted.dialogBlur)
+        assertTrue(defaultSkin.floatingAlpha in 0.70f..0.92f)
+        assertTrue(defaultSkin.panelAlpha in 0.80f..0.95f)
+
+        val lightLadder = enhanceExpressiveTonalLadder(lightColorScheme(), dark = false)
+        val darkLadder = enhanceExpressiveTonalLadder(darkColorScheme(), dark = true)
+        assertTrue(
+            "Light M3E card must stay brighter than panel base",
+            lightLadder.surfaceContainer.luminance() > lightLadder.surfaceContainerLow.luminance() + 0.04f,
+        )
+        assertTrue(
+            "Light M3E rail must stay deeper than panel base",
+            lightLadder.surfaceContainerLow.luminance() > lightLadder.surfaceContainerHighest.luminance() + 0.04f,
+        )
+        assertTrue(
+            "Dark M3E card must stand out clearly above panel base",
+            darkLadder.surfaceContainer.luminance() > darkLadder.surfaceContainerLow.luminance() + 0.008f,
+        )
+        assertTrue(
+            "Dark M3E raised capsule must stand out above card",
+            darkLadder.surfaceContainerHigh.luminance() > darkLadder.surfaceContainer.luminance() + 0.008f,
+        )
     }
 
     @Test fun memorySlidersKeepRustOrderLabelsAndValues() {

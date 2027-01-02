@@ -12,7 +12,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ContainedLoadingIndicator
+import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -118,7 +119,8 @@ class MainActivity : ComponentActivity() {
                     pending = pending,
                 )
             } else Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                failure?.let { Text(it) } ?: CircularProgressIndicator()
+                @OptIn(ExperimentalMaterial3ExpressiveApi::class)
+                if (failure != null) Text(failure!!) else ContainedLoadingIndicator()
             }
         }
     }

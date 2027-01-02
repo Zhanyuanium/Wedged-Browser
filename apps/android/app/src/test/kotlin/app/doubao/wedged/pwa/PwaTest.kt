@@ -11,12 +11,94 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlin.math.abs
+import kotlin.math.hypot
 import org.junit.Assert.*
 import org.junit.Test
 
 class PwaTest {
     private fun samplePwaLease(slot: Int = 1, generation: Long = 1L) =
         WebViewLease(SurfaceOwner("Wedged", "pwa-1", SurfaceRole.Pwa), slot, generation)
+
+    @Test fun adaptivePwaIconFillsFull108dpBleedWithoutWhiteFrameAndKeepsCoreIn66dpSafeCircle() {
+        // 1. Rounded gradient monogram-style icon with transparent corners (alpha == 0 at corners)
+        val size = 256
+        val monogram = IntArray(size * size)
+        val cx = size / 2.0
+        val cy = size / 2.0
+        for (y in 0 until size) {
+            val rBg = 0x1E + (y * 16) / size
+            val gBg = 0x56 + (y * 28) / size
+            val bBg = 0xB8 - (y * 20) / size
+            for (x in 0 until size) {
+                // Superellipse rounded square (transparent corners)
+                val nx = abs(x + 0.5 - cx) / (size * 0.46)
+                val ny = abs(y + 0.5 - cy) / (size * 0.46)
+                if (nx * nx * nx * nx + ny * ny * ny * ny <= 1.0) {
+                    val inGlyph = abs(x - cx) < 28 && abs(y - cy) < 52
+                    monogram[y * size + x] = if (inGlyph) {
+                        0xFFFFFFFF.toInt()
+                    } else {
+                        (0xFF shl 24) or (rBg shl 16) or (gBg shl 8) or bBg
+                    }
+                }
+            }
+        }
+        val outMonogram = composeAdaptiveIconPixels(size, size, monogram, themeColor = null)
+        assertEquals(ADAPTIVE_ICON_PX * ADAPTIVE_ICON_PX, outMonogram.size)
+        // Every single pixel across the 108dp canvas must be 100% opaque and never dead-white (#FFFFFF) at bleed edges.
+        assertTrue(outMonogram.all { (it ushr 24) == 0xFF })
+        assertNotEquals(0xFFFFFFFF.toInt(), outMonogram[0])
+        assertNotEquals(0xFFFFFFFF.toInt(), outMonogram[outMonogram.lastIndex])
+        // White glyph pixels must lie strictly inside the 66dp safe circle (radius <= 132px).
+        val mid = ADAPTIVE_ICON_PX / 2.0
+        for (y in 0 until ADAPTIVE_ICON_PX) {
+            for (x in 0 until ADAPTIVE_ICON_PX) {
+                val c = outMonogram[y * ADAPTIVE_ICON_PX + x]
+                if (((c shr 16) and 0xFF) > 220 && ((c shr 8) and 0xFF) > 220 && (c and 0xFF) > 220) {
+                    val radius = hypot(x + 0.5 - mid, y + 0.5 - mid)
+                    assertTrue("Glyph pixel leaked outside 66dp safe circle: $radius", radius <= ADAPTIVE_SAFE_RADIUS_PX)
+                }
+            }
+        }
+
+        // 2. Non-square transparent wordmark (300x80 inside 512x512 transparent canvas) + themeColor
+        val wideCanvas = IntArray(512 * 512)
+        for (y in 216 until 296) {
+            for (x in 106 until 406) {
+                wideCanvas[y * 512 + x] = 0xFFF8FAFC.toInt()
+            }
+        }
+        val outWordmark = composeAdaptiveIconPixels(512, 512, wideCanvas, themeColor = "#0F4C81")
+        assertTrue(outWordmark.all { (it ushr 24) == 0xFF })
+        // Corner bleed adopts the themeColor gradient rather than white
+        val cornerB = outWordmark[10 * ADAPTIVE_ICON_PX + 10] and 0xFF
+        val cornerR = (outWordmark[10 * ADAPTIVE_ICON_PX + 10] shr 16) and 0xFF
+        assertTrue("Expected deep blue theme backdrop", cornerB > cornerR + 50)
+        // Bright wordmark ink stays strictly inside 66dp safe circle
+        for (y in 0 until ADAPTIVE_ICON_PX) {
+            for (x in 0 until ADAPTIVE_ICON_PX) {
+                val c = outWordmark[y * ADAPTIVE_ICON_PX + x]
+                if (((c shr 16) and 0xFF) > 180) {
+                    val radius = hypot(x + 0.5 - mid, y + 0.5 - mid)
+                    assertTrue("Wordmark leaked outside 66dp safe circle: $radius", radius <= ADAPTIVE_SAFE_RADIUS_PX)
+                }
+            }
+        }
+
+        // 3. Dark transparent glyph with clashing dark themeColor falls back to soft tonal backdrop (never #FFFFFF)
+        val darkGlyph = IntArray(128 * 128)
+        for (y in 24 until 104) {
+            for (x in 24 until 104) {
+                if (hypot(x - 64.0, y - 64.0) <= 36.0) darkGlyph[y * 128 + x] = 0xFF14181F.toInt()
+            }
+        }
+        val outDarkGlyph = composeAdaptiveIconPixels(128, 128, darkGlyph, themeColor = "#000000")
+        assertTrue(outDarkGlyph.all { (it ushr 24) == 0xFF })
+        val bleed = outDarkGlyph[0]
+        assertNotEquals("Must never wrap in stark #FFFFFF frame", 0xFFFFFFFF.toInt(), bleed)
+        assertTrue("Clashing black themeColor must fall back to high-contrast light tonal fill", ((bleed shr 16) and 0xFF) > 180)
+    }
 
     @Test fun shortcutIdentityLaunchUriAndScopeAreBoundToTheRecord() {
         assertEquals("app.doubao.wedged.pwa.abc-123", shortcutId("abc-123"))

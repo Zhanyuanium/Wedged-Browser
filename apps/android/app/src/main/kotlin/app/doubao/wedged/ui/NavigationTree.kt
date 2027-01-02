@@ -1,7 +1,6 @@
 package app.doubao.wedged.ui
 
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.*
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.detectDragGestures
@@ -21,8 +20,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.dropShadow
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toAndroidRect
@@ -45,6 +46,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntRect
 import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
@@ -74,6 +76,7 @@ internal fun BrowserSession.NavigationTree(
     val density = LocalDensity.current
     val wide = stage.wide
     val pose by remember(frame) { derivedStateOf { frame.value.poseProgress } }
+    val openProgress by remember(frame) { derivedStateOf { frame.value.openProgress } }
     val rect by remember(frame) { derivedStateOf { frame.value.panelRect } }
     val chromePadding by remember(frame, density) {
         derivedStateOf {
@@ -96,7 +99,7 @@ internal fun BrowserSession.NavigationTree(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .drawBehind { drawRect(scrim, alpha = 0.24f * frame.value.openProgress * pose) }
+                .drawBehind { drawRect(scrim, alpha = 0.28f * frame.value.openProgress * pose) }
                 .clickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
@@ -109,7 +112,6 @@ internal fun BrowserSession.NavigationTree(
         val panelW = with(density) { rect.width.toDp() }
         val panelH = with(density) { rect.height.toDp() }
         val radius = with(density) { (stage.barHeightPx / 2f + stage.gapPx).toDp() } * pose
-        val elevation = skin.elevation.dp
         val panelShape = if (stage.wide && pose > 0f) {
             RoundedCornerShape(radius)
         } else if (stage.position == AddressBarPosition.Bottom) {
@@ -117,21 +119,34 @@ internal fun BrowserSession.NavigationTree(
         } else {
             RoundedCornerShape(bottomStart = radius, bottomEnd = radius)
         }
-        Surface(
+        // Smoothly morphs from solid tonal sidebar (pose == 0f) to frosted translucent lifted sheet (pose == 1f).
+        val panelTranslucentAlpha = lerpFloat(1f, skin.panelAlpha, pose)
+        val panelElevation = (skin.elevation * 1.25f).dp * (openProgress * pose)
+
+        Box(
             modifier = Modifier
                 .requiredSize(panelW, panelH)
                 .graphicsLayer {
                     val layout = frame.value
                     translationX = layout.panelRect.left + layout.panelTranslationX
                     translationY = layout.panelRect.top + layout.panelTranslationY
-                    this.shape = panelShape
-                    shadowElevation = elevation.toPx() * layout.openProgress * pose
-                },
-            shape = panelShape,
-            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                }
+                .frostedSurface(
+                    shape = panelShape,
+                    baseColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    translucentAlpha = panelTranslucentAlpha,
+                    elevation = panelElevation,
+                    visibilityAlpha = (openProgress * pose).coerceIn(0f, 1f),
+                    specularAlpha = skin.specularAlpha * pose,
+                )
+                .clickable(
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null,
+                    enabled = openProgress > 0.05f,
+                ) { /* Consume taps on panel surface so they don't pass through to scrim */ },
         ) {
             Box(Modifier.fillMaxSize()) {
-                // Internal vertical toolbar zone tint inside the continuous sidebar surface (Doc 07 §3)
+                // Distinct tonal vertical toolbar rail inside the continuous sidebar surface (Doc 07 §3 & §7: zero divider lines!)
                 if (wide && pose < 1f && frame.value.toolbar.columnOpacity > 0.01f) {
                     val layout = frame.value
                     val colW = with(density) { layout.toolbar.columnWidthPx.toDp() }
@@ -140,7 +155,7 @@ internal fun BrowserSession.NavigationTree(
                             .fillMaxHeight()
                             .width(colW)
                             .graphicsLayer { alpha = layout.toolbar.columnOpacity }
-                            .background(MaterialTheme.colorScheme.surfaceContainer),
+                            .background(MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.78f)),
                     )
                 }
 
@@ -260,9 +275,9 @@ private fun PanelGrabber(
     ) {
         Box(
             modifier = Modifier
-                .size(width = 40.dp, height = 4.dp)
+                .size(width = 42.dp, height = 4.5.dp)
                 .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)),
+                .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.52f)),
         )
     }
 }
@@ -427,7 +442,7 @@ private fun BrowserSession.WideSidebarEdgeHandle(
                     .size(width = 4.dp, height = 46.dp)
                     .graphicsLayer { translationX = geo.indicatorStartInBoxPx }
                     .clip(CircleShape)
-                    .background(skin.components.slider.color().copy(alpha = 0.55f)),
+                    .background(skin.components.slider.color().copy(alpha = 0.62f)),
             )
         }
     }
@@ -482,6 +497,7 @@ private class PanelEdgeScroll(
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun BrowserSession.SpacePaneContent(
     stage: Stage,
@@ -543,8 +559,6 @@ private fun BrowserSession.SpacePaneContent(
     val dockedBottom = bottomOverflow > 0f
     if (!isIntegrated || !showAddress) SideEffect { region.address = Rect.Zero }
     if (isCurrentSpace && isIntegrated) {
-        // The root and the mask read the same lazy-list snapshot, without a
-        // SideEffect publishing a frame-old offset on each scroll event.
         val indent = (tree.getOrNull(activeTreeIndex)?.depth ?: 0).coerceIn(0, 5) * 16f * stage.density
         DisposableEffect(space.id, activeTreeIndex, activePinIndex, indent, rowHeight) {
             val bounds = {
@@ -576,8 +590,6 @@ private fun BrowserSession.SpacePaneContent(
             try {
                 snapshotFlow { nested.captured && !listState.isScrollInProgress }.collectLatest { idle ->
                     if (idle) {
-                        // Give pre-fling first claim on release velocity, then settle
-                        // cancelled drags or slow releases with no fling callback.
                         withFrameNanos { }
                         nested.finish()
                     }
@@ -598,51 +610,80 @@ private fun BrowserSession.SpacePaneContent(
             modifier = Modifier
                 .fillMaxWidth()
                 .onGloballyPositioned { region.pins = it.boundsInRoot() },
-            verticalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             pins.chunked(PIN_GRID_COLUMNS).forEach { rowPins ->
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     rowPins.forEach { pin ->
-                        val isPinActive = pin.id == activeTabId
-                        val tileColor = if (isPinActive) {
-                            MaterialTheme.colorScheme.primaryContainer
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f)
-                        }
-                        val anchor = remember { MenuAnchor() }
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(44.dp)
-                                .onPlaced { anchor.coordinates = it }
-                                .clip(MaterialTheme.shapes.large)
-                                .background(tileColor)
-                                .combinedClickable(
-                                    onClick = { choose(pin.id) },
-                                    onLongClick = {
+                        key(pin.id) {
+                            val isPinActive = pin.id == activeTabId
+                            val interaction = remember { MutableInteractionSource() }
+                            val pressed by interaction.collectIsPressedAsState()
+                            val shapeSpec = MaterialTheme.motionScheme.fastSpatialSpec<Dp>()
+                            val corner by animateDpAsState(
+                                targetValue = when {
+                                    pressed -> skin.corners.pressed.dp
+                                    isPinActive -> 22.dp
+                                    else -> skin.corners.small.dp
+                                },
+                                animationSpec = shapeSpec,
+                                label = "pinCorner",
+                            )
+                            val tileShape = RoundedCornerShape(corner)
+                            val scale = rememberPressScale(pressed)
+                            val choiceTone = skin.components.choice.color()
+                            val tileColor = if (isPinActive) choiceTone else skin.components.card.color()
+                            val anchor = remember { MenuAnchor() }
+                            val shadowTint = MaterialTheme.colorScheme.scrim
+                            val pinElevation = skin.elevation
+
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(44.dp)
+                                    .onPlaced { anchor.coordinates = it }
+                                    .graphicsLayer { scaleX = scale; scaleY = scale }
+                                    .then(
+                                        if (isPinActive && pinElevation > 0) {
+                                            Modifier.dropShadow(tileShape) {
+                                                radius = (pinElevation * 0.9f).dp.toPx()
+                                                offset = Offset(0f, 2.dp.toPx())
+                                                color = shadowTint
+                                                alpha = 0.14f
+                                            }
+                                        } else Modifier,
+                                    )
+                                    .clip(tileShape)
+                                    .background(tileColor)
+                                    .combinedClickable(
+                                        interactionSource = interaction,
+                                        indication = LocalIndication.current,
+                                        onClick = { choose(pin.id) },
+                                        onLongClick = {
+                                            floatingMenu = FloatingMenu.TabContext(
+                                                pin.id,
+                                                anchor.bounds(),
+                                            )
+                                        },
+                                    )
+                                    .secondaryClick {
                                         floatingMenu = FloatingMenu.TabContext(
                                             pin.id,
                                             anchor.bounds(),
                                         )
                                     },
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                SiteBadge(
+                                    title = pin.displayTitle(formatDisplayAddress(pin.url, localLabel(pin))),
+                                    url = pin.url,
+                                    insecure = isInsecureWebUrl(pin.url, localLabel(pin) != null),
+                                    size = 20.dp,
                                 )
-                                .secondaryClick {
-                                    floatingMenu = FloatingMenu.TabContext(
-                                        pin.id,
-                                        anchor.bounds(),
-                                    )
-                                },
-                            contentAlignment = Alignment.Center,
-                        ) {
-                            SiteBadge(
-                                title = pin.displayTitle(formatDisplayAddress(pin.url, localLabel(pin))),
-                                url = pin.url,
-                                insecure = isInsecureWebUrl(pin.url, localLabel(pin) != null),
-                                size = 20.dp,
-                            )
+                            }
                         }
                     }
                     repeat((PIN_GRID_COLUMNS - rowPins.size).coerceAtLeast(0)) {
@@ -694,15 +735,14 @@ private fun BrowserSession.SpacePaneContent(
             TemporaryMergedPinnedRow()
         }
 
-        // Tab Tree + trailing "New tab" row: NEVER hoists active tab out of tree order!
-        // With address bar at bottom, list gravitates toward bottom while preserving top-to-bottom order (Doc 07 §1).
+        // Connected Tab Tree + trailing "New tab" card: 2.dp M3E segmented gap with neighbor-aware rounded corners!
         Box(Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(
                 state = listState,
                 verticalArrangement = if (!isTop) {
-                    Arrangement.spacedBy(8.dp, Alignment.Bottom)
+                    Arrangement.spacedBy(2.dp, Alignment.Bottom)
                 } else {
-                    Arrangement.spacedBy(8.dp, Alignment.Top)
+                    Arrangement.spacedBy(2.dp, Alignment.Top)
                 },
                 modifier = Modifier
                     .fillMaxSize()
@@ -726,18 +766,25 @@ private fun BrowserSession.SpacePaneContent(
                     val isActive = activePinIndex < 0 && tab.id == activeTabId
                     val indent = (tab.depth.coerceIn(0, 5) * 16).dp
                     if (isActive && isIntegrated) {
-                        // Keep tree order and spacing. The same page-local row
-                        // follows this slot continuously, including at both edges.
                         Spacer(Modifier.height(with(density) { rowHeight.toDp() }))
                     } else {
+                        val prev = tree.getOrNull(index - 1)
+                        val next = tree.getOrNull(index + 1)
+                        val prevIsActive = activePinIndex < 0 && prev?.id == activeTabId
+                        val nextIsActive = activePinIndex < 0 && next?.id == activeTabId
+                        val topOuter = prev == null || prevIsActive || prev.depth != tab.depth
+                        val bottomOuter = next == null || nextIsActive || next.depth != tab.depth
                         StandardTabTreeRow(
                             tab = tab,
-                            index = index, count = tree.size,
+                            topOuter = topOuter,
+                            bottomOuter = bottomOuter,
                             isActive = isActive,
                             displayTitle = tab.displayTitle(formatDisplayAddress(tab.url, localLabel(tab))),
                             insecure = isInsecureWebUrl(tab.url, localLabel(tab) != null),
                             closeAlwaysVisible = motion.lastInputIsTouch,
-                            modifier = Modifier.padding(start = indent),
+                            modifier = Modifier
+                                .padding(start = indent)
+                                .then(if (isActive) Modifier.padding(vertical = 3.dp) else Modifier),
                             onSelect = { choose(tab.id) },
                             onClose = { perform { core.closeTab(tab.id) } },
                             onContextMenu = { anchor ->
@@ -749,6 +796,7 @@ private fun BrowserSession.SpacePaneContent(
 
                 item(key = "__new_tab_row__") {
                     NewTabTreeRow(
+                        modifier = Modifier.padding(top = 6.dp),
                         onClick = { open("about:blank", focusEditorWhenBlank = true) },
                     )
                 }
@@ -762,7 +810,7 @@ private fun BrowserSession.SpacePaneContent(
                         .height(with(density) { rowHeight.toDp() })
                         .graphicsLayer { translationY = (activeOffset ?: 0f).coerceIn(0f, maxY) },
                 ) {
-                    MergedAddressRow(tab, region)
+                    MergedAddressRow(tab, region, docked = dockedTop || dockedBottom)
                 }
             }
         }
@@ -776,7 +824,7 @@ private fun BrowserSession.SpacePaneContent(
 
 @Composable
 private fun PinnedRowPointerTriangle(fraction: Float, pointingUp: Boolean) {
-    val borderColor = MaterialTheme.colorScheme.outlineVariant
+    val fill = MaterialTheme.colorScheme.surfaceContainerHighest
     Canvas(
         modifier = Modifier
             .fillMaxWidth()
@@ -797,12 +845,10 @@ private fun PinnedRowPointerTriangle(fraction: Float, pointingUp: Boolean) {
             }
             close()
         }
-        drawPath(path, borderColor)
+        drawPath(path, fill)
     }
 }
 
-// Reading root coordinates for every row on every animation frame is
-// unnecessary. Resolve the anchor only when the menu actually opens.
 private class MenuAnchor {
     lateinit var coordinates: LayoutCoordinates
 
@@ -812,10 +858,12 @@ private class MenuAnchor {
     }
 }
 
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 private fun StandardTabTreeRow(
     tab: TabNode,
-    index: Int, count: Int,
+    topOuter: Boolean,
+    bottomOuter: Boolean,
     isActive: Boolean,
     displayTitle: String,
     insecure: Boolean,
@@ -828,54 +876,62 @@ private fun StandardTabTreeRow(
     val interactionSource = remember { MutableInteractionSource() }
     val hovered by interactionSource.collectIsHoveredAsState()
     val pressed by interactionSource.collectIsPressedAsState()
-    val corners = skin.corners
-    val shapeSpec = MaterialTheme.motionScheme.fastSpatialSpec<androidx.compose.ui.unit.Dp>()
-    @Composable fun corner(end: Boolean) = animateDpAsState(when {
-        pressed -> corners.pressed
-        isActive || end -> corners.row
-        else -> corners.joint
-    }.dp, shapeSpec).value
-    val top = corner(index == 0)
-    val bottom = corner(index == count - 1)
-    val scale by animateFloatAsState(if (pressed) skin.pressScale else 1f,
-        MaterialTheme.motionScheme.fastSpatialSpec())
+    val rowShape = rememberConnectedShape(
+        topOuter = topOuter,
+        bottomOuter = bottomOuter,
+        selected = isActive,
+        pressed = pressed,
+        outerRadius = skin.corners.row.dp,
+        selectedRadius = 23.dp,
+    )
+    val scale = rememberPressScale(pressed)
     val showClose = closeAlwaysVisible || hovered
     val anchor = remember { MenuAnchor() }
 
+    val activeBg = skin.components.choice.color()
+    val baseRowBg = skin.components.row.color()
     val containerColor = when {
-        isActive -> MaterialTheme.colorScheme.secondaryContainer
-        hovered -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.06f)
-        else -> skin.components.row.color()
+        isActive -> activeBg
+        hovered -> androidx.compose.ui.graphics.lerp(baseRowBg, MaterialTheme.colorScheme.onSurface, 0.06f)
+        else -> baseRowBg
     }
     val contentColor = if (isActive) {
-        MaterialTheme.colorScheme.onSecondaryContainer
+        contentColorFor(activeBg)
     } else {
         MaterialTheme.colorScheme.onSurface
     }
+    val shadowTint = MaterialTheme.colorScheme.scrim
+    val rowElevation = skin.elevation
 
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(44.dp)
+            .height(45.dp)
             .onPlaced { anchor.coordinates = it }
             .graphicsLayer { scaleX = scale; scaleY = scale }
-            .clip(RoundedCornerShape(top, top, bottom, bottom))
+            .then(
+                if (isActive && rowElevation > 0) {
+                    Modifier.dropShadow(rowShape) {
+                        radius = (rowElevation * 0.9f).dp.toPx()
+                        offset = Offset(0f, 2.dp.toPx())
+                        color = shadowTint
+                        alpha = 0.14f
+                    }
+                } else Modifier,
+            )
+            .clip(rowShape)
             .background(containerColor)
             .hoverable(interactionSource)
             .combinedClickable(
                 interactionSource = interactionSource,
                 indication = LocalIndication.current,
                 onClick = onSelect,
-                onLongClick = {
-                    onContextMenu(anchor.bounds())
-                },
+                onLongClick = { onContextMenu(anchor.bounds()) },
             )
-            .secondaryClick {
-                onContextMenu(anchor.bounds())
-            }
-            .padding(start = 8.dp, end = 8.dp),
+            .secondaryClick { onContextMenu(anchor.bounds()) }
+            .padding(start = 12.dp, end = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         SiteBadge(
             title = displayTitle,
@@ -887,47 +943,61 @@ private fun StandardTabTreeRow(
         Text(
             text = displayTitle,
             color = contentColor,
-            style = MaterialTheme.typography.bodyMedium,
+            style = if (isActive) MaterialTheme.typography.bodyMediumEmphasized else MaterialTheme.typography.bodyMedium,
             fontWeight = if (isActive) FontWeight.SemiBold else FontWeight.Normal,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
         )
-        Box(
-            modifier = Modifier
-                .size(36.dp)
-                .clip(MaterialTheme.shapes.small)
-                .graphicsLayer { alpha = if (showClose) 1f else 0f }
-                .then(
-                    if (showClose) Modifier.clickable(onClick = onClose) else Modifier,
-                ),
-            contentAlignment = Alignment.Center,
-        ) {
-            Icon(
-                imageVector = WedgedIcons.Close,
-                contentDescription = Ui.format("a11y.closeTab", "title" to displayTitle),
-                tint = contentColor.copy(alpha = 0.72f),
-                modifier = Modifier.size(16.dp),
-            )
+        if (showClose) {
+            SkinIconButton(
+                onClick = onClose,
+                modifier = Modifier.size(34.dp),
+            ) {
+                Icon(
+                    imageVector = WedgedIcons.Close,
+                    contentDescription = Ui.format("a11y.closeTab", "title" to displayTitle),
+                    tint = contentColor.copy(alpha = 0.72f),
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        } else {
+            Spacer(Modifier.size(34.dp))
         }
     }
 }
 
 @Composable
-private fun BrowserSession.MergedAddressRow(tab: TabNode?, region: SpaceZones) {
+private fun BrowserSession.MergedAddressRow(tab: TabNode?, region: SpaceZones, docked: Boolean = false) {
     val anchor = remember { MenuAnchor() }
     val pageMenu = { floatingMenu = FloatingMenu.Page(anchor.bounds()) }
-    Surface(
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val scale = rememberPressScale(pressed)
+    val pillShape = RoundedCornerShape(50)
+    val elevation = if (docked) (skin.elevation * 0.85f).dp else (skin.elevation * 0.45f).dp
+
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .onGloballyPositioned {
                 anchor.coordinates = it
                 region.address = it.boundsInRoot()
             }
-            .combinedClickable(onClick = ::edit, onLongClick = pageMenu)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .frostedSurface(
+                shape = pillShape,
+                baseColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                translucentAlpha = 0.96f,
+                elevation = elevation,
+            )
+            .combinedClickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                onClick = ::edit,
+                onLongClick = pageMenu,
+            )
             .secondaryClick { pageMenu() },
-        shape = RoundedCornerShape(50),
-        color = MaterialTheme.colorScheme.surfaceContainerHighest,
     ) {
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val width = constraints.maxWidth.toFloat()
@@ -941,26 +1011,45 @@ private fun BrowserSession.MergedAddressRow(tab: TabNode?, region: SpaceZones) {
 }
 
 @Composable
-private fun NewTabTreeRow(onClick: () -> Unit) {
+private fun NewTabTreeRow(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val shape = rememberConnectedShape(
+        topOuter = true,
+        bottomOuter = true,
+        pressed = pressed,
+        outerRadius = skin.corners.row.dp,
+    )
+    val scale = rememberPressScale(pressed)
     Row(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .height(44.dp)
-            .clip(MaterialTheme.shapes.large)
-            .clickable(onClick = onClick)
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(shape)
+            .background(skin.components.row.color().copy(alpha = 0.72f))
+            .clickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                onClick = onClick,
+            )
             .padding(horizontal = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Icon(
             imageVector = WedgedIcons.Add,
             contentDescription = Ui["tab.new"],
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            tint = MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(20.dp),
         )
         Text(
             text = Ui["tab.new"],
             style = MaterialTheme.typography.bodyMedium,
+            fontWeight = FontWeight.Medium,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
             maxLines = 1,
         )

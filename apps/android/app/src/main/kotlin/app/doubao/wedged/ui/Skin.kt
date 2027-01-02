@@ -1,22 +1,23 @@
 package app.doubao.wedged.ui
 
 import android.content.Context
-import android.view.WindowManager
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.RowScope
-import androidx.compose.ui.Modifier
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
-import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextMotion
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.DialogWindowProvider
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 
@@ -51,7 +52,7 @@ internal data class Palette(
 
 @Serializable
 internal data class Corners(
-    val joint: Int = 4, val small: Int = 12, val row: Int = 22,
+    val joint: Int = 4, val small: Int = 14, val row: Int = 22,
     val panel: Int = 30, val pressed: Int = 10,
 ) {
     init { require(panel >= 8 && joint in 0..small && small <= row && row <= panel && panel <= 48 && pressed in 0..32) }
@@ -79,27 +80,35 @@ internal data class Skin(
     val version: Int, val id: String, val name: String,
     val light: Palette? = null, val dark: Palette? = null,
     val corners: Corners = Corners(), val components: Components = Components(),
-    val expressiveMotion: Boolean = true, val titleWeight: Int = 600,
-    val addressWeight: Int = 500, val elevation: Int = 6, val dialogBlur: Int = 0, val pressScale: Float = .96f,
+    val expressiveMotion: Boolean = true, val titleWeight: Int = 650,
+    val addressWeight: Int = 500, val elevation: Int = 8, val dialogBlur: Int = 22,
+    val floatingAlpha: Float = .82f, val panelAlpha: Float = .89f,
+    val specularAlpha: Float = .24f, val pressScale: Float = .96f,
 ) {
     init {
         require(version == 1 && name.isNotBlank() && name.length <= 64)
         require(id.matches(Regex("[a-zA-Z0-9][a-zA-Z0-9_.-]{0,63}")) && ".." !in id && !id.endsWith('.'))
         require((light == null) == (dark == null))
-        require(titleWeight in 400..800 && addressWeight in 400..700 && elevation in 0..16 && dialogBlur in 0..64 && pressScale in .9f..1f)
+        require(
+            titleWeight in 400..800 && addressWeight in 400..700 &&
+                elevation in 0..16 && dialogBlur in 0..64 &&
+                floatingAlpha in .5f..1f && panelAlpha in .5f..1f &&
+                specularAlpha in 0f..0.8f && pressScale in .9f..1f,
+        )
     }
 }
 
 internal val defaultSkin = Skin(1, DEFAULT_SKIN, DEFAULT_SKIN)
 private val builtinSkins = listOf(defaultSkin, Skin(
     1, "hyper_style", "hyper_style",
-    light = Palette("#1260EF", "#FFFFFF", "#DEEBFF", "#0948BC", "#F2F4F8", "#FFFFFF",
-        "#FFFFFF", "#E6EBF2", "#161923", "#575F71"),
-    dark = Palette("#8CB8FF", "#002F74", "#183765", "#ACCBFF", "#0C0D11", "#1C1E24",
-        "#242731", "#303540", "#F4F5FC", "#B1B8C8"),
+    light = Palette("#1260EF", "#FFFFFF", "#DDEAFF", "#0844B5", "#EEF2F8", "#FFFFFF",
+        "#F6F9FF", "#E1E7F2", "#141824", "#555E72"),
+    dark = Palette("#8AB7FF", "#002E73", "#193868", "#B2CEFF", "#0C0E14", "#181B24",
+        "#222734", "#2E3546", "#F3F5FC", "#AEB6C8"),
     corners = Corners(8, 14, 20, 28, 16),
-    components = Components(button = Tone.Primary, choice = Tone.Primary, field = Tone.Card),
-    expressiveMotion = false, titleWeight = 700, addressWeight = 600, elevation = 2, dialogBlur = 28, pressScale = .98f,
+    components = Components(button = Tone.Primary, choice = Tone.Primary, field = Tone.Highest),
+    expressiveMotion = false, titleWeight = 700, addressWeight = 600, elevation = 6,
+    dialogBlur = 34, floatingAlpha = .74f, panelAlpha = .83f, specularAlpha = .40f, pressScale = .98f,
 )).associateBy { it.id }
 
 internal fun decodeSkin(json: String): Skin? = try {
@@ -149,32 +158,102 @@ internal fun Tone.color(): Color = with(MaterialTheme.colorScheme) {
     }
 }
 
+/**
+ * Expands the 5-step M3 Surface Container tonal ladder with distinct chroma and lightness separation
+ * (matching prototype `.and .pn` 8% -> `.and .g` 16% -> `.and .col` 18% -> `.and .act` 26% progression)
+ * so dynamic-color profiles never collapse `Tone.Base` and `Tone.Card` into a single flat gray.
+ */
+internal fun enhanceExpressiveTonalLadder(base: ColorScheme, dark: Boolean): ColorScheme {
+    val seed = base.primary
+    return if (!dark) {
+        val brightCard = lerp(Color.White, seed, 0.018f)
+        val panelBase = lerp(lerp(Color(0xFFF3F4F9), base.surfaceContainerLow, 0.72f), seed, 0.068f)
+        val raisedCapsule = lerp(lerp(Color(0xFFECEEF6), base.surfaceContainerHigh, 0.70f), seed, 0.135f)
+        val highestRail = lerp(lerp(Color(0xFFE4E7F2), base.surfaceContainerHighest, 0.68f), seed, 0.195f)
+        val richSecondaryContainer = lerp(base.secondaryContainer, seed, 0.14f)
+        base.copy(
+            background = lerp(Color(0xFFF9FAFD), seed, 0.028f),
+            surface = lerp(Color(0xFFF8F9FC), seed, 0.032f),
+            surfaceContainerLowest = Color.White,
+            surfaceContainerLow = panelBase,
+            surfaceContainer = brightCard,
+            surfaceContainerHigh = raisedCapsule,
+            surfaceContainerHighest = highestRail,
+            secondaryContainer = richSecondaryContainer,
+            outlineVariant = lerp(highestRail, base.outline, 0.28f),
+        )
+    } else {
+        val deepBase = lerp(lerp(Color(0xFF101218), base.surfaceContainerLow, 0.55f), seed, 0.052f)
+        val distinctCard = lerp(lerp(Color(0xFF1B1F29), base.surfaceContainerHigh, 0.65f), seed, 0.085f)
+        val raisedCapsule = lerp(lerp(Color(0xFF232836), base.surfaceContainerHighest, 0.72f), seed, 0.145f)
+        val highestRail = lerp(lerp(Color(0xFF2C3244), base.surfaceContainerHighest, 0.85f), seed, 0.21f)
+        val richSecondaryContainer = lerp(base.secondaryContainer, seed, 0.16f)
+        base.copy(
+            background = lerp(Color(0xFF0B0D12), seed, 0.03f),
+            surface = lerp(Color(0xFF0E1016), seed, 0.035f),
+            surfaceContainerLowest = lerp(Color(0xFF090B0F), seed, 0.02f),
+            surfaceContainerLow = deepBase,
+            surfaceContainer = distinctCard,
+            surfaceContainerHigh = raisedCapsule,
+            surfaceContainerHighest = highestRail,
+            secondaryContainer = richSecondaryContainer,
+            outlineVariant = lerp(highestRail, base.outline, 0.30f),
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun BrowserTheme(profile: Skin, content: @Composable () -> Unit) {
     val context = LocalContext.current
     val dark = isSystemInDarkTheme()
     val colors = remember(profile, dark, context) {
         val palette = if (dark) profile.dark else profile.light
-        palette?.applyTo(if (dark) darkColorScheme() else lightColorScheme())
-            ?: if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+        if (palette != null) {
+            palette.applyTo(if (dark) darkColorScheme() else lightColorScheme())
+        } else {
+            val dynamic = if (dark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
+            enhanceExpressiveTonalLadder(dynamic, dark)
+        }
     }
     val motion = remember(profile) {
         if (profile.expressiveMotion) MotionScheme.expressive() else MotionScheme.standard()
     }
     val shapes = remember(profile) {
         with(profile.corners) {
-            Shapes(RoundedCornerShape(joint.dp), RoundedCornerShape(small.dp),
-                RoundedCornerShape((panel - 8).dp), RoundedCornerShape(row.dp), RoundedCornerShape(panel.dp))
+            Shapes(
+                extraSmall = RoundedCornerShape(joint.dp),
+                small = RoundedCornerShape(small.dp),
+                medium = RoundedCornerShape((panel - 8).coerceAtLeast(small).dp),
+                large = RoundedCornerShape(row.dp),
+                extraLarge = RoundedCornerShape(panel.dp),
+            )
         }
     }
     val typography = remember(profile) {
         val weight = FontWeight(profile.titleWeight)
+        val emphWeight = FontWeight((profile.titleWeight + 100).coerceAtMost(800))
         val base = Typography()
-        base.copy(titleLarge = base.titleLarge.copy(fontWeight = weight),
-            titleMedium = base.titleMedium.copy(fontWeight = weight), labelLarge = base.labelLarge.copy(fontWeight = weight))
+        base.copy(
+            titleLarge = base.titleLarge.copy(fontWeight = weight),
+            titleMedium = base.titleMedium.copy(fontWeight = weight),
+            labelLarge = base.labelLarge.copy(fontWeight = weight),
+            titleLargeEmphasized = base.titleLargeEmphasized.copy(fontWeight = emphWeight),
+            titleMediumEmphasized = base.titleMediumEmphasized.copy(fontWeight = emphWeight),
+            titleSmallEmphasized = base.titleSmallEmphasized.copy(fontWeight = emphWeight),
+            bodyLargeEmphasized = base.bodyLargeEmphasized.copy(fontWeight = FontWeight.SemiBold),
+            bodyMediumEmphasized = base.bodyMediumEmphasized.copy(fontWeight = FontWeight.SemiBold),
+            labelLargeEmphasized = base.labelLargeEmphasized.copy(fontWeight = emphWeight),
+        )
     }
     CompositionLocalProvider(LocalSkin provides profile) {
-        MaterialTheme(colorScheme = colors, motionScheme = motion, shapes = shapes, typography = typography, content = content)
+        MaterialExpressiveTheme(
+            colorScheme = colors,
+            motionScheme = motion,
+            shapes = shapes,
+            typography = typography,
+            content = content,
+        )
     }
 }
 
@@ -191,28 +270,56 @@ internal fun addressTextStyle(insecure: Boolean) = MaterialTheme.typography.body
     textMotion = TextMotion.Animated,
 )
 
-// Only a separate Android dialog window can blur behind itself. The tonal surface stays opaque.
 @Composable
 internal fun DialogBlur() {
-    val window = (LocalView.current.parent as? DialogWindowProvider)?.window ?: return
-    val radius = with(LocalDensity.current) { skin.dialogBlur.dp.roundToPx() }
-    if (radius == 0) return
-    DisposableEffect(window, radius) {
-        val manager = window.windowManager
-        val listener = java.util.function.Consumer<Boolean> { enabled ->
-            if (enabled) {
-                window.addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                window.attributes = window.attributes.apply { blurBehindRadius = radius }
-            } else window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-        }
-        manager.addCrossWindowBlurEnabledListener(listener)
-        onDispose {
-            manager.removeCrossWindowBlurEnabledListener(listener)
-            window.clearFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-        }
-    }
+    rememberDialogWindowBlur()
 }
 
+/**
+ * Animates connected list / card group corners with fast spatial springs:
+ * - Outer boundaries take [outerRadius]
+ * - Adjacent inner seams take `skin.corners.joint`
+ * - Selected items morph to full pill [selectedRadius]
+ * - Pressed items morph to squircle `skin.corners.pressed`
+ */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun rememberConnectedShape(
+    topOuter: Boolean,
+    bottomOuter: Boolean,
+    selected: Boolean = false,
+    pressed: Boolean = false,
+    outerRadius: Dp = skin.corners.row.dp,
+    selectedRadius: Dp = 26.dp,
+): RoundedCornerShape {
+    val corners = skin.corners
+    val spec = MaterialTheme.motionScheme.fastSpatialSpec<Dp>()
+    val targetTop = when {
+        pressed -> corners.pressed.dp
+        selected -> selectedRadius
+        topOuter -> outerRadius
+        else -> corners.joint.dp
+    }
+    val targetBottom = when {
+        pressed -> corners.pressed.dp
+        selected -> selectedRadius
+        bottomOuter -> outerRadius
+        else -> corners.joint.dp
+    }
+    val top by animateDpAsState(targetTop, spec, label = "connectedTopCorner")
+    val bottom by animateDpAsState(targetBottom, spec, label = "connectedBottomCorner")
+    return RoundedCornerShape(topStart = top, topEnd = top, bottomEnd = bottom, bottomStart = bottom)
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun rememberPressScale(pressed: Boolean): Float {
+    val spec = MaterialTheme.motionScheme.fastSpatialSpec<Float>()
+    val scale by animateFloatAsState(if (pressed) skin.pressScale else 1f, spec, label = "pressScale")
+    return scale
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun SkinButton(
     onClick: () -> Unit,
@@ -229,7 +336,50 @@ internal fun SkinButton(
             shape = RoundedCornerShape(50),
             pressedShape = RoundedCornerShape(skin.corners.pressed.dp),
         ),
-        colors = ButtonDefaults.filledTonalButtonColors(containerColor = color, contentColor = contentColorFor(color)),
+        colors = ButtonDefaults.filledTonalButtonColors(
+            containerColor = color,
+            contentColor = contentColorFor(color),
+        ),
+        content = content,
+    )
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun SkinIconButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    IconButton(
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        shapes = IconButtonDefaults.shapes(
+            shape = CircleShape,
+            pressedShape = RoundedCornerShape(skin.corners.pressed.dp),
+        ),
+        content = content,
+    )
+}
+
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
+@Composable
+internal fun SkinTonalIconButton(
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+    content: @Composable () -> Unit,
+) {
+    FilledTonalIconButton(
+        onClick = onClick,
+        modifier = modifier,
+        enabled = enabled,
+        shapes = IconButtonDefaults.shapes(
+            shape = CircleShape,
+            pressedShape = RoundedCornerShape(skin.corners.pressed.dp),
+        ),
         content = content,
     )
 }
