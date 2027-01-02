@@ -150,13 +150,21 @@ public static class OnePanelGeometry
         var captionVisibility = inline ? (1 - e) * (1 - m * (1 - oc)) : Unit(input.IslandReveal);
         var rightIsland = pad + (top ? (Q + (inline ? InlineWidth : IslandWidth)) * captionVisibility : 0);
         var captionWidth = inline ? InlineWidth : IslandWidth;
-        var topAvail = Math.Max(1, w - pad - rightIsland);
-        var topW = Math.Min(limit, topAvail);
-        var topX = Center(w, topW, pad, rightIsland);
+        var topRestRight = inline
+            ? pad + Q + InlineWidth
+            : pad + (top ? (Q + IslandWidth) * Unit(input.IslandReveal) : 0);
+        var topRestAvail = Math.Max(1, w - pad - topRestRight);
+        var topW = Math.Min(limit, topRestAvail);
+        var topX = Center(w, topW, pad, topRestRight);
         var rest = top ? new Rect(topX, pad, topW, Button)
             : new Rect(gx + flank, ty, Math.Max(1, gw - 2 * flank), Button);
-        var miniWidth = Math.Min(input.MinimizedTextWidth, Math.Max(0, (float)rest.Width - 84)) * MiniScale + 20;
-        var mini = new Rect(rest.X + (rest.Width - miniWidth) / 2, top ? 6 : h - 26, miniWidth, 20);
+        var topAvail = Math.Max(1, w - pad - rightIsland);
+        var miniTextCap = Math.Max(0f, (float)rest.Width - 84f);
+        var miniWidth = Math.Clamp(
+            Math.Max(36f, Math.Min(input.MinimizedTextWidth, miniTextCap) * MiniScale + 20f),
+            1f,
+            Math.Max(1f, (float)rest.Width));
+        var mini = new Rect(rest.X + (rest.Width - miniWidth) * 0.5, top ? 6 : h - 26, miniWidth, 20);
 
         // A rail-bound landing shares the pose spring. At the hand-off the two
         // projections have exactly the same footprint, including during docking.

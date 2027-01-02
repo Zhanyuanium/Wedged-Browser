@@ -199,13 +199,67 @@ public static class WedgedUiHelpers
         string.Equals(url, "about:blank", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(url, "about:newtab", StringComparison.OrdinalIgnoreCase);
 
-    public static Brush TryGetThemeBrush(string key, Color fallback)
+    public static bool IsLightTheme(ElementTheme requestedTheme = ElementTheme.Default)
     {
-        if (Application.Current?.Resources.TryGetValue(key, out var val) == true && val is Brush brush)
+        if (requestedTheme == ElementTheme.Light) return true;
+        if (requestedTheme == ElementTheme.Dark) return false;
+        if (App.CurrentApp?.MainWindowInstance?.Content is FrameworkElement root &&
+            root.ActualTheme != ElementTheme.Default)
         {
-            return brush;
+            return root.ActualTheme == ElementTheme.Light;
+        }
+        return Application.Current?.RequestedTheme == ApplicationTheme.Light;
+    }
+
+    public static Brush TryGetThemeBrush(string key, Color fallback, ElementTheme requestedTheme = ElementTheme.Default)
+    {
+        if (Application.Current?.Resources is { } resources)
+        {
+            var themeKey = IsLightTheme(requestedTheme) ? "Light" : "Dark";
+            if (TryLookupBrush(resources, key, themeKey, out var resolved) && resolved is not null)
+            {
+                return resolved;
+            }
         }
         return new SolidColorBrush(fallback);
+    }
+
+    private static bool TryLookupBrush(ResourceDictionary dict, string key, string themeKey, out Brush? brush)
+    {
+        if (dict.ThemeDictionaries.TryGetValue(themeKey, out var themedObj) &&
+            themedObj is ResourceDictionary themedDict &&
+            themedDict.TryGetValue(key, out var themedVal) &&
+            themedVal is Brush tb)
+        {
+            brush = tb;
+            return true;
+        }
+
+        if (dict.ThemeDictionaries.TryGetValue("Default", out var defaultObj) &&
+            defaultObj is ResourceDictionary defaultDict &&
+            defaultDict.TryGetValue(key, out var defaultVal) &&
+            defaultVal is Brush db)
+        {
+            brush = db;
+            return true;
+        }
+
+        for (var i = dict.MergedDictionaries.Count - 1; i >= 0; i--)
+        {
+            if (TryLookupBrush(dict.MergedDictionaries[i], key, themeKey, out brush))
+            {
+                return true;
+            }
+        }
+
+        if (dict.TryGetValue(key, out var directVal) && directVal is Brush directBrush)
+        {
+            brush = directBrush;
+            return true;
+        }
+
+        brush = null;
+        return false;
     }
 
     public static string FormatBytes(long bytes)
@@ -274,13 +328,23 @@ public sealed class TabDisplayItem
 
         IconPage = IsInsecure || IsLoading ? null : snapshot.Url;
 
+        var isLight = WedgedUiHelpers.IsLightTheme();
+
         RowBackground = snapshot.IsActive
-            ? WedgedUiHelpers.TryGetThemeBrush("WedgedRowSelectedBrush", Color.FromArgb(22, 255, 255, 255))
+            ? WedgedUiHelpers.TryGetThemeBrush("WedgedRowSelectedBrush", Color.FromArgb(26, 255, 255, 255))
+            : new SolidColorBrush(Colors.Transparent);
+
+        RowBorderBrush = snapshot.IsActive
+            ? WedgedUiHelpers.TryGetThemeBrush("WedgedActiveRowStrokeBrush", Color.FromArgb(36, 255, 255, 255))
             : new SolidColorBrush(Colors.Transparent);
 
         PinnedTileBackground = snapshot.IsActive
-            ? WedgedUiHelpers.TryGetThemeBrush("WedgedPinnedTileSelectedBrush", WedgedUiHelpers.WithAlpha(spaceAccent, 52))
-            : WedgedUiHelpers.TryGetThemeBrush("WedgedPinnedTileFillBrush", Color.FromArgb(18, 128, 136, 150));
+            ? new SolidColorBrush(WedgedUiHelpers.WithAlpha(spaceAccent, isLight ? (byte)42 : (byte)60))
+            : WedgedUiHelpers.TryGetThemeBrush("WedgedPinnedTileFillBrush", Color.FromArgb(20, 128, 136, 150));
+
+        PinnedTileBorderBrush = snapshot.IsActive
+            ? new SolidColorBrush(WedgedUiHelpers.WithAlpha(spaceAccent, isLight ? (byte)96 : (byte)116))
+            : WedgedUiHelpers.TryGetThemeBrush("WedgedPinnedTileStrokeBrush", Color.FromArgb(28, 255, 255, 255));
 
         MonogramBadgeBackground = IsInsecure
             ? new SolidColorBrush(Color.FromArgb(44, 229, 72, 77))
@@ -323,7 +387,9 @@ public sealed class TabDisplayItem
     public double RowHeight { get; }
     public Thickness IndentMargin { get; }
     public Brush RowBackground { get; }
+    public Brush RowBorderBrush { get; }
     public Brush PinnedTileBackground { get; }
+    public Brush PinnedTileBorderBrush { get; }
     public Brush MonogramBadgeBackground { get; }
     public string ReloadGlyph { get; }
     public Visibility MemoryDotVisibility { get; }

@@ -245,7 +245,11 @@
                     BorderBrush="{ThemeResource WedgedFloatingStrokeBrush}"
                     BorderThickness="1"
                     CornerRadius="8"
+                    Translation="0,0,16"
                     Visibility="Collapsed">
+                    <Border.Shadow>
+                        <ThemeShadow />
+                    </Border.Shadow>
                     <Grid ColumnSpacing="10">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
@@ -312,7 +316,7 @@
         <!-- ================================================================== -->
         <Canvas x:Name="ChromeStageCanvas">
 
-            <!-- THE SINGLE UNIFIED PANEL (Mica in both poses) -->
+            <!-- THE SINGLE UNIFIED PANEL (Cohesive Fluent In-App Acrylic across both poses) -->
             <Border
                 x:Name="BrowserPanel"
                 Padding="0"
@@ -320,14 +324,11 @@
                 Background="Transparent"
                 UseLayoutRounding="False">
                 <Grid>
-                    <SystemBackdropElement x:Name="PanelBackdrop" IsHitTestVisible="False">
-                        <SystemBackdropElement.SystemBackdrop>
-                            <MicaBackdrop Kind="BaseAlt" />
-                        </SystemBackdropElement.SystemBackdrop>
-                    </SystemBackdropElement>
-                    <Border x:Name="PanelSheet" Background="Transparent"
+                    <Border x:Name="PanelSheet"
+                            Background="{ThemeResource WedgedPanelAcrylicBrush}"
                             BorderBrush="{ThemeResource WedgedViewportFrameStrokeBrush}"
-                            BorderThickness="1" IsHitTestVisible="False" />
+                            BorderThickness="0,0,1,0"
+                            IsHitTestVisible="False" />
                     <!-- Vertical Toolbar Partition Zone inside the continuous sidebar surface (07 §3) -->
                     <Border
                         x:Name="VerticalColumnSurface"
@@ -335,7 +336,7 @@
                         Margin="0"
                         HorizontalAlignment="Left"
                         VerticalAlignment="Stretch"
-                        Background="{ThemeResource WedgedVerticalColumnTintBrush}"
+                        Background="{ThemeResource WedgedRailAcrylicBrush}"
                         BorderBrush="{ThemeResource WedgedHairlineBrush}"
                         BorderThickness="0,0,1,0"
                         IsHitTestVisible="False"
@@ -396,7 +397,7 @@
                 Holding="OnBackButtonHolding"
                 RightTapped="OnBackButtonRightTapped"
                 Style="{StaticResource WedgedToolbarButtonStyle}">
-                <FontIcon FontSize="15" Glyph="&#xE72B;" />
+                <FontIcon x:Name="BackButtonIcon" FontSize="15" Glyph="&#xE72B;" />
             </Button>
 
             <Button

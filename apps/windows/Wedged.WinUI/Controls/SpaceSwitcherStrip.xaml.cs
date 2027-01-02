@@ -119,7 +119,7 @@ public sealed partial class SpaceSwitcherStrip : UserControl
         _edges = new EdgeDissolveMask(TrackEdges, Orientation, StripContent);
         ElementCompositionPreview.SetIsTranslationEnabled(ItemsTrack, true);
         _track = ElementCompositionPreview.GetElementVisual(ItemsTrack);
-        var viewport = ElementCompositionPreview.GetElementVisual(StripViewport);
+        var viewport = ElementCompositionPreview.GetElementVisual(StripClipHost);
         viewport.Clip = viewport.Compositor.CreateInsetClip();
         AddHandler(PointerWheelChangedEvent, new PointerEventHandler(OnWheel), true);
         Loaded += (_, _) => AttachInputs();

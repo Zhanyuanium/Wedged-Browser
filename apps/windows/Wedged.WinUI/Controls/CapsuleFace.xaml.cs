@@ -18,6 +18,7 @@ public sealed partial class CapsuleFace : UserControl
     private bool _bound;
     private double _textWidth;
     private double _textHeight;
+    internal float AppliedCornerRadius { get; private set; } = 8f;
 
     internal event Action? ReloadRequested;
     internal event Action? CloseRequested;
@@ -77,6 +78,7 @@ public sealed partial class CapsuleFace : UserControl
         Plus.Visibility = tab is null ? Visibility.Visible : Visibility.Collapsed;
         Favicon.Url = insecure ? null : tab?.Url;
         ReloadIcon.Glyph = item?.ReloadGlyph ?? "\uE72C";
+        Reload.IsEnabled = tab is not null && (tab.IsLoading || !WedgedUiHelpers.IsBlankOrNewTabUrl(tab.Url));
         Label(Reload, tab?.IsLoading == true ? WedgedStrings.Get("nav.stop") : WedgedStrings.Reload);
     }
 
@@ -98,6 +100,7 @@ public sealed partial class CapsuleFace : UserControl
         Canvas.SetLeft(InnerLayer, (visibleWidth - w) * 0.5);
         var radius = frame.CornerRadius is >= 4 and <= 8 ? frame.CornerRadius : 8 - 4 * row - 2 * mini;
         radius = Math.Min(radius, (float)Math.Min(visibleWidth, h) / 2);
+        AppliedCornerRadius = radius;
         if (Shell.CornerRadius.TopLeft != radius)
         {
             Shell.CornerRadius = Floating.CornerRadius = Docked.CornerRadius = Selected.CornerRadius = new CornerRadius(radius);
