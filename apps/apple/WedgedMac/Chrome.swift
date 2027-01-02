@@ -115,6 +115,13 @@ final class Chrome {
   func draggable(_ p: CGPoint) -> Bool {
     islandVisible && !focused && ui.layout.windowIsland.contains(p) && (standalone || !bar.contains(p))
   }
+
+  var revealCorner: CGRect {
+    let g = ui.layout
+    let span = sidebar ? g.panel.maxX : g.windowIsland.maxX + 18
+    return CGRect(x: 0, y: 0, width: max(Stage.corner.width, min(max(Stage.corner.width, bounds.width), span)),
+                  height: Stage.corner.height)
+  }
 }
 
 struct ChromeOverlay: View {
@@ -260,22 +267,40 @@ private struct WindowIsland: View {
     let frame = g.windowIsland
     let progress = c.ui.reveal ?? 0
     let expanded = g.permanentControls && frame.width > 84
-    if c.islandVisible {
-      if !c.sidebar {
-        // The AppKit siblings use the window appearance for their labels.
-        // Keep their contrast independent of the page underneath the glass.
-        Capsule()
-          .fill(Color(nsColor: .windowBackgroundColor).opacity(g.permanentControls ? 0 : 0.8))
-          .glassEffect(.regular, in: .capsule)
-          .frame(width: frame.width, height: frame.height)
-          .position(x: frame.midX, y: frame.midY)
-      }
-      if !g.permanentControls || expanded {
-        Capsule().fill(.secondary)
-          .frame(width: g.islandHandle.width, height: g.islandHandle.height)
-          .position(x: g.islandHandle.midX, y: g.islandHandle.midY)
-          .opacity(expanded ? 1 : progress)
+    ZStack(alignment: .topLeading) {
+      Color.clear
+      if c.islandVisible {
+        if !c.sidebar {
+          // The AppKit siblings use the window appearance for their labels.
+          // Keep their contrast and depth independent of the page underneath.
+          Capsule()
+            .fill(Color(nsColor: .windowBackgroundColor).opacity(g.permanentControls ? 0.22 : 0.78))
+            .glassEffect(.regular, in: .capsule)
+            .overlay {
+              Capsule().strokeBorder(.primary.opacity(0.14), lineWidth: 1)
+            }
+            .shadow(color: .black.opacity(g.permanentControls ? 0.12 : 0.2), radius: 10, x: 0, y: 4)
+            .frame(width: frame.width, height: frame.height)
+            .position(x: frame.midX, y: frame.midY)
+        } else if g.vertical && progress > 0.01 {
+          RoundedRectangle(cornerRadius: 14, style: .continuous)
+            .fill(.primary.opacity(0.055 * progress))
+            .overlay {
+              RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(.primary.opacity(0.08 * progress), lineWidth: 0.75)
+            }
+            .frame(width: max(1, frame.width - 8), height: max(1, frame.height - 4))
+            .position(x: frame.midX, y: frame.midY + 2)
+        }
+        if !g.permanentControls || expanded {
+          Capsule().fill(.primary.opacity(0.42))
+            .frame(width: g.islandHandle.width, height: g.islandHandle.height)
+            .position(x: g.islandHandle.midX, y: g.islandHandle.midY)
+            .opacity(expanded ? 1 : progress)
+        }
       }
     }
+    .frame(width: c.bounds.width, height: c.bounds.height, alignment: .topLeading)
+    .allowsHitTesting(false)
   }
 }

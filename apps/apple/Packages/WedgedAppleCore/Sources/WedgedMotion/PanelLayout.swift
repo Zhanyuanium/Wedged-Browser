@@ -206,17 +206,23 @@ public struct PanelLayout: Equatable, Sendable {
             rect.origin.x = mix(rest.minX, target.minX, vacancy)
             rect.size.width = mix(rest.width, target.width, vacancy)
         }
+        let statusEnd = status.height < safe.height / 2 ? status.maxY : 0
+        let cameraEnd = safe.minY + 2 * stripWidth
+        let columnY = duo ? max(statusEnd, cameraEnd) + margin : y + pad + (desktop ? gap : 0)
+        let backInset = desktop ? min(14 * shown, max(0, bottom - columnY - 3 * gap)) : 0
         if tucked {
             let railHead = b > 0.5
-            let w = railHead ? lights.width : top && !integrated ? col + 24 * shown - pad : width - 2 * pad
-            windowIsland = CGRect(x: lights.minX, y: lights.minY, width: w, height: h + (railHead ? 14 * shown : 0))
-            islandHandle = CGRect(x: railHead ? lights.midX - 12 : windowIsland.maxX - 24,
-                                  y: railHead ? lights.maxY + 2 : lights.midY - 2, width: 24, height: 4)
+            let w = railHead ? max(col, reserve) : top && !integrated ? col + 24 * shown : max(col, panel.width - pad)
+            windowIsland = CGRect(x: panel.minX, y: panel.minY, width: w, height: pad + h + (railHead ? backInset : 0))
+            islandHandle = CGRect(
+                x: railHead ? lights.midX - 14 : windowIsland.maxX - 32,
+                y: railHead ? mix(lights.midY + 9, lights.maxY - 11 + backInset, shown) : lights.midY - 2,
+                width: 28, height: 4)
         } else {
             windowIsland = CGRect(x: shellX, y: floatingY,
                                   width: mix(shellWidth, controls.maxX - shellX, vacancy), height: h)
-            islandHandle = CGRect(x: standalone ? lights.maxX + 8 : (lights.maxX + windowIsland.maxX) / 2 - 12,
-                                  y: lights.midY - 2, width: 24, height: 4)
+            islandHandle = CGRect(x: standalone ? lights.maxX + 6 : (lights.maxX + windowIsland.maxX) / 2 - 14,
+                                  y: lights.midY - 2, width: 28, height: 4)
         }
         let ceiling = y + (desktop && (island || sideOpen > 0) && rect.minX < lights.maxX ? gap : 0)
         let floor = max(ceiling + h, min(safe.maxY, keyboard ?? safe.maxY) - margin)
@@ -242,10 +248,6 @@ public struct PanelLayout: Equatable, Sendable {
 
         // Back rises first. Fold toward the leading edge, move the square
         // above More, then unfold upward. Forward crops only the leading end.
-        let statusEnd = status.height < safe.height / 2 ? status.maxY : 0
-        let cameraEnd = safe.minY + 2 * stripWidth
-        let columnY = duo ? max(statusEnd, cameraEnd) + margin : y + pad + (desktop ? gap : 0)
-        let backInset = desktop ? min(14 * shown, max(0, bottom - columnY - 3 * gap)) : 0
         let tx = mix(controls.minX, safe.minX + outer, sideOpen)
         let span = mix(controls.width, width - 2 * pad, sideOpen)
         let center = duo ? side + stripWidth / 2 : tx + col / 2 - pad

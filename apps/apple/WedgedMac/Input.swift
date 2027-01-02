@@ -23,10 +23,37 @@ final class BrowserWindow: NSWindow {
 
   private struct IslandPress {
     var origin: CGPoint
+    var startScreen: CGPoint?
+    var anchorScreen: CGPoint?
+    var anchorWindow: CGPoint
     let button: NSButton?
     let event: NSEvent?
+    let touchID: AnyObject?
     let pullStart: CGFloat?
+    let toggledRailControls: Bool
     var moved = false
+  }
+
+  private struct StoplightTouch {
+    let id: AnyObject
+    let startStage: CGPoint
+    let startScreen: CGPoint
+    let wasOverlay: Bool
+  }
+
+  private var stoplightTouch: StoplightTouch?
+  private var stoplightActiveUntil: TimeInterval = 0
+  private var lastDirectTouchTime: TimeInterval = -10
+  private var lastDirectIslandEndTime: TimeInterval = -10
+  private var lastStoplightTouchEndTime: TimeInterval = -10
+
+  var stoplightRecentlyTouched: Bool {
+    stoplightTouch != nil || CACurrentMediaTime() < stoplightActiveUntil
+  }
+
+  private var recentDirectTouch: Bool {
+    stoplightTouch != nil || islandPress?.touchID != nil || touchPath != nil
+      || CACurrentMediaTime() - lastDirectTouchTime < 0.15
   }
 
   func animateIsland() {
@@ -36,69 +63,146 @@ final class BrowserWindow: NSWindow {
 
   private func canPullIsland(at point: CGPoint) -> Bool {
     // The minimized address capsule owns its hit area even at the top edge.
-    Stage.corner.contains(point) && !c.focused && !c.sidebar && !c.controls
-      && !c.ui.layout.permanentControls && !c.pill(at: point)
+    guard !c.focused, !c.controls, !c.ui.layout.permanentControls, !c.pill(at: point),
+      c.revealCorner.contains(point)
+    else { return false }
+    if c.sidebar {
+      return !browser.hitsNativeStoplight(at: point)
+    }
+    return true
   }
 
-  func beginIsland(_ point: CGPoint, event: NSEvent? = nil) -> Bool {
+  func beginIsland(
+    _ point: CGPoint, screenPoint: CGPoint? = nil, event: NSEvent? = nil, touchID: AnyObject? = nil
+  ) -> Bool {
+    let isTouch = touchID != nil || event?.subtype == .touch
+    if isTouch && c.islandVisible && browser.hitsNativeStoplight(at: point) {
+      return false
+    }
     let onIsland = c.draggable(point)
-    let pulling = !onIsland && canPullIsland(at: point)
-    guard pulling || onIsland else { return false }
+    let sidebarEdge = isTouch && c.sidebar && !c.focused && !c.pill(at: point)
+      && c.revealCorner.contains(point) && !browser.hitsNativeStoplight(at: point)
+    let pulling = !onIsland && !c.sidebar && canPullIsland(at: point)
+    guard pulling || onIsland || sidebarEdge else { return false }
+    var toggledRail = false
+    if (onIsland || sidebarEdge) && c.sidebar && isTouch && !c.controls {
+      c.controls = true
+      toggledRail = true
+    }
     if pulling { revealTime = nil }
     hide?.cancel()
     hide = nil
-    let button = c.islandSettled && !pulling ? browser.islandButton(at: point) : nil
-    islandPress = IslandPress(origin: point, button: button, event: event,
-                              pullStart: pulling ? (c.ui.reveal ?? 0) : nil)
+    let button: NSButton?
+    if pulling || sidebarEdge {
+      button = nil
+    } else if isTouch {
+      button = c.islandSettled ? browser.appControlButton(at: point) : nil
+    } else {
+      button = c.islandSettled ? browser.islandButton(at: point) : nil
+    }
+    let windowOrigin = browser.window?.frame.origin ?? .zero
+    islandPress = IslandPress(
+      origin: point, startScreen: screenPoint, anchorScreen: screenPoint, anchorWindow: windowOrigin,
+      button: button, event: event, touchID: touchID,
+      pullStart: pulling ? (c.ui.reveal ?? 0) : nil, toggledRailControls: toggledRail)
     button?.highlight(true)
     return true
   }
 
-  func dragIsland(_ point: CGPoint) {
+  func dragIsland(_ point: CGPoint, screenPoint: CGPoint? = nil) {
     guard var press = islandPress, let window = browser.window else { return }
-    var dy = point.y - press.origin.y
+    var rawDx: CGFloat
+    var rawDy: CGFloat
+    if let screenPoint, let startScreen = press.startScreen {
+      rawDx = screenPoint.x - startScreen.x
+      rawDy = startScreen.y - screenPoint.y
+    } else {
+      rawDx = point.x - press.origin.x
+      rawDy = point.y - press.origin.y
+    }
+    let pullTravel = c.ui.layout.windowIsland.height + 2 * PanelLayout.unit
     if let start = press.pullStart {
       // Follow the finger to the resting position. Only travel beyond it
       // moves the window, with no second press or jump at the handoff.
-      let travel = c.ui.layout.windowIsland.height + 2 * PanelLayout.unit
+      let needed = (1 - start) * pullTravel
       if !press.moved {
-        c.ui.reveal = min(1, max(0, start + dy / travel))
+        let progress = min(1, max(0, start + rawDy / pullTravel))
+        c.ui.reveal = progress
         browser.placeLights()
-        guard c.ui.reveal == 1 else { return }
+        guard progress >= 1 else {
+          islandPress = press
+          return
+        }
         press.origin.x = point.x
+        if let screenPoint, let startScreen = press.startScreen {
+          press.anchorScreen = CGPoint(x: screenPoint.x, y: startScreen.y - needed)
+          press.anchorWindow = window.frame.origin
+        }
+        rawDx = 0
       }
-      dy -= (1 - start) * travel
+      rawDy -= needed
     }
-    let dx = point.x - press.origin.x
-    guard press.moved || press.pullStart != nil || hypot(dx, dy) >= 3 else { return }
+    let isTouch = press.touchID != nil || press.event?.subtype == .touch
+    let slop: CGFloat = press.button != nil && isTouch ? Self.touchSlop : 3
+    guard press.moved || press.pullStart != nil || hypot(rawDx, rawDy) >= slop else { return }
     press.button?.highlight(false)
     press.moved = true
+    if press.pullStart != nil && !c.controls {
+      c.ui.island = true
+      c.controls = true
+      revealTime = nil
+      c.ui.reveal = 1
+      browser.placeLights()
+    }
     islandPress = press
-    if let down = press.event, down.subtype != .touch, press.pullStart == nil {
-      // AppKit owns the rest of the mouse sequence, including snapping.
+    if let down = press.event, press.touchID == nil, down.subtype != .touch,
+      !recentDirectTouch, press.pullStart == nil
+    {
+      // AppKit owns the rest of a physical mouse sequence, including snapping.
       islandPress = nil
       window.isMovable = true
       window.performDrag(with: down)
       window.isMovable = false
+    } else if let screenPoint, let anchor = press.anchorScreen {
+      // Screen-space anchoring prevents feedback drift while the window moves.
+      window.setFrameOrigin(CGPoint(
+        x: press.anchorWindow.x + (screenPoint.x - anchor.x),
+        y: press.anchorWindow.y + (screenPoint.y - anchor.y)))
     } else {
-      // Direct contacts are reported relative to the moving window.
-      let origin = window.frame.origin
-      window.setFrameOrigin(CGPoint(x: origin.x + dx, y: origin.y - dy))
+      // Fallback for synthetic stage-space unit tests without screen coordinates.
+      let current = window.frame.origin
+      let localDx = point.x - press.origin.x
+      var localDy = point.y - press.origin.y
+      if let start = press.pullStart { localDy -= (1 - start) * pullTravel }
+      window.setFrameOrigin(CGPoint(x: current.x + localDx, y: current.y - localDy))
     }
   }
 
   func endIsland(_ point: CGPoint?) {
     guard let press = islandPress else { return }
     islandPress = nil
+    if press.touchID != nil { lastDirectIslandEndTime = CACurrentMediaTime() }
     press.button?.highlight(false)
     if press.pullStart != nil {
-      c.controls = (c.ui.reveal ?? 0) >= 0.35
+      let open = (c.ui.reveal ?? 0) >= 0.35
+      if c.controls != open {
+        c.controls = open
+      } else if !open && (c.ui.reveal ?? 0) > 0 {
+        animateIsland()
+      }
       if c.controls { reveal(3) }
       return
     }
-    if c.controls && (press.event == nil || press.event?.subtype == .touch) { reveal(3) }
-    guard let point, !press.moved, c.islandSettled, c.draggable(point) else { return }
-    if let button = press.button, browser.islandButton(at: point) === button {
+    let isTouch = press.touchID != nil || press.event == nil || press.event?.subtype == .touch
+    if c.controls && isTouch { reveal(3) }
+    guard let point, !press.moved else { return }
+    if press.toggledRailControls {
+      reveal(3)
+      return
+    }
+    guard c.islandSettled, c.draggable(point) else { return }
+    let hitButton = press.touchID != nil ? browser.appControlButton(at: point) : browser.islandButton(at: point)
+    if let button = press.button, hitButton === button {
       button.performClick(nil)
     } else if press.button == nil && press.event?.clickCount == 2 {
       browser.window?.performZoom(nil)
@@ -261,12 +365,22 @@ final class BrowserWindow: NSWindow {
   }
 
   func gestureRecognizer(_ gestureRecognizer: NSGestureRecognizer,
+                         shouldBeRequiredToFailBy other: NSGestureRecognizer) -> Bool {
+    guard let pan = gestureRecognizer as? TouchPan, let point = pan.contact,
+      let target = zone(point, touch: true), target != .page,
+      let view = other.view, view.isDescendant(of: browser.pool)
+    else { return false }
+    return true
+  }
+
+  func gestureRecognizer(_ gestureRecognizer: NSGestureRecognizer,
                          shouldRecognizeSimultaneouslyWith other: NSGestureRecognizer) -> Bool {
     // Keep the scroll view alive while direction is undecided. A horizontal
     // list drag and a vertical native scroll can then distinguish themselves.
     let allow = !(other is NSClickGestureRecognizer || other is NSPressGestureRecognizer)
       && (other is NSPanGestureRecognizer || other.view is NSScrollView
-          || other.view?.enclosingScrollView != nil || other.view is ChromeHost)
+          || other.view?.enclosingScrollView != nil || other.view is ChromeHost
+          || other.view?.isDescendant(of: browser.pool) == true)
     TouchProbe.shared?.log("simultaneous other=\(type(of: other)) allow=\(allow)")
     return allow
   }
@@ -356,11 +470,25 @@ final class BrowserWindow: NSWindow {
     wake()
   }
 
+  func pointerHover(with event: NSEvent) {
+    let point = browser.stage.convert(event.locationInWindow, from: nil)
+    pointerHover(at: point, event: event)
+  }
+
+  func pointerHover(at point: CGPoint?, event: NSEvent) {
+    guard event.subtype != .touch, !recentDirectTouch,
+      CACurrentMediaTime() - lastDirectIslandEndTime >= 0.25,
+      CACurrentMediaTime() - lastStoplightTouchEndTime >= 0.25
+    else { return }
+    c.ui.touch = false
+    hover(at: point)
+  }
+
   func hover(at point: CGPoint?) {
-    guard islandPress == nil else { return }
+    guard islandPress == nil, stoplightTouch == nil else { return }
     if let point, !c.focused, c.bounds.contains(point) {
       let g = c.ui.layout
-      let corner = Stage.corner.contains(point)
+      let corner = c.revealCorner.contains(point)
       if g.permanentControls {
         if corner && g.minimized > 0 { browser.handle(.restore) }
         return
@@ -375,60 +503,159 @@ final class BrowserWindow: NSWindow {
         return
       }
     }
-    if c.controls && hide == nil { reveal(0.32) }
+    if c.controls && hide == nil && !stoplightRecentlyTouched { reveal(0.32) }
   }
 
   func receive(_ e: NSEvent) -> Bool {
     if e.type == .directTouch {
+      lastDirectTouchTime = CACurrentMediaTime()
       c.ui.touch = true
-      // Capture before WebKit or the title bar takes ownership. One stream
-      // covers the corner pull, continued movement, and button release.
-      for touch in e.touches(matching: .any, in: nil) where touch.type == .direct {
-        let point = touch.location(in: browser.stage)
-        switch touch.phase {
-        case .began:
-          c.ui.suppressAddressTap = false
-          if beginIsland(point) { return true }
-          if c.controls { c.controls = false }
+      guard let window = browser.window else { return false }
+      let touches = e.touches(matching: .any, in: nil).filter { $0.type == .direct }
+      // 1. Track an in-flight native stoplight touch: pass taps and micro-scrubs
+      //    100% through to macOS 27's NSStoplightZoomInteraction, and take over
+      //    window dragging only when the finger drags beyond the slop threshold.
+      if let st = stoplightTouch,
+        let active = touches.first(where: { $0.identity.isEqual(st.id) })
+      {
+        let windowPoint = active.location(in: nil)
+        let point = active.location(in: browser.stage)
+        let screenPoint = window.convertPoint(toScreen: windowPoint)
+        switch active.phase {
         case .moved:
-          if islandPress != nil { dragIsland(point); return true }
-        case .ended, .cancelled:
-          if islandPress != nil {
-            endIsland(touch.phase == .ended ? point : nil)
+          let dist = hypot(screenPoint.x - st.startScreen.x, screenPoint.y - st.startScreen.y)
+          let threshold: CGFloat = st.wasOverlay ? 36 : 16
+          if dist >= threshold {
+            TouchProbe.shared?.log("stoplight touch exceeded slop, taking over window drag", point)
+            stoplightTouch = nil
+            stoplightActiveUntil = 0
+            browser.cancelNativeStoplightRecognizers()
+            hide?.cancel()
+            hide = nil
+            var press = IslandPress(
+              origin: point, startScreen: screenPoint, anchorScreen: screenPoint,
+              anchorWindow: window.frame.origin, button: nil, event: nil,
+              touchID: active.identity as AnyObject, pullStart: nil, toggledRailControls: false,
+              moved: true)
+            islandPress = press
+            _ = press
             return true
           }
-        default: break
+          return false
+        case .ended, .cancelled:
+          stoplightTouch = nil
+          lastStoplightTouchEndTime = CACurrentMediaTime()
+          if active.phase == .ended {
+            stoplightActiveUntil = CACurrentMediaTime() + 5.0
+            if c.controls { reveal(6) }
+          }
+          TouchProbe.shared?.log("stoplight touch passthrough \(active.phase.rawValue)", point)
+          return false
+        default:
+          return false
         }
+      }
+
+      // 2. Track an in-flight direct window-island drag or top-edge pull.
+      if let press = islandPress, let trackedID = press.touchID,
+        let active = touches.first(where: { $0.identity.isEqual(trackedID) })
+      {
+        let windowPoint = active.location(in: nil)
+        let point = active.location(in: browser.stage)
+        let screenPoint = window.convertPoint(toScreen: windowPoint)
+        switch active.phase {
+        case .moved:
+          dragIsland(point, screenPoint: screenPoint)
+          return true
+        case .ended, .cancelled:
+          endIsland(active.phase == .ended ? point : nil)
+          return true
+        default:
+          return true
+        }
+      }
+
+      // 3. Handle new direct touches (.began).
+      for touch in touches where touch.phase == .began {
+        let windowPoint = touch.location(in: nil)
+        let point = touch.location(in: browser.stage)
+        let screenPoint = window.convertPoint(toScreen: windowPoint)
+        c.ui.suppressAddressTap = false
+        if browser.hitsNativeStoplight(at: point, windowPoint: windowPoint) {
+          hide?.cancel()
+          hide = nil
+          if c.sidebar && !c.controls { c.controls = true }
+          if c.controls { reveal(6) }
+          let overlay = CACurrentMediaTime() < stoplightActiveUntil
+            || browser.hasActiveStoplightOverlay(at: windowPoint)
+          stoplightTouch = StoplightTouch(
+            id: touch.identity as AnyObject, startStage: point, startScreen: screenPoint,
+            wasOverlay: overlay)
+          TouchProbe.shared?.log("stoplight touch began -> passthrough to AppKit", point)
+          return false
+        }
+        if islandPress == nil && beginIsland(
+          point, screenPoint: screenPoint, touchID: touch.identity as AnyObject)
+        {
+          TouchProbe.shared?.log("island direct touch began", point)
+          return true
+        }
+        stoplightActiveUntil = 0
+        if c.controls && !c.draggable(point) { c.controls = false }
       }
       return false
     }
+
+    if e.type == .mouseCancelled {
+      if islandPress?.event != nil { endIsland(nil) }
+      if source == .mouseDrag { finish() }
+      return false
+    }
+
     let p = browser.stage.convert(e.locationInWindow, from: nil)
     switch e.type {
     case .mouseMoved, .leftMouseDown, .leftMouseDragged, .leftMouseUp, .rightMouseDown, .otherMouseDown:
-      if e.subtype == .touch {
+      // Never let compatibility mouse events collide with or overwrite an active
+      // direct-touch stoplight interaction or direct-touch window drag.
+      if stoplightTouch != nil || CACurrentMediaTime() - lastStoplightTouchEndTime < 0.18 {
         c.ui.touch = true
-        // Some devices deliver only the compatibility mouse stream.
-        // Never run a second drag alongside a captured direct contact.
-        switch e.type {
-        case .leftMouseDown where islandPress == nil:
-          if beginIsland(p, event: e) { return true }
-          if c.controls { c.controls = false }
-        case .leftMouseDragged where islandPress?.event != nil:
-          dragIsland(p)
-          return true
-        case .leftMouseUp where islandPress?.event != nil:
-          endIsland(p)
-          return true
-        default: break
+        return false
+      }
+      if islandPress?.touchID != nil || CACurrentMediaTime() - lastDirectIslandEndTime < 0.15 {
+        c.ui.touch = true
+        return e.type != .mouseMoved
+      }
+      if e.subtype == .touch || recentDirectTouch {
+        c.ui.touch = true
+        if e.subtype == .touch {
+          let screen = browser.window?.convertPoint(toScreen: e.locationInWindow)
+          switch e.type {
+          case .leftMouseDown where islandPress == nil:
+            if browser.hitsNativeStoplight(at: p, windowPoint: e.locationInWindow) { return false }
+            if beginIsland(p, screenPoint: screen, event: e) { return true }
+            if c.controls && !c.draggable(p) { c.controls = false }
+          case .leftMouseDragged where islandPress?.event != nil:
+            dragIsland(p, screenPoint: screen)
+            return true
+          case .leftMouseUp where islandPress?.event != nil:
+            endIsland(p)
+            return true
+          default: break
+          }
+          return islandPress != nil
         }
-        return islandPress != nil
+        return false
       }
       if e.type != .leftMouseUp { c.ui.touch = false }
     default: break
     }
     switch e.type {
     case .mouseMoved:
-      hover(at: p)
+      if CACurrentMediaTime() - lastDirectIslandEndTime >= 0.25
+        && CACurrentMediaTime() - lastStoplightTouchEndTime >= 0.25
+      {
+        hover(at: p)
+      }
     case .rightMouseDown, .otherMouseDown:
       if c.controls && !c.draggable(p) { c.controls = false }
     case .leftMouseDown:
@@ -578,6 +805,7 @@ final class BrowserWindow: NSWindow {
 
   func finish() {
     endIsland(nil)
+    stoplightTouch = nil
     let now = CACurrentMediaTime()
     if now - previous > 0.1 { velocity = 0 }
     if let source, c.pager?.input == source {

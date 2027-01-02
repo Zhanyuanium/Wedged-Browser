@@ -376,3 +376,34 @@ func narrowTopControls(merged: Bool) {
         }
     }
 }
+
+@Test func verticalRailExpandsDragAreaAndBoundsListDuringResize() {
+    let bounds = CGRect(x: 0, y: 0, width: 1100, height: 740)
+    let rest = PanelLayout(bounds: bounds, safe: bounds, wide: true, desktop: true,
+        width: 380, open: 1, morph: 1, top: false, integrated: false,
+        activeRow: nil, focus: false, keyboard: nil, shrink: 0, canForward: false,
+        island: false, suggestionCount: 0, reveal: 0)
+    let expanded = PanelLayout(bounds: bounds, safe: bounds, wide: true, desktop: true,
+        width: 380, open: 1, morph: 1, top: false, integrated: false,
+        activeRow: nil, focus: false, keyboard: nil, shrink: 0, canForward: false,
+        island: true, suggestionCount: 0, reveal: 1)
+    #expect(expanded.windowIsland.height == rest.windowIsland.height + 14)
+    #expect(expanded.back.minY == rest.back.minY + 14)
+    #expect(expanded.islandHandle.midY > rest.islandHandle.midY)
+    #expect(expanded.windowIsland.contains(expanded.islandHandle))
+    #expect(expanded.lights == rest.lights)
+
+    for desktop in [true, false] {
+        for width in stride(from: 216.0, through: 460.0, by: 4.0) {
+            for morph in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                let g = PanelLayout(bounds: bounds, safe: bounds, wide: true, desktop: desktop,
+                    width: width, open: 1, morph: morph, top: false, integrated: true,
+                    activeRow: nil, focus: false, keyboard: nil, shrink: 0, canForward: true,
+                    island: false, suggestionCount: 0)
+                #expect(g.list.minX >= g.panel.minX + 8)
+                #expect(g.list.maxX == g.panel.maxX - 8)
+                #expect(g.list.width <= g.panel.width - 16)
+            }
+        }
+    }
+}

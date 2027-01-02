@@ -514,6 +514,40 @@
             XCTAssertFalse(app.alerts.firstMatch.exists)
         }
 
+        func testSidebarResizeKeepsTabRowsInsidePanel() async throws {
+            continueAfterFailure = false
+            let (server, port) = try await fixture()
+            defer { server.cancel(); XCUIDevice.shared.orientation = .portrait }
+            XCUIDevice.shared.orientation = .landscapeLeft
+            app.launchEnvironment["WEDGED_DB_PATH"] = ":memory:"
+            app.launch()
+            let page = app.webViews.firstMatch
+            XCTAssertTrue(page.waitForExistence(timeout: 12))
+            guard app.frame.width >= 740 else { return }
+            open("one", port: port)
+            let newTab = app.buttons["New Tab"].firstMatch
+            XCTAssertTrue(newTab.waitForExistence(timeout: 5))
+            newTab.tap()
+            open("two", port: port)
+
+            let root = app.coordinate(withNormalizedOffset: .zero)
+            for targetDelta: CGFloat in [92, -124, 56] {
+                let borderX = page.frame.minX - 16
+                let from = root.withOffset(.init(dx: borderX, dy: app.frame.midY))
+                let to = root.withOffset(.init(dx: max(220, min(450, borderX + targetDelta)), dy: app.frame.midY))
+                from.press(forDuration: 0.05, thenDragTo: to, withVelocity: 420, thenHoldForDuration: 0.15)
+                let limitX = page.frame.minX
+                for label in ["Page one", "Page two", "New Tab"] {
+                    let row = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", label)).firstMatch
+                    if row.exists {
+                        XCTAssertLessThanOrEqual(row.frame.maxX, limitX + 1,
+                                                 "Row '\(label)' overflowed sidebar limit \(limitX): \(row.frame)")
+                    }
+                }
+            }
+            capture("sidebar-resized-rows")
+        }
+
         private func fixture() async throws -> (NWListener, NWEndpoint.Port) {
             let parameters = NWParameters.tcp
             parameters.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any)

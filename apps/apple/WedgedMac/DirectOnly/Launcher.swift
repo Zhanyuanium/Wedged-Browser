@@ -53,11 +53,12 @@
           path.deletingLastPathComponent().standardizedFileURL == root.standardizedFileURL,
           let bundle = Bundle(url: path), bundle.bundleIdentifier == prefix + id,
           let executable = bundle.object(forInfoDictionaryKey: "CFBundleExecutable") as? String,
-          executable == "WedgedLauncher" || (executable == "WedgedWebApp"
-            && bundle.object(forInfoDictionaryKey: "WedgedHost") as? String == Bundle.main.bundleURL.path
-            && bundle.object(forInfoDictionaryKey: "WedgedHostVersion") as? String != hostVersion),
           let start = URL.web(bundle.object(forInfoDictionaryKey: "WedgedStart") as? String),
-          let host = Bundle.main.bundleIdentifier
+          let host = Bundle.main.bundleIdentifier,
+          executable == "WedgedLauncher" || (executable == "WedgedWebApp"
+            && (bundle.object(forInfoDictionaryKey: "WedgedHost") as? String == Bundle.main.bundleURL.path
+              || bundle.object(forInfoDictionaryKey: "WedgedHostID") as? String == host)
+            && bundle.object(forInfoDictionaryKey: "WedgedHostVersion") as? String != hostVersion)
         else { continue }
         do {
           _ = try install(id: id, name: path.deletingPathExtension().lastPathComponent, start: start,

@@ -110,8 +110,10 @@
     private static func verifyIsland(_ browser: Browser) async {
       guard let window = browser.window else { check(false, "island window"); return }
       let c = browser.c
-      let groups = browser.stage.subviews.compactMap { $0 as? NSStackView }
-      guard let lights = groups.first else { check(false, "island traffic lights"); return }
+      guard let container = browser.titlebarContainer, browser.nativeButtons.count == 3 else {
+        check(false, "island traffic lights")
+        return
+      }
       func move(_ x: CGFloat, _ y: CGFloat) {
         let event = NSEvent.mouseEvent(
           with: .mouseMoved, location: browser.stage.convert(CGPoint(x: x, y: y), to: nil),
@@ -120,15 +122,19 @@
         window.sendEvent(event)
       }
       let name = browser.standalone ? "PWA" : "browser"
-      check(!c.islandVisible && lights.isHidden, "\(name) hidden at rest")
-      move(50, 25)
-      move(50, 42)
+      check(!c.islandVisible && container.isHidden, "\(name) hidden at rest")
+      let revealX: CGFloat = browser.standalone ? 260 : 50
+      move(revealX, 25)
+      move(revealX, 42)
       try? await Task.sleep(for: .milliseconds(550))
       let frame = c.ui.layout.windowIsland
-      check(c.islandSettled && !lights.isHidden && lights.alphaValue == 1 && frame.contains(lights.frame)
+      let lightsRect = browser.nativeLightsFrame
+      check(c.islandSettled && !container.isHidden && container.alphaValue == 1
+        && frame.contains(lightsRect)
         && c.draggable(CGPoint(x: frame.midX, y: frame.midY)), "\(name) hover through reveal")
       if browser.standalone {
-        guard let controls = groups.dropFirst().first else { check(false, "PWA controls"); return }
+        let groups = browser.stage.subviews.compactMap { $0 as? NSStackView }
+        guard let controls = groups.first else { check(false, "PWA controls"); return }
         controls.layoutSubtreeIfNeeded()
         let buttons = controls.arrangedSubviews.compactMap { $0 as? NSButton }
         check(!controls.isHidden && frame.contains(controls.frame)
@@ -137,9 +143,22 @@
             !$0.isHidden && $0.image != nil && $0.bounds.width > 0 && frame.contains($0.convert($0.bounds, to: browser.stage))
           }, "PWA name, Back and Reload inside capsule")
       }
+      // Verify .mouseCancelled releases island press cleanly without deadlocking hover.
+      if let down = NSEvent.mouseEvent(
+        with: .leftMouseDown, location: browser.stage.convert(CGPoint(x: frame.midX, y: frame.midY), to: nil),
+        modifierFlags: [], timestamp: CACurrentMediaTime(), windowNumber: window.windowNumber,
+        context: nil, eventNumber: 1, clickCount: 1, pressure: 1),
+        let cancelled = NSEvent.mouseEvent(
+          with: .mouseCancelled, location: down.locationInWindow,
+          modifierFlags: [], timestamp: CACurrentMediaTime(), windowNumber: window.windowNumber,
+          context: nil, eventNumber: 1, clickCount: 0, pressure: 0)
+      {
+        window.sendEvent(down)
+        window.sendEvent(cancelled)
+      }
       move(510, 300)
       await wait { !c.islandVisible }
-      check(lights.isHidden, "\(name) withdraws on leave")
+      check(container.isHidden, "\(name) withdraws on leave after mouseCancelled")
       let edge = CGPoint(x: 45, y: 7)
       let input = browser.input
       let origin = window.frame.origin
@@ -147,16 +166,25 @@
       input.dragIsland(CGPoint(x: 45, y: 19))
       input.endIsland(CGPoint(x: 45, y: 19))
       await wait { !c.islandVisible }
-      check(lights.isHidden && c.ui.reveal == 0, "\(name) short pull retracts")
+      check(container.isHidden && c.ui.reveal == 0, "\(name) short pull retracts")
       input.changeTouch(.stage, from: edge, to: CGPoint(x: 45, y: 37))
       check(c.ui.reveal == 0.5 && window.frame.origin == origin, "\(name) follows corner pull")
       input.changeTouch(.stage, from: edge, to: CGPoint(x: 45, y: 79))
       input.endTouch(.stage)
       check(c.islandSettled && abs(window.frame.minY - origin.y + 12) < 1, "\(name) same contact carries window")
+      // Verify direct-touch screen-space window dragging on the settled island.
+      let dragPoint = CGPoint(x: frame.midX + 18, y: frame.midY)
+      let screenStart = window.convertPoint(toScreen: browser.stage.convert(dragPoint, to: nil))
+      let token = NSObject()
+      check(input.beginIsland(dragPoint, screenPoint: screenStart, touchID: token), "\(name) direct touch drag start")
+      input.dragIsland(dragPoint, screenPoint: CGPoint(x: screenStart.x + 24, y: screenStart.y - 15))
+      input.endIsland(dragPoint)
+      check(abs(window.frame.minX - origin.x - 24) < 1 && abs(window.frame.minY - (origin.y - 12 - 15)) < 1,
+            "\(name) screen-space direct touch moves window")
       window.setFrameOrigin(origin)
       await wait { !c.controls }
       await wait { !c.islandVisible }
-      check(lights.isHidden, "\(name) touch timeout")
+      check(container.isHidden, "\(name) touch timeout")
     }
 
     private static func verifyTouch(_ browser: Browser, window: NSWindow, mouse: (NSEvent.EventType, CGPoint) -> Void) async {
@@ -323,16 +351,24 @@
       check(
         !c.draggable(.init(x: 22, y: 280)) && !c.draggable(.init(x:c.bar.midX, y:c.bar.midY)),
         "blank drag and address exclusion")
-      guard let buttons = browser.stage.subviews.compactMap({ $0 as? NSStackView }).first else {
+      let nativeButtons = browser.nativeButtons
+      guard let container = browser.titlebarContainer, nativeButtons.count == 3 else {
         check(false, "missing native window controls")
         return
       }
-      let lights = buttons.frame
-      check(buttons.arrangedSubviews.count == 3 && !buttons.isHidden, "native window controls")
+      let lights = browser.nativeLightsFrame
+      let hasDirectStoplightRecognizer = browser.titlebarView?.gestureRecognizers.contains {
+        $0.isEnabled && $0.allowedTouchTypes.contains(.direct)
+      } == true
+      check(nativeButtons.count == 3 && !container.isHidden && hasDirectStoplightRecognizer,
+            "native titlebar window controls with macOS 27 direct-touch zoom recognizer")
       let origin = window.frame.origin
-      for control in buttons.arrangedSubviews {
+      for control in nativeButtons {
         let start = control.convert(CGPoint(x: control.bounds.midX, y: control.bounds.midY), to: browser.stage)
-        check(browser.input.beginIsland(start), "capture native button")
+        check(browser.hitsNativeStoplight(at: start)
+          && !browser.input.beginIsland(start, touchID: NSObject()),
+          "direct touch on native stoplight passes through to AppKit")
+        check(browser.input.beginIsland(start), "capture native button for pointer drag")
         browser.input.dragIsland(CGPoint(x: start.x + 20, y: start.y + 12))
         browser.input.endIsland(start)
         check(window.isVisible && !window.isMiniaturized && abs(window.frame.minX - origin.x - 20) < 1,
@@ -356,7 +392,7 @@
             await wait { c.ui.layout.merged == merged && (!merged || c.ui.activeRow != nil) }
             try? await Task.sleep(for:.milliseconds(150))
             check(c.ui.layout.merged == merged && c.ui.top == top && c.panel.contains(c.bar)
-                  && (!wide || !buttons.frame.intersects(c.bar)) && (!merged || c.ui.activeRow != nil),
+                  && (!wide || !browser.nativeLightsFrame.intersects(c.bar)) && (!merged || c.ui.activeRow != nil),
                   "pinned address wide=\(wide) top=\(top) merged=\(merged)")
           }
         }
@@ -368,7 +404,7 @@
       browser.send(.togglePinTab(activeID))
       await wait { c.model?.selected?.isPinned == false }
       browser.toggleSidebar()
-      check(buttons.isHidden, "hidden island")
+      check(container.isHidden, "hidden island")
       await wait { !c.ui.moving }
       await verifyIsland(browser)
       if let app = WedgedMacApp.shared {
@@ -388,9 +424,8 @@
       browser.toggleSidebar()
       await wait { !c.ui.moving }
       func lightPixels() -> [NSRect] {
-        buttons.arrangedSubviews.map { window.convertToBacking($0.convert($0.bounds, to: nil)) }
+        nativeButtons.map { window.convertToBacking($0.convert($0.bounds, to: nil)) }
       }
-      buttons.layoutSubtreeIfNeeded()
       let baseline = lightPixels()
       for width in [368.0, 318, 362, 284] {
         c.sidebarWidth = width
@@ -399,15 +434,31 @@
         var intermediate = false
         for _ in 0..<200 where c.ui.toolbar.flying {
           try? await Task.sleep(for: .milliseconds(8))
-          stable = stable && lightPixels() == baseline && !buttons.isHidden
+          stable = stable && lightPixels() == baseline && !container.isHidden
           intermediate = intermediate || (0 < c.ui.layout.turn && c.ui.layout.turn < 1)
         }
-        check(intermediate && stable && buttons.frame == lights && !c.ui.moving && c.panel.minX == 8,
+        check(intermediate && stable && browser.nativeLightsFrame == lights && !c.ui.moving && c.panel.minX == 8,
               "traffic light pixels throughout morph to \(width)")
         let rail = c.ui.layout.rail
-        check(width >= 350 ? rail.width == 80 && rail.midX == buttons.frame.midX : rail.width == 0,
+        check(width >= 350 ? rail.width == 80 && abs(rail.midX - browser.nativeLightsFrame.midX) <= 1 : rail.width == 0,
               "rail geometry at \(width)")
       }
+      // Verify vertical rail drag-area expansion on hover and touch.
+      c.sidebarWidth = 380
+      browser.layout()
+      await wait { !c.ui.moving && c.ui.layout.vertical }
+      let collapsedRailIsland = c.ui.layout.windowIsland
+      let collapsedBackY = c.ui.layout.back.minY
+      browser.input.hover(at: CGPoint(x: 48, y: 12))
+      await wait { c.ui.reveal == 1 }
+      check(c.controls && c.ui.layout.windowIsland.height == collapsedRailIsland.height + 14
+        && c.ui.layout.back.minY == collapsedBackY + 14,
+        "vertical rail expands drag handle area by 14pt")
+      c.controls = false
+      await wait { c.ui.reveal == 0 }
+      c.sidebarWidth = 284
+      browser.layout()
+      await wait { !c.ui.moving }
       let web = original.web
       let backdrop = original.subviews.compactMap { $0 as? NSBackgroundExtensionView }.first
       check(backdrop?.isFlipped == true && backdrop?.contentView?.isFlipped == true,

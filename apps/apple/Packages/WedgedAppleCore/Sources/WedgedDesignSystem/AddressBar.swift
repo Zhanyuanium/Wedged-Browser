@@ -25,7 +25,18 @@ public struct GlassChrome<Content: View>: View {
     }
 
     public var body: some View {
-        content.glassEffect(.regular, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        content
+            .background(.background.opacity(0.24), in: shape)
+            .glassEffect(.regular, in: shape)
+            .overlay {
+                shape.strokeBorder(
+                    LinearGradient(
+                        colors: [.white.opacity(0.3), .primary.opacity(0.15)],
+                        startPoint: .top, endPoint: .bottom),
+                    lineWidth: 1)
+            }
+            .shadow(color: .black.opacity(0.2), radius: 16, x: 0, y: 6)
     }
 }
 
@@ -134,6 +145,10 @@ struct AddressBar<Page: View>: View {
     var body: some View {
         let r = g.bar
         let visible = state.focused && !state.suggestions.isEmpty
+        let flat = g.dock > 0.5 && g.openness > 0.6 && !state.focused
+        let shadowOpacity = state.focused ? 0.22 : (flat ? 0 : 0.16 * Double(1 - g.minimized * 0.45))
+        let shadowRadius: CGFloat = state.focused ? 18 : 10
+        let shadowY: CGFloat = state.focused ? 7 : 4
         ZStack(alignment: .topLeading) {
             SuggestionPanel(store: actions?.store, rows: state.suggestions, visible: visible, above: g.above) {
                 actions?.handle(.choose($0))
@@ -150,8 +165,27 @@ struct AddressBar<Page: View>: View {
                     AddressContent(state: state, tab: tab, merged: g.merged, minimized: g.minimized,
                                    new: id == BrowserViewModel.newTabSlot, editable: slot == 0)
                         .frame(width: r.width, height: r.height)
-                        .frame(width: slice.width, height: slice.height).clipShape(.capsule)
-                        .glassEffect(.regular, in: .capsule).contentShape(.capsule)
+                        .frame(width: slice.width, height: slice.height)
+                        .background(
+                            flat
+                                ? AnyShapeStyle(.primary.opacity(0.065))
+                                : AnyShapeStyle(.background.opacity(state.focused ? 0.48 : 0.2)),
+                            in: .capsule
+                        )
+                        .clipShape(.capsule)
+                        .glassEffect(.regular, in: .capsule)
+                        .overlay {
+                            Capsule().strokeBorder(
+                                LinearGradient(
+                                    colors: [
+                                        .white.opacity(state.focused ? 0.36 : flat ? 0.14 : 0.28),
+                                        .primary.opacity(state.focused ? 0.2 : 0.14),
+                                    ],
+                                    startPoint: .top, endPoint: .bottom),
+                                lineWidth: 1)
+                        }
+                        .shadow(color: .black.opacity(shadowOpacity), radius: shadowRadius, x: 0, y: shadowY)
+                        .contentShape(.capsule)
                         .contextMenu { if !state.focused { page() } }
                         .position(x: slice.midX, y: slice.midY)
                 }

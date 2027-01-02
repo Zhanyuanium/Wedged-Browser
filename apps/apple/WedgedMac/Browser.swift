@@ -7,29 +7,50 @@ import WedgedMotion
 
 final class Stage: NSView {
   override var isFlipped: Bool { true }
-  // Keep the corner independent of WebKit's and SwiftUI's tracking areas.
-  // Neither the activation area nor the exit boundary moves with the island.
-  static let corner = CGRect(x: 0, y: 0, width: 210, height: 36)
+  // Keep the top activation strip independent of WebKit's and SwiftUI's tracking areas.
+  // Width dynamically spans the active sidebar or standalone/floating window island.
+  static let corner = CGRect(x: 0, y: 0, width: 220, height: 36)
   private var tracking: NSTrackingArea?
+  private var cornerTracking: NSTrackingArea?
+
+  func cornerRect(for chrome: Chrome?) -> CGRect {
+    guard let chrome else { return Self.corner }
+    let g = chrome.ui.layout
+    let span = chrome.sidebar ? g.panel.maxX : g.windowIsland.maxX + 18
+    return CGRect(x: 0, y: 0, width: max(Self.corner.width, min(bounds.width, span)), height: Self.corner.height)
+  }
+
   override func updateTrackingAreas() {
     super.updateTrackingAreas()
-    guard tracking == nil else { return }
+    if let tracking { removeTrackingArea(tracking) }
+    if let cornerTracking { removeTrackingArea(cornerTracking) }
+    let browser = (window as? BrowserWindow)?.browser
     let area = NSTrackingArea(
       rect: .zero, options: [.activeAlways, .mouseMoved, .mouseEnteredAndExited, .inVisibleRect], owner: self)
     let corner = NSTrackingArea(
-      rect: Self.corner, options: [.activeAlways, .mouseEnteredAndExited], owner: self)
+      rect: cornerRect(for: browser?.c), options: [.activeAlways, .mouseMoved, .mouseEnteredAndExited], owner: self)
     addTrackingArea(area)
     addTrackingArea(corner)
     tracking = area
+    cornerTracking = corner
+  }
+
+  override func layout() {
+    super.layout()
+    (window as? BrowserWindow)?.browser?.placeLights()
+  }
+
+  override func mouseMoved(with event: NSEvent) {
+    (window as? BrowserWindow)?.browser?.input.pointerHover(with: event)
   }
 
   override func mouseEntered(with event: NSEvent) {
-    (window as? BrowserWindow)?.browser?.input.hover(at: convert(event.locationInWindow, from: nil))
+    (window as? BrowserWindow)?.browser?.input.pointerHover(with: event)
   }
 
   override func mouseExited(with event: NSEvent) {
     let point = event.trackingArea === tracking ? nil : convert(event.locationInWindow, from: nil)
-    (window as? BrowserWindow)?.browser?.input.hover(at: point)
+    (window as? BrowserWindow)?.browser?.input.pointerHover(at: point, event: event)
   }
 }
 
@@ -37,9 +58,9 @@ final class Stage: NSView {
 final class Browser: NSWindowController, NSWindowDelegate {
   let c = Chrome()
   let stage = Stage()
-  private let lights = NSStackView()
   private let appControls = NSStackView()
   private let appName = NSTextField(labelWithString: "")
+  private var placingLights = false
   let store: BrowserStore
   let profile: Profile
   lazy var pool = SurfacePool(profile: profile, store: store)
@@ -51,6 +72,19 @@ final class Browser: NSWindowController, NSWindowDelegate {
   var standalone: Bool { c.standalone }
 
   private let initialURL: URL?
+
+  var nativeButtons: [NSButton] {
+    guard let window else { return [] }
+    return [.closeButton, .miniaturizeButton, .zoomButton].compactMap { window.standardWindowButton($0) }
+  }
+  var titlebarView: NSView? { nativeButtons.first?.superview }
+  var titlebarContainer: NSView? { titlebarView?.superview }
+
+  var nativeLightsFrame: CGRect {
+    let rects = nativeButtons.map { $0.convert($0.bounds, to: stage) }
+    guard let first = rects.first else { return .zero }
+    return rects.dropFirst().reduce(first) { $0.union($1) }
+  }
 
   init(
     store: BrowserStore, start: URL? = nil, profile: Profile = .primary, standalone: Bool = false,
@@ -74,14 +108,12 @@ final class Browser: NSWindowController, NSWindowDelegate {
     window.titlebarSeparatorStyle = .none
     window.isMovableByWindowBackground = false
     window.isMovable = false
-    for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-      window.standardWindowButton(kind)?.isHidden = true
-    }
     window.isReleasedWhenClosed = false
     window.minSize = .init(width: 350, height: 360)
     window.title = standalone ? Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "Wedged" : "Wedged"
     window.acceptsMouseMovedEvents = true
     window.contentView = stage
+    titlebarContainer?.isHidden = true
     window.delegate = self
     window.center()
     window.makeKeyAndOrderFront(nil)
@@ -100,21 +132,12 @@ final class Browser: NSWindowController, NSWindowDelegate {
     host.safeAreaRegions = []
     stage.addSubview(pool)
     stage.addSubview(host)
-    lights.spacing = 7
-    for kind in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] {
-      if let button = NSWindow.standardWindowButton(
-        kind, for: [.titled, .closable, .miniaturizable, .resizable])
-      {
-        button.target = window
-        switch kind {
-        case .closeButton: button.action = #selector(NSWindow.performClose(_:))
-        case .miniaturizeButton: button.action = #selector(NSWindow.performMiniaturize(_:))
-        default: button.action = #selector(NSWindow.performZoom(_:))
-        }
-        lights.addArrangedSubview(button)
-      }
+    if let container = titlebarContainer {
+      container.postsFrameChangedNotifications = true
+      NotificationCenter.default.addObserver(
+        self, selector: #selector(titlebarFrameChanged),
+        name: NSView.frameDidChangeNotification, object: container)
     }
-    stage.addSubview(lights)
     if standalone {
       appControls.distribution = .fill
       appControls.spacing = 4
@@ -147,6 +170,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
     ready = true
     (window as? BrowserWindow)?.browser = self
     layout()
+    stage.updateTrackingAreas()
     Task {
       do {
         try await store.localize()
@@ -163,6 +187,11 @@ final class Browser: NSWindowController, NSWindowDelegate {
     }
   }
 
+  @objc private func titlebarFrameChanged() {
+    guard ready, !closed, !placingLights else { return }
+    placeLights()
+  }
+
   @objc private func languageChanged() {
     Task {
       do {
@@ -177,6 +206,7 @@ final class Browser: NSWindowController, NSWindowDelegate {
     guard ready, !closed else { return }
     c.bounds = stage.bounds
     placeLights()
+    stage.updateTrackingAreas()
     if c.sidebar {
       c.drawer = .init()
       if c.pager == nil && pool.tracking { pool.endTracking() }
@@ -194,28 +224,84 @@ final class Browser: NSWindowController, NSWindowDelegate {
   @objc private func appBack() { go(-1) }
   @objc private func appReload() { pool.current?.web.reload() }
 
-  func islandButton(at point: CGPoint) -> NSButton? {
-    for group in [lights, appControls] where !group.isHidden {
-      for case let button as NSButton in group.arrangedSubviews where button.isEnabled {
-        if button.bounds.insetBy(dx: -3, dy: -6).contains(button.convert(point, from: stage)) { return button }
-      }
+  func appControlButton(at point: CGPoint) -> NSButton? {
+    guard standalone, !appControls.isHidden else { return nil }
+    for case let button as NSButton in appControls.arrangedSubviews where button.isEnabled {
+      if button.bounds.insetBy(dx: -3, dy: -6).contains(button.convert(point, from: stage)) { return button }
     }
     return nil
   }
 
+  func islandButton(at point: CGPoint) -> NSButton? {
+    if titlebarContainer?.isHidden == false {
+      for button in nativeButtons where button.isEnabled && !button.isHidden {
+        if button.bounds.insetBy(dx: -3, dy: -6).contains(button.convert(point, from: stage)) { return button }
+      }
+    }
+    return appControlButton(at: point)
+  }
+
+  func hitsNativeStoplight(at stagePoint: CGPoint, windowPoint: CGPoint? = nil) -> Bool {
+    guard c.islandVisible, !c.focused, titlebarContainer?.isHidden == false else { return false }
+    if let theme = stage.superview {
+      let target = windowPoint ?? stage.convert(stagePoint, to: nil)
+      if let hit = theme.hitTest(target), hit !== theme, !hit.isDescendant(of: stage) {
+        return true
+      }
+    }
+    let rect = nativeLightsFrame
+    return !rect.isEmpty && rect.insetBy(dx: -8, dy: -8).contains(stagePoint)
+  }
+
+  func hasActiveStoplightOverlay(at windowPoint: CGPoint) -> Bool {
+    guard !(window?.childWindows ?? []).isEmpty else {
+      guard let theme = stage.superview, let hit = theme.hitTest(windowPoint),
+        hit !== theme, !hit.isDescendant(of: stage)
+      else { return false }
+      let stagePoint = stage.convert(windowPoint, from: nil)
+      return !nativeLightsFrame.insetBy(dx: -4, dy: -4).contains(stagePoint)
+    }
+    return true
+  }
+
+  func cancelNativeStoplightRecognizers() {
+    for recognizer in titlebarView?.gestureRecognizers ?? [] where recognizer.isEnabled {
+      recognizer.isEnabled = false
+      recognizer.isEnabled = true
+    }
+  }
+
   func placeLights() {
-    let r = c.buttonRect
-    let size = lights.frame.isEmpty ? lights.fittingSize : lights.frame.size
-    lights.frame = CGRect(x: r.midX - size.width / 2, y: r.midY - size.height / 2,
-                          width: size.width, height: size.height)
-    lights.isHidden = !c.islandVisible
-    lights.alphaValue = c.ui.layout.permanentControls ? 1 - c.ui.layout.minimized : 1
+    guard let window else { return }
+    let fullScreen = window.styleMask.contains(.fullScreen)
+    let visible = fullScreen || c.islandVisible
+    let alpha = fullScreen ? 1 : (c.ui.layout.permanentControls ? 1 - c.ui.layout.minimized : 1)
+    if let container = titlebarContainer, let theme = container.superview {
+      if !fullScreen, let first = nativeButtons.first {
+        let union = nativeButtons.dropFirst().reduce(first.convert(first.bounds, to: container)) {
+          $0.union($1.convert($1.bounds, to: container))
+        }
+        let r = c.buttonRect
+        let target = stage.convert(CGPoint(x: r.midX, y: r.midY), to: theme)
+        let origin = CGPoint(
+          x: (target.x - union.midX).rounded(),
+          y: (target.y - union.midY).rounded())
+        if container.frame.origin != origin {
+          placingLights = true
+          container.setFrameOrigin(origin)
+          placingLights = false
+        }
+      }
+      if container.isHidden != !visible { container.isHidden = !visible }
+      if container.alphaValue != alpha { container.alphaValue = alpha }
+    }
     if standalone {
       let frame = c.ui.layout.windowIsland
       let x = c.ui.layout.islandHandle.maxX + 8
       appControls.frame = CGRect(x: x, y: frame.minY, width: max(1, frame.maxX - x - 8), height: frame.height)
-      appControls.isHidden = lights.isHidden
-      let name = window?.title ?? label
+      appControls.isHidden = !visible
+      appControls.alphaValue = alpha
+      let name = window.title.isEmpty ? label : window.title
       if appName.stringValue != name { appName.stringValue = name }
       let buttons = appControls.arrangedSubviews.compactMap { $0 as? NSButton }
       buttons.first?.isEnabled = !history.isEmpty
@@ -248,7 +334,11 @@ final class Browser: NSWindowController, NSWindowDelegate {
   func windowDidResignKey(_ notification: Notification) {
     guard ready else { return }
     input.finish()
-    if c.controls { c.controls = false }
+    // Keep floating traffic lights visible while macOS presents a child
+    // stoplight zoom overlay or tile menu attached to this window.
+    if c.controls && (!NSApp.isActive || (window?.childWindows ?? []).isEmpty) && !input.stoplightRecentlyTouched {
+      c.controls = false
+    }
   }
   func windowWillClose(_ notification: Notification) {
     WedgedMacApp.shared?.willClose(self)
