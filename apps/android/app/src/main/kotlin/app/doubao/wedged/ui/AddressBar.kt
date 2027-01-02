@@ -2,9 +2,10 @@ package app.doubao.wedged.ui
 
 import androidx.compose.foundation.*
 import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.*
@@ -38,6 +39,7 @@ import kotlinx.coroutines.delay
  * Doc 07 §2: The single unified Address Bar object across all four states and all four
  * (`style` by `position`) user preference combinations.
  */
+@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 @Composable
 internal fun BrowserSession.AddressBar(
     stage: Stage,
@@ -164,7 +166,7 @@ internal fun BrowserSession.AddressBar(
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer { alpha = 0.28f * editing * (1f - motion.backProgress) }
+                .graphicsLayer { alpha = 0.34f * editing * (1f - motion.backProgress) }
                 .background(MaterialTheme.colorScheme.scrim)
                 .then(
                     if (focused) {
@@ -177,15 +179,17 @@ internal fun BrowserSession.AddressBar(
         )
     }
 
-    // Ranked suggestions surface moving together with the address bar & clearing IME/safe area (Doc 07 §2.2 & §8.5)
+    // Ranked suggestions frosted surface with connected list shapes (Doc 07 §2.2 & §8.5)
     val minOneRowPx = 44f * stage.density
     if (suggestions.isNotEmpty() && layout.suggestionsMaxHeightPx >= minOneRowPx && (focused || editing > 0.01f)) {
         val sugWidthDp = with(density) { rect.width.toDp() }
-        val suggestionElevation = skin.elevation.dp
-        val suggestionShape = MaterialTheme.shapes.large
+        val suggestionElevation = (skin.elevation + 2).dp
+        val suggestionShape = RoundedCornerShape(skin.corners.panel.dp)
         val maxSugHeightDp = with(density) { layout.suggestionsMaxHeightPx.toDp() }
         val listState = rememberLazyListState()
-        Surface(
+        val vis = (editing * (1f - motion.backProgress)).coerceIn(0f, 1f)
+
+        Box(
             modifier = Modifier
                 .requiredWidth(sugWidthDp)
                 .heightIn(max = maxSugHeightDp)
@@ -199,26 +203,31 @@ internal fun BrowserSession.AddressBar(
                         rect.bottom + gap
                     }
                     translationY = rawTop.coerceAtLeast(stage.safeTopPx)
-                    val vis = (editing * (1f - motion.backProgress)).coerceIn(0f, 1f)
                     alpha = vis
-                    scaleY = 0.88f + 0.12f * vis
+                    scaleY = 0.90f + 0.10f * vis
                     transformOrigin = TransformOrigin(0.5f, if (layout.suggestionsAbove) 1f else 0f)
-                    this.shape = suggestionShape
-                    shadowElevation = suggestionElevation.toPx() * vis
-                },
-            shape = suggestionShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                }
+                .frostedSurface(
+                    shape = suggestionShape,
+                    baseColor = MaterialTheme.colorScheme.surfaceContainerLow,
+                    translucentAlpha = skin.panelAlpha,
+                    elevation = suggestionElevation,
+                    visibilityAlpha = vis,
+                ),
         ) {
             LazyColumn(
                 state = listState,
                 contentPadding = PaddingValues(8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .verticalEdgeDissolve(listState, maxDepth = 24.dp),
             ) {
-                items(suggestions, key = { it.id }) { item ->
+                itemsIndexed(suggestions, key = { _, it -> it.id }) { index, item ->
                     SuggestionRow(
                         item = item,
+                        topOuter = index == 0,
+                        bottomOuter = index == suggestions.lastIndex,
                         onClick = {
                             if (!focused) return@SuggestionRow
                             manager.clearFocus()
@@ -247,10 +256,7 @@ internal fun BrowserSession.AddressBar(
                 .combinedClickable(
                     interactionSource = remember { MutableInteractionSource() },
                     indication = null,
-                    onClick = {
-                        // Doc 07 §5: "Tap on the address bar -> Edit (restore first if minimized)"
-                        edit()
-                    },
+                    onClick = { edit() },
                     onLongClick = {
                         motion.restoreMinimized()
                         floatingMenu = FloatingMenu.Page(layout.restRect)
@@ -273,15 +279,23 @@ internal fun BrowserSession.AddressBar(
         baseIndex.toFloat()
     }
 
+    val dockedFlatWeight = (oc * (1f - layout.poseProgress) * (1f - editing)).coerceIn(0f, 1f)
     val flatInPanel = oc > 0.6f && editing < 0.4f
     val capsuleBaseColor = when {
-        editing > 0.5f -> MaterialTheme.colorScheme.surfaceContainerHighest
+        editing > 0.5f -> MaterialTheme.colorScheme.surfaceContainer
         mergedOpenWeight > 0.5f -> MaterialTheme.colorScheme.surfaceContainerHighest
-        flatInPanel -> MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.85f)
+        flatInPanel -> MaterialTheme.colorScheme.surfaceContainer
         else -> MaterialTheme.colorScheme.surfaceContainerHigh
     }
-    val slotElevationPx = with(density) {
-        (if (flatInPanel && editing < 0.2f) 0.dp else skin.elevation.dp).toPx() * (1f - minimized * 0.5f)
+    val capsuleTranslucentAlpha = lerpFloat(
+        lerpFloat(skin.floatingAlpha * (1f - minimized * 0.08f), 0.96f, editing),
+        1f,
+        dockedFlatWeight,
+    )
+    val capsuleElevation = if (flatInPanel && editing < 0.2f) {
+        0.dp
+    } else {
+        lerpFloat(skin.elevation.toFloat(), (skin.elevation + 3).toFloat(), editing).dp * (1f - minimized * 0.45f)
     }
 
     val slotWidthDp = with(density) { rect.width.toDp() }
@@ -312,6 +326,10 @@ internal fun BrowserSession.AddressBar(
             if (!slice.visible) continue
 
             key(id ?: "__empty_slot__") {
+                val interaction = remember { MutableInteractionSource() }
+                val pressed by interaction.collectIsPressedAsState()
+                val pressScale = rememberPressScale(pressed && !focused)
+
                 val sliceWidthDp = with(density) { slice.visibleWidth.toDp() }
                 val cornerPx = minOf(
                     rect.height / 2f,
@@ -319,21 +337,32 @@ internal fun BrowserSession.AddressBar(
                 ).coerceAtLeast(4f)
                 val cornerDp = with(density) { cornerPx.toDp() }
                 val capsuleShape = RoundedCornerShape(cornerDp)
+                val visAlpha = slice.alpha
 
-                Surface(
+                Box(
                     modifier = Modifier
                         .requiredSize(sliceWidthDp, slotHeightDp)
                         .graphicsLayer {
                             translationX = slice.left
-                            alpha = slice.alpha * (1f - minimized * 0.15f)
-                            this.shape = capsuleShape
-                            shadowElevation = slotElevationPx
+                            scaleX = pressScale
+                            scaleY = pressScale
+                            alpha = visAlpha
                         }
-                        .clip(capsuleShape)
+                        .frostedSurface(
+                            shape = capsuleShape,
+                            baseColor = capsuleBaseColor,
+                            translucentAlpha = capsuleTranslucentAlpha,
+                            elevation = capsuleElevation,
+                            visibilityAlpha = visAlpha,
+                            focusAccentColor = MaterialTheme.colorScheme.primary,
+                            focusAccentWeight = editing * 0.65f,
+                        )
                         .then(
                             if (!focused) {
                                 Modifier
                                     .combinedClickable(
+                                        interactionSource = interaction,
+                                        indication = LocalIndication.current,
                                         onClickLabel = Ui["address.edit"],
                                         onLongClickLabel = Ui["menu.page"],
                                         onClick = ::edit,
@@ -348,14 +377,6 @@ internal fun BrowserSession.AddressBar(
                                     }
                             } else Modifier,
                         ),
-                    shape = capsuleShape,
-                    color = capsuleBaseColor,
-                    border = if (editing > 0.5f) {
-                        BorderStroke(
-                            1.dp,
-                            MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
-                        )
-                    } else null,
                 ) {
                     // Full-slot-width inner content kept strictly centered inside the squashing capsule (Doc 07 §2.3)
                     Box(
@@ -434,7 +455,7 @@ private fun BrowserSession.CapsuleInnerContent(
                     openIncoming(DocumentSource.Location(uri.toString()))
                 }
             }
-            IconButton(onClick = { picker.launch(arrayOf("*/*")) }, modifier = Modifier.size(36.dp)) {
+            SkinIconButton(onClick = { picker.launch(arrayOf("*/*")) }, modifier = Modifier.size(36.dp)) {
                 Icon(WedgedIcons.Folder, Ui["file.openLocal"], Modifier.size(19.dp))
             }
             Spacer(Modifier.width(8.dp))
@@ -471,7 +492,7 @@ private fun BrowserSession.CapsuleInnerContent(
                     keyboardActions = KeyboardActions(onGo = { onSubmit() }),
                 )
             }
-            IconButton(
+            SkinIconButton(
                 onClick = onClearOrCancel,
                 enabled = focused,
                 modifier = Modifier.size(38.dp),
@@ -510,7 +531,6 @@ internal fun BrowserSession.AddressDisplayContent(
             .fillMaxSize()
             .graphicsLayer { alpha = 1f - editing },
     ) {
-        // Leading site badge or insecure warning mark (Doc 07 §2.2)
         if (chromeDetailFade > 0.01f) {
             Box(
                 modifier = Modifier
@@ -540,8 +560,6 @@ internal fun BrowserSession.AddressDisplayContent(
 
         val textWidth = with(LocalDensity.current) { textSlotWidthPx.toDp() }
         val textScale = lerpFloat(1f, MINI_TEXT_SCALE, minimized)
-        // Measure at the resting cap even when the shell is narrower. Position the
-        // unrounded center in the layer so odd/even shell pixel widths never snap text.
         val textLayer = Modifier.wrapContentSize(Alignment.TopStart, unbounded = true)
             .widthIn(max = textWidth)
         val rowSplit = (mergedOpenWeight * 1.35f).coerceIn(0f, 1f)
@@ -580,7 +598,6 @@ internal fun BrowserSession.AddressDisplayContent(
             },
         )
 
-        // Trailing Reload button (and Close button in Integrated open row; Doc 07 §2.1 & §2.2)
         if (!isNewTabSlot && chromeDetailFade > 0.01f) {
             Row(
                 modifier = Modifier
@@ -590,7 +607,7 @@ internal fun BrowserSession.AddressDisplayContent(
                 verticalAlignment = Alignment.CenterVertically,
             ) {
                 val isLoading = tab?.isLoading == true
-                IconButton(
+                SkinIconButton(
                     onClick = {
                         if (minimized > 0.45f) {
                             motion.restoreMinimized()
@@ -609,7 +626,7 @@ internal fun BrowserSession.AddressDisplayContent(
                     )
                 }
                 if (mergedOpenWeight > 0f && tab != null) {
-                    IconButton(
+                    SkinIconButton(
                         onClick = { perform { core.closeTab(tab.id) } },
                         enabled = mergedOpenWeight > 0.5f,
                         modifier = Modifier.width(36.dp * mergedOpenWeight).height(36.dp)
@@ -631,8 +648,19 @@ internal fun BrowserSession.AddressDisplayContent(
 @Composable
 private fun SuggestionRow(
     item: OmniBarSuggestion,
+    topOuter: Boolean,
+    bottomOuter: Boolean,
     onClick: () -> Unit,
 ) {
+    val interaction = remember { MutableInteractionSource() }
+    val pressed by interaction.collectIsPressedAsState()
+    val shape = rememberConnectedShape(
+        topOuter = topOuter,
+        bottomOuter = bottomOuter,
+        pressed = pressed,
+        outerRadius = (skin.corners.panel - 8).coerceAtLeast(skin.corners.small).dp,
+    )
+    val scale = rememberPressScale(pressed)
     val icon = when (item.kind) {
         OmniBarSuggestionKind.WebSearch -> WedgedIcons.Search
         OmniBarSuggestionKind.History -> WedgedIcons.History
@@ -650,16 +678,22 @@ private fun SuggestionRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(MaterialTheme.shapes.small)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 8.dp, vertical = 8.dp),
+            .graphicsLayer { scaleX = scale; scaleY = scale }
+            .clip(shape)
+            .background(skin.components.row.color().copy(alpha = 0.88f))
+            .clickable(
+                interactionSource = interaction,
+                indication = LocalIndication.current,
+                onClick = onClick,
+            )
+            .padding(horizontal = 12.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Icon(
             imageVector = icon,
             contentDescription = null,
-            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+            tint = MaterialTheme.colorScheme.primary,
             modifier = Modifier.size(18.dp),
         )
         Column(Modifier.weight(1f)) {
@@ -682,11 +716,18 @@ private fun SuggestionRow(
             }
         }
         if (kindBadge != null) {
-            Text(
-                text = kindBadge,
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.primary,
-            )
+            Surface(
+                shape = RoundedCornerShape(50),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
+            ) {
+                Text(
+                    text = kindBadge,
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.SemiBold,
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                )
+            }
         }
     }
 }

@@ -219,7 +219,7 @@ class PwaStandaloneActivity : ComponentActivity() {
                                     host.Viewport(view, Modifier.fillMaxSize().windowInsetsPadding(horizontalCutout)) {}
                                     if (ask.value) AlertDialog(
                                         shape = MaterialTheme.shapes.extraLarge,
-                                        containerColor = skin.components.dialog.color(),
+                                        containerColor = skin.components.dialog.color().copy(alpha = skin.panelAlpha),
                                         onDismissRequest = { completePermission(false) },
                                         text = {
                                             DialogBlur()
