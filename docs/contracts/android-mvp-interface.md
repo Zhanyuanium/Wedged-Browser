@@ -1,3 +1,7 @@
+> [!WARNING]
+> **ARCHIVED HISTORICAL MVP CONTRACT — SUPERSEDED BY CONSTITUTION [`00`](../00-index.md)–[`07`](../07-interaction-and-visual-design.md)**
+> This document is retained strictly as an archive of the initial parallel-worktree MVP split. It has been **superseded by the active Constitution ([`00-index.md`](../00-index.md) through [`07-interaction-and-visual-design.md`](../07-interaction-and-visual-design.md)) and [`verification/preflight-checklist.md`](../verification/preflight-checklist.md)**. **Do NOT implement retired clauses** from this file—such as banning direct `file://` navigation or shipping `Authorize Local Project Folder` / parent-folder grant banners (see [`05-devtools-local-files-and-pwa.md`](../05-devtools-local-files-and-pwa.md) §2).
+
 # Android MVP Parallel Worktree Ownership & Interface Contract
 
 **Frozen for Android 17+** · Internal contract for the Android counterpart of `v0.1.0-windows-mvp`. The [Windows contract](./windows-mvp-interface.md) sets the integration pattern. [00](../00-index.md), [01](../01-vision-and-platform-boundaries.md), [02](../02-architecture-and-sync-core.md), [03](../03-responsive-ux-and-motion.md), [04](../04-extensions-and-content-blocking.md), [05](../05-devtools-local-files-and-pwa.md) and [06](../06-packaging-assets-and-verification.md) remain binding. The paths and Kotlin interfaces below specify work to implement. Only the Rust exports in §3 are available today.

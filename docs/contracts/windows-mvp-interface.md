@@ -1,3 +1,7 @@
+> [!WARNING]
+> **ARCHIVED HISTORICAL MVP CONTRACT — SUPERSEDED BY CONSTITUTION [`00`](../00-index.md)–[`07`](../07-interaction-and-visual-design.md)**
+> This document is retained strictly as an archive of the initial parallel-worktree MVP split. It has been **superseded by the active Constitution ([`00-index.md`](../00-index.md) through [`07-interaction-and-visual-design.md`](../07-interaction-and-visual-design.md)) and [`verification/preflight-checklist.md`](../verification/preflight-checklist.md)**. **Do NOT implement retired clauses** from this file—such as banning direct `file://` navigation or forcing `ILocalProjectService` / `Authorize Local Project Folder` virtual-host detours onto basic local-file opening (see [`05-devtools-local-files-and-pwa.md`](../05-devtools-local-files-and-pwa.md) §2).
+
 # Windows MVP Parallel Worktree Ownership & Interface Contract
 
 This internal contract coordinates parallel git worktrees for the initial Rust Core + Windows 11 26H2+ MVP.

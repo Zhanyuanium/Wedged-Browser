@@ -1,3 +1,7 @@
+> [!WARNING]
+> **ARCHIVED HISTORICAL MVP CONTRACT — SUPERSEDED BY CONSTITUTION [`00`](../00-index.md)–[`07`](../07-interaction-and-visual-design.md)**
+> This document is retained strictly as an archive of the initial parallel-worktree MVP split. It has been **superseded by the active Constitution ([`00-index.md`](../00-index.md) through [`07-interaction-and-visual-design.md`](../07-interaction-and-visual-design.md)) and [`verification/preflight-checklist.md`](../verification/preflight-checklist.md)**. **Do NOT implement retired clauses** from this file—such as banning direct `file://` navigation, shipping `Authorize Local Project Folder` / parent-folder grant banners, or generating `.mobileconfig` WebClip profiles (see [`05-devtools-local-files-and-pwa.md`](../05-devtools-local-files-and-pwa.md) §2 & §3).
+
 # Apple MVP Parallel Worktree Ownership & Interface Contract
 
 **Frozen for macOS 27.0+ and iOS / iPadOS 27.0+.** This internal contract binds the shared Apple package, both native shells and the integration lead. The [index](../00-index.md), [platform boundaries](../01-vision-and-platform-boundaries.md), [core](../02-architecture-and-sync-core.md), [motion](../03-responsive-ux-and-motion.md), [extensions](../04-extensions-and-content-blocking.md), [platform services](../05-devtools-local-files-and-pwa.md) and [verification gates](../06-packaging-assets-and-verification.md) remain mandatory.
